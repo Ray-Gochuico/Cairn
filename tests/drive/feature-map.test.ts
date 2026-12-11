@@ -1,0 +1,209 @@
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import ts from 'typescript';
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_SECTIONS } from '../../src/components/layout/Sidebar';
+import { FEATURES, FEATURE_BY_ID } from '../../scripts/drive/feature-map';
+import { describeById, featureList } from '../../scripts/drive/feature-format';
+import { parseStep, type Step } from '../../scripts/drive/steps';
+
+const ROOT = path.resolve(__dirname, '..', '..');
+
+interface AppRoute {
+  path: string;
+  redirectTo: string | null;
+}
+
+function joinPath(parent: string, child: string): string {
+  if (child.startsWith('/') || child === '*') return child;
+  return parent === '/' ? `/${child}` : `${parent}/${child}`;
+}
+
+function stringProp(node: ts.ObjectLiteralExpression, name: string): string | null {
+  for (const prop of node.properties) {
+    if (ts.isPropertyAssignment(prop) && prop.name.getText() === name && ts.isStringLiteral(prop.initializer)) {
+      return prop.initializer.text;
+    }
+  }
+  return null;
+}
+
+function propNode(node: ts.ObjectLiteralExpression, name: string): ts.Expression | null {
+  for (const prop of node.properties) {
+    if (ts.isPropertyAssignment(prop) && prop.name.getText() === name) return prop.initializer;
+  }
+  return null;
+}
+
+function navigateTarget(element: ts.Expression | null, base: string): string | null {
+  if (element === null || !ts.isJsxSelfClosingElement(element) || element.tagName.getText() !== 'Navigate') return null;
+  for (const attr of element.attributes.properties) {
+    if (ts.isJsxAttribute(attr) && attr.name.getText() === 'to' && attr.initializer && ts.isStringLiteral(attr.initializer)) {
+      return joinPath(base, attr.initializer.text);
+    }
+  }
+  return null;
+}
+
+function collect(list: ts.ArrayLiteralExpression, parent: string, out: AppRoute[]): void {
+  for (const item of list.elements) {
+    if (!ts.isObjectLiteralExpression(item)) continue;
+    const isIndex = propNode(item, 'index')?.kind === ts.SyntaxKind.TrueKeyword;
+    const own = stringProp(item, 'path');
+    const full = isIndex ? parent : joinPath(parent, own ?? '');
+    const children = propNode(item, 'children');
+    if (children && ts.isArrayLiteralExpression(children)) {
+      collect(children, full, out);
+      continue;
+    }
+    out.push({ path: full, redirectTo: navigateTarget(propNode(item, 'element'), full) });
+  }
+}
+
+function appRoutes(): AppRoute[] {
+  const file = path.join(ROOT, 'src', 'App.tsx');
+  const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const out: AppRoute[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node) && node.expression.getText() === 'createBrowserRouter') {
+      const [routes] = node.arguments;
+      if (routes && ts.isArrayLiteralExpression(routes)) collect(routes, '/', out);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return out;
+}
+
+const ROUTES = appRoutes();
+const PAGES = ROUTES.filter((r) => r.redirectTo === null).map((r) => r.path);
+const REDIRECTS = ROUTES.filter((r) => r.redirectTo !== null);
+
+const parsed = (line: string): Step => {
+  const result = parseStep(line);
+  if (!result.ok) throw new Error(`"${line}" does not parse: ${result.error}`);
+  return result.step;
+};
+
+const firstOpen = (reach: readonly string[]): string => {
+  const step = parsed(reach[0]);
+  if (step.kind !== 'open') throw new Error(`reach starts with "${reach[0]}", not an open step`);
+  return step.target;
+};
+
+describe('the App.tsx route table as the test reads it', () => {
+  it('finds the pages, the catch-all and every redirect stub', () => {
+    expect(PAGES).toEqual(
+      expect.arrayContaining(['/setup', '/welcome', '*', '/', '/spending/transactions', '/calculators/backtest', '/inputs/categories']),
+    );
+    expect(PAGES.length).toBeGreaterThanOrEqual(26);
+    expect(REDIRECTS).toEqual(
+      expect.arrayContaining([
+        { path: '/inputs', redirectTo: '/inputs/household' },
+        { path: '/inputs/accounts', redirectTo: '/investments?manage=accounts' },
+        { path: '/inputs/housing-payments', redirectTo: '/property' },
+      ]),
+    );
+  });
+});
+
+describe('feature map coverage', () => {
+  it('has a feature for every page route registered in src/App.tsx', () => {
+    const mapped = new Set(FEATURES.map((f) => f.route));
+    expect(PAGES.filter((route) => !mapped.has(route))).toEqual([]);
+  });
+
+  it('maps every feature to a route that exists in src/App.tsx', () => {
+    expect(FEATURES.filter((f) => !PAGES.includes(f.route)).map((f) => `${f.id}: ${f.route}`)).toEqual([]);
+  });
+
+  it('lists every redirect stub as an alias of the feature it lands on', () => {
+    for (const redirect of REDIRECTS) {
+      const owners = FEATURES.filter((f) => f.aliases?.includes(redirect.path));
+      expect(owners.map((f) => f.id), `owner of ${redirect.path}`).toHaveLength(1);
+      expect(firstOpen(owners[0].reach), `${redirect.path} lands where ${owners[0].id} starts`).toBe(redirect.redirectTo);
+    }
+    const aliases = FEATURES.flatMap((f) => f.aliases ?? []);
+    expect(aliases.filter((alias) => !REDIRECTS.some((r) => r.path === alias))).toEqual([]);
+  });
+
+  it('starts every feature at its route, at the first launch, or on another page it clicks its way from', () => {
+    for (const feature of FEATURES) {
+      const landing = firstOpen(feature.reach).split('?')[0];
+      if (feature.route === '*') {
+        expect(PAGES, feature.id).not.toContain(landing);
+        continue;
+      }
+      if (feature.profile === 'empty') {
+        expect(landing, `${feature.id} starts at the first launch`).toBe('/');
+        continue;
+      }
+      expect(PAGES, feature.id).toContain(landing);
+      if (landing !== feature.route) {
+        expect(feature.reach.some((line) => parsed(line).kind === 'click'), feature.id).toBe(true);
+      }
+    }
+  });
+
+  it('names every sidebar link once, with the route the sidebar points at', () => {
+    const links = DEFAULT_SECTIONS.flatMap((section) => section.items.map((item) => ({ group: section.label, ...item })));
+    for (const link of links) {
+      const owners = FEATURES.filter((f) => f.sidebar?.group === link.group && f.sidebar.link === link.label);
+      expect(owners.map((f) => f.id), `${link.group} > ${link.label}`).toHaveLength(1);
+      const owner = owners[0];
+      expect([owner.route, ...(owner.aliases ?? [])], owner.id).toContain(link.to);
+    }
+    const sidebarFeatures = FEATURES.filter((f) => f.sidebar !== null);
+    expect(sidebarFeatures).toHaveLength(links.length);
+  });
+});
+
+describe('feature map entries', () => {
+  it('uses unique kebab-case ids and unique names', () => {
+    expect(new Set(FEATURES.map((f) => f.id)).size).toBe(FEATURES.length);
+    expect(new Set(FEATURES.map((f) => f.name)).size).toBe(FEATURES.length);
+    for (const feature of FEATURES) expect(feature.id).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+    expect(FEATURE_BY_ID.size).toBe(FEATURES.length);
+  });
+
+  it('reaches every feature with steps that parse, starting at a route', () => {
+    for (const feature of FEATURES) {
+      expect(feature.reach.length, feature.id).toBeGreaterThan(0);
+      expect(firstOpen(feature.reach).startsWith('/'), feature.id).toBe(true);
+      for (const line of feature.reach) {
+        const step = parsed(line);
+        expect(step.kind === 'open' && !step.target.startsWith('/'), `${feature.id} reaches through another feature`).toBe(false);
+        if (step.kind === 'drop') for (const file of step.files) expect(existsSync(path.join(ROOT, file)), file).toBe(true);
+      }
+    }
+  });
+
+  it('says what working looks like in one or two checks', () => {
+    for (const feature of FEATURES) {
+      expect(feature.checks.length, feature.id).toBeGreaterThanOrEqual(1);
+      expect(feature.checks.length, feature.id).toBeLessThanOrEqual(2);
+      for (const line of feature.checks) {
+        expect(['expect-text', 'expect-no-text', 'expect-url', 'wait-text'], `${feature.id}: ${line}`).toContain(parsed(line).kind);
+      }
+    }
+  });
+
+  it('points at source folders and files that exist', () => {
+    for (const feature of FEATURES) {
+      expect(feature.sources.length, feature.id).toBeGreaterThan(0);
+      for (const source of feature.sources) expect(existsSync(path.join(ROOT, source)), `${feature.id}: ${source}`).toBe(true);
+    }
+  });
+
+  it('lists and describes every feature', () => {
+    const list = featureList();
+    for (const feature of FEATURES) {
+      expect(list).toContain(feature.id);
+      const described = describeById(feature.id);
+      expect(described.ok && described.text).toContain(feature.name);
+    }
+    const missing = describeById('monthly-checkin');
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.error).toMatch(/monthly-check-in[\s\S]*features/);
+  });
+});
