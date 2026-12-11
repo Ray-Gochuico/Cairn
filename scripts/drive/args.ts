@@ -1,0 +1,150 @@
+import { parseLocalClock } from './clock';
+import { closestName } from './steps';
+
+export type Profile = 'seed' | 'empty';
+
+export interface RunOptions {
+  profile: Profile;
+  clock: string | null;
+  keep: boolean;
+  out: string | null;
+  video: boolean;
+  headed: boolean;
+  file: string | null;
+  timeoutSeconds: number;
+}
+
+export const DEFAULT_OPTIONS: RunOptions = {
+  profile: 'seed',
+  clock: null,
+  keep: false,
+  out: null,
+  video: false,
+  headed: false,
+  file: null,
+  timeoutSeconds: 10,
+};
+
+export const MAX_TIMEOUT_SECONDS = 600;
+
+export type DriveCommand =
+  | { kind: 'help' }
+  | { kind: 'features' }
+  | { kind: 'describe'; id: string }
+  | { kind: 'stop' }
+  | { kind: 'run'; options: RunOptions; args: string[] }
+  | { kind: 'usage-error'; message: string };
+
+const VALUE_FLAGS = ['--profile', '--clock', '--out', '--file', '--timeout'] as const;
+const SWITCH_FLAGS = ['--keep', '--video', '--headed'] as const;
+const ALL_FLAGS: readonly string[] = [...VALUE_FLAGS, ...SWITCH_FLAGS, '--help'];
+
+type ValueFlag = (typeof VALUE_FLAGS)[number];
+type SwitchFlag = (typeof SWITCH_FLAGS)[number];
+
+const isValueFlag = (flag: string): flag is ValueFlag => (VALUE_FLAGS as readonly string[]).includes(flag);
+const isSwitchFlag = (flag: string): flag is SwitchFlag => (SWITCH_FLAGS as readonly string[]).includes(flag);
+
+const HELP_HINT = 'See the usage with: npm run drive -- help';
+
+function usageError(message: string): DriveCommand {
+  return { kind: 'usage-error', message: `${message} ${HELP_HINT}` };
+}
+
+function applyValue(options: RunOptions, flag: ValueFlag, value: string): string | null {
+  switch (flag) {
+    case '--profile':
+      if (value !== 'seed' && value !== 'empty') {
+        return `--profile takes seed or empty (got "${value}"). seed is the demo household; empty is a first launch.`;
+      }
+      options.profile = value;
+      return null;
+    case '--clock': {
+      const parsed = parseLocalClock(value);
+      if (!parsed.ok) return parsed.error;
+      options.clock = value;
+      return null;
+    }
+    case '--out':
+      options.out = value;
+      return null;
+    case '--file':
+      options.file = value;
+      return null;
+    case '--timeout': {
+      const seconds = Number(value);
+      if (!/^\d+(\.\d+)?$/.test(value) || seconds <= 0 || seconds > MAX_TIMEOUT_SECONDS) {
+        return `--timeout takes a number of seconds from 1 to ${MAX_TIMEOUT_SECONDS} (got "${value}").`;
+      }
+      options.timeoutSeconds = seconds;
+      return null;
+    }
+  }
+}
+
+function applySwitch(options: RunOptions, flag: SwitchFlag): void {
+  if (flag === '--keep') options.keep = true;
+  if (flag === '--video') options.video = true;
+  if (flag === '--headed') options.headed = true;
+}
+
+export function parseDriveArgs(argv: readonly string[]): DriveCommand {
+  if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) return { kind: 'help' };
+  const options: RunOptions = { ...DEFAULT_OPTIONS };
+  const positionals: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const isShortFile = arg === '-f';
+    if (!arg.startsWith('--') && !isShortFile) {
+      positionals.push(arg);
+      continue;
+    }
+    const eq = arg.indexOf('=');
+    const flag = isShortFile ? '--file' : eq === -1 ? arg : arg.slice(0, eq);
+    const inline = !isShortFile && eq !== -1 ? arg.slice(eq + 1) : null;
+    if (isSwitchFlag(flag)) {
+      if (inline !== null) return usageError(`${flag} takes no value (got "${arg}"). Write it as ${flag}.`);
+      applySwitch(options, flag);
+      continue;
+    }
+    if (isValueFlag(flag)) {
+      const value = inline ?? argv[i + 1];
+      if (value === undefined) return usageError(`${flag} needs a value, such as ${flag} ${exampleFor(flag)}.`);
+      if (inline === null) i += 1;
+      const problem = applyValue(options, flag, value);
+      if (problem !== null) return usageError(problem);
+      continue;
+    }
+    const near = closestName(flag, ALL_FLAGS);
+    return usageError(`Unknown flag "${flag}".${near ? ` Did you mean ${near}?` : ''}`);
+  }
+  const [first, ...rest] = positionals;
+  if (first === 'help') return { kind: 'help' };
+  if (first === 'features') return { kind: 'features' };
+  if (first === 'stop') return { kind: 'stop' };
+  if (first === 'describe') {
+    if (rest.length !== 1) {
+      return usageError('Write it as: npm run drive -- describe <feature id>. List the ids with: npm run drive -- features.');
+    }
+    return { kind: 'describe', id: rest[0] };
+  }
+  if (positionals.length === 0 && options.file === null) {
+    return usageError('Nothing to run. Give steps, such as: npm run drive -- open spending snapshot, or a steps file with --file.');
+  }
+  return { kind: 'run', options, args: positionals };
+}
+
+function exampleFor(flag: ValueFlag): string {
+  switch (flag) {
+    case '--profile':
+      return 'seed';
+    case '--clock':
+      return '2026-12-11T09:00';
+    case '--out':
+      return 'evidence.local/my-run';
+    case '--file':
+      return 'steps.txt';
+    case '--timeout':
+      return '20';
+  }
+}

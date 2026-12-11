@@ -41,7 +41,7 @@ function normalizeTreePath(p: string): string {
   return out.length > 1 && out.endsWith('/') ? out.slice(0, -1) : out;
 }
 
-function samePath(a: string, b: string): boolean {
+export function samePath(a: string, b: string): boolean {
   return normalizeTreePath(a) === normalizeTreePath(b);
 }
 
