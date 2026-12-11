@@ -1,0 +1,52 @@
+import { parseDriveArgs } from './args';
+import { describeById, featureList } from './feature-format';
+import { EXIT, usageText } from './help';
+import { runCommand } from './run';
+import { stopKept } from './server';
+import { driveServersFor } from './server-plan';
+
+async function main(argv: readonly string[]): Promise<number> {
+  const command = parseDriveArgs(argv);
+  switch (command.kind) {
+    case 'help':
+      process.stdout.write(`${usageText()}\n`);
+      return EXIT.passed;
+    case 'usage-error':
+      process.stderr.write(`${command.message}\n`);
+      return EXIT.usage;
+    case 'features':
+      process.stdout.write(`${featureList()}\n`);
+      return EXIT.passed;
+    case 'describe': {
+      const described = describeById(command.id);
+      if (!described.ok) {
+        process.stderr.write(`${described.error}\n`);
+        return EXIT.usage;
+      }
+      process.stdout.write(`${described.text}\n`);
+      return EXIT.passed;
+    }
+    case 'stop': {
+      const servers = driveServersFor(process.env);
+      if (!servers.ok) {
+        process.stderr.write(`${servers.error}\n`);
+        return EXIT.usage;
+      }
+      for (const server of [servers.seed, servers.empty]) process.stdout.write(`${await stopKept(server)}\n`);
+      return EXIT.passed;
+    }
+    case 'run':
+      return runCommand(command.options, command.args);
+  }
+}
+
+main(process.argv.slice(2)).then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (error: unknown) => {
+    const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
+    process.stderr.write(`The driver stopped on an unexpected problem:\n${message}\nRun it again; if this repeats, the driver itself needs a fix in scripts/drive.\n`);
+    process.exitCode = EXIT.environment;
+  },
+);

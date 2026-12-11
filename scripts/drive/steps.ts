@@ -4,27 +4,35 @@ export const STEP_GUIDE = [
   {
     name: 'open',
     usage: 'open <feature id or /route>',
-    does: 'Go to a feature from the map (and check it looks right) or to a route, then wait for the page to settle.',
+    does: 'Start a feature from the map on a clean app and check it looks right, or move to a route inside the running app.',
   },
   {
     name: 'click',
-    usage: 'click <name>',
-    does: 'Click the button, link, tab, checkbox, switch or menu item with that accessible name.',
+    usage: 'click <name> [#n]',
+    does: 'Click the button, link, tab, checkbox, switch or menu item with that accessible name; #2 picks the second of several, in page order.',
   },
-  { name: 'fill', usage: 'fill <label> <value>', does: 'Replace what the field with that label holds with the value.' },
+  { name: 'fill', usage: 'fill <label> [#n] <value>', does: 'Replace what the field with that label holds with the value.' },
   { name: 'press', usage: 'press <key>', does: 'Press one key or chord, such as Enter, Escape, Tab or Shift+Tab.' },
   {
     name: 'select',
-    usage: 'select <label> <option>',
+    usage: 'select <label> [#n] <option>',
     does: 'Choose an option in the choice box, list, radio group or tab list with that label.',
   },
   {
     name: 'drop',
-    usage: 'drop <label> <file...>',
+    usage: 'drop <label> [#n] <file...>',
     does: 'Hand files to the file input, drop area or browse button with that label.',
   },
-  { name: 'wait-text', usage: 'wait-text <text>', does: 'Wait until the text is on the page, up to --timeout.' },
-  { name: 'expect-text', usage: 'expect-text <text>', does: 'Check that the text is on the page within 5 seconds.' },
+  {
+    name: 'wait-text',
+    usage: 'wait-text <text>',
+    does: 'Wait until the text is on the page, as visible text or an accessible label, up to --timeout.',
+  },
+  {
+    name: 'expect-text',
+    usage: 'expect-text <text>',
+    does: 'Check that the text is on the page, as visible text or an accessible label, within 5 seconds.',
+  },
   {
     name: 'expect-no-text',
     usage: 'expect-no-text <text>',
@@ -64,11 +72,11 @@ export type StepName = (typeof STEP_GUIDE)[number]['name'];
 
 export type Step =
   | { kind: 'open'; target: string }
-  | { kind: 'click'; name: string }
-  | { kind: 'fill'; label: string; value: string }
+  | { kind: 'click'; name: string; nth?: number }
+  | { kind: 'fill'; label: string; nth?: number; value: string }
   | { kind: 'press'; key: string }
-  | { kind: 'select'; label: string; option: string }
-  | { kind: 'drop'; label: string; files: string[] }
+  | { kind: 'select'; label: string; nth?: number; option: string }
+  | { kind: 'drop'; label: string; nth?: number; files: string[] }
   | { kind: 'wait-text'; text: string }
   | { kind: 'expect-text'; text: string }
   | { kind: 'expect-no-text'; text: string }
@@ -167,24 +175,50 @@ export function closestName(word: string, names: readonly string[]): string | nu
   return bestScore <= Math.max(2, Math.floor(word.length / 3)) ? best : null;
 }
 
-function labelled(
-  name: 'fill' | 'select',
-  rest: string,
-  build: (label: string, value: string) => Step,
-): ParsedStep {
+const ORDINAL_FIRST = /^#(\d+)(?:\s+|$)/;
+const ORDINAL_LAST = /^([\s\S]*\S)\s+#(\d+)$/;
+
+type Ordinal = { ok: true; nth?: number; rest: string } | { ok: false; error: string };
+
+function ordinal(value: string, rest: string): Ordinal {
+  const nth = Number(value);
+  if (nth < 1) return { ok: false, error: `Counting starts at #1 (got #${value}); #1 is the first match in page order.` };
+  return { ok: true, nth, rest };
+}
+
+function leadingOrdinal(text: string): Ordinal {
+  const trimmed = text.trim();
+  const match = trimmed.match(ORDINAL_FIRST);
+  return match ? ordinal(match[1], trimmed.slice(match[0].length)) : { ok: true, rest: trimmed };
+}
+
+const withNth = <T extends object>(step: T, nth: number | undefined): T => (nth === undefined ? step : { ...step, nth });
+
+function labelled(name: 'fill' | 'select', rest: string, build: (label: string, value: string) => Step): ParsedStep {
   const read = readToken(rest);
   if (!read.ok) return { ok: false, error: read.error };
   const what = name === 'fill' ? 'a label and a value' : 'a label and an option';
-  if (read.token === null || read.token.rest.trim() === '') return needs(name, what);
-  const value = readToken(read.token.rest);
+  if (read.token === null) return needs(name, what);
+  const counted = leadingOrdinal(read.token.rest);
+  if (!counted.ok) return { ok: false, error: counted.error };
+  if (counted.rest === '') return needs(name, what);
+  const value = readToken(counted.rest);
   if (!value.ok) return { ok: false, error: value.error };
-  return { ok: true, step: build(read.token.value, restText(read.token.rest)) };
+  return { ok: true, step: withNth(build(read.token.value, restText(counted.rest)), counted.nth) };
 }
 
 function textStep(name: 'click' | 'wait-text' | 'expect-text' | 'expect-no-text', rest: string): ParsedStep {
+  if (name === 'click') {
+    const trimmed = rest.trim();
+    const match = trimmed.match(ORDINAL_LAST);
+    const counted = match ? ordinal(match[2], match[1]) : { ok: true as const, rest: trimmed };
+    if (!counted.ok) return { ok: false, error: counted.error };
+    const target = restText(counted.rest);
+    if (target === '') return needs('click', 'a name');
+    return { ok: true, step: withNth({ kind: 'click' as const, name: target }, counted.nth) };
+  }
   const text = restText(rest);
-  if (text === '') return needs(name, name === 'click' ? 'a name' : 'some text');
-  if (name === 'click') return { ok: true, step: { kind: 'click', name: text } };
+  if (text === '') return needs(name, 'some text');
   return { ok: true, step: { kind: name, text } };
 }
 
@@ -238,8 +272,10 @@ export function parseStep(line: string): ParsedStep {
       const label = readToken(rest);
       if (!label.ok) return { ok: false, error: label.error };
       if (label.token === null) return needs('drop', 'a label and at least one file');
+      const counted = leadingOrdinal(label.token.rest);
+      if (!counted.ok) return { ok: false, error: counted.error };
       const files: string[] = [];
-      let remaining = label.token.rest;
+      let remaining = counted.rest;
       for (;;) {
         const file = readToken(remaining);
         if (!file.ok) return { ok: false, error: file.error };
@@ -248,7 +284,7 @@ export function parseStep(line: string): ParsedStep {
         remaining = file.token.rest;
       }
       if (files.length === 0) return needs('drop', 'a label and at least one file');
-      return { ok: true, step: { kind: 'drop', label: label.token.value, files } };
+      return { ok: true, step: withNth({ kind: 'drop' as const, label: label.token.value, files }, counted.nth) };
     }
     case 'snapshot': {
       const scope = rest.trim();

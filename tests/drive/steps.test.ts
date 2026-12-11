@@ -41,8 +41,19 @@ describe('parseStep', () => {
       label: 'Filing status',
       option: 'Married filing jointly',
     });
-    expect(error('fill Amount')).toMatch(/fill <label> <value>/);
-    expect(error('select Category')).toMatch(/select <label> <option>/);
+    expect(error('fill Amount')).toMatch(/fill <label> \[#n\] <value>/);
+    expect(error('select Category')).toMatch(/select <label> \[#n\] <option>/);
+  });
+
+  it('takes #n after a name or label to pick the nth match in page order', () => {
+    expect(step('click View schedule #2')).toEqual({ kind: 'click', name: 'View schedule', nth: 2 });
+    expect(step('click "View schedule" #1')).toEqual({ kind: 'click', name: 'View schedule', nth: 1 });
+    expect(step('click "Item #2"')).toEqual({ kind: 'click', name: 'Item #2' });
+    expect(step('fill "Rate (%)" #2 6.5')).toEqual({ kind: 'fill', label: 'Rate (%)', nth: 2, value: '6.5' });
+    expect(step('select Label #3 Bull')).toEqual({ kind: 'select', label: 'Label', nth: 3, option: 'Bull' });
+    expect(step('fill Note "#2"')).toEqual({ kind: 'fill', label: 'Note', value: '#2' });
+    expect(error('click Save #0')).toMatch(/#1/);
+    expect(error('fill Amount #2')).toMatch(/fill <label> \[#n\] <value>/);
   });
 
   it('reads drop as a label and one or more files', () => {
@@ -51,7 +62,8 @@ describe('parseStep', () => {
       label: 'Transactions PDF or CSV',
       files: ['a.csv', 'my statement.pdf'],
     });
-    expect(error('drop Import')).toMatch(/drop <label> <file\.\.\.>/);
+    expect(error('drop Import')).toMatch(/drop <label> \[#n\] <file\.\.\.>/);
+    expect(step('drop Import #2 a.csv')).toEqual({ kind: 'drop', label: 'Import', nth: 2, files: ['a.csv'] });
   });
 
   it('reads press as one key or chord', () => {

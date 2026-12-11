@@ -1,0 +1,162 @@
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import type { E2eServer } from '../../e2e/servers';
+import { samePath } from '../../e2e/identity';
+import { DEV_CACHE_FOLDER, DEV_STAMP_PATH, type DevStamp } from '../dev-servers';
+import { decideServer, driveNonce, isDriveNonce, type Probe } from './server-plan';
+import { DRIVE_TREE, shown } from './tree';
+
+export const SERVER_START_TIMEOUT_MS = 120_000;
+const STOP_TIMEOUT_MS = 10_000;
+const DRIVE_VITE_CONFIG = 'scripts/drive/vite.config.ts';
+
+export class DriveEnvironmentError extends Error {}
+
+export interface ServerHandle {
+  server: E2eServer;
+  stamp: DevStamp;
+  started: boolean;
+  leaderPid: number | null;
+  logFile: string;
+}
+
+function logFileFor(server: E2eServer): string {
+  return path.join(DRIVE_TREE, DEV_CACHE_FOLDER, 'drive', `${server.role}-${server.port}.log`);
+}
+
+function refused(error: unknown): boolean {
+  const cause = error instanceof Error ? (error as Error & { cause?: { code?: string } }).cause : undefined;
+  return cause?.code === 'ECONNREFUSED';
+}
+
+export async function probe(server: E2eServer): Promise<Probe> {
+  try {
+    const res = await fetch(`${server.url}${DEV_STAMP_PATH}`, { signal: AbortSignal.timeout(3000) });
+    const type = res.headers.get('content-type') ?? '';
+    if (!res.ok || !type.includes('application/json')) {
+      return { kind: 'other', detail: `${res.status} ${type || 'no content type'}` };
+    }
+    return { kind: 'stamp', stamp: (await res.json()) as DevStamp };
+  } catch (error) {
+    if (refused(error)) return { kind: 'free' };
+    const detail = error instanceof Error && error.name === 'TimeoutError' ? 'no answer within 3 s' : String(error);
+    return { kind: 'other', detail };
+  }
+}
+
+function logTail(file: string, lines = 15): string {
+  if (!existsSync(file)) return '(no server log)';
+  return readFileSync(file, 'utf8').trimEnd().split('\n').slice(-lines).map((l) => `    ${l}`).join('\n');
+}
+
+function spawnServer(server: E2eServer, base: number, nonce: string, logFile: string): ChildProcess {
+  mkdirSync(path.dirname(logFile), { recursive: true });
+  const log = openSync(logFile, 'w');
+  const env: NodeJS.ProcessEnv = { ...process.env, E2E_PORT_BASE: String(base), CAIRN_DEV_NONCE: nonce };
+  delete env.CAIRN_DEV_ROLE;
+  if (!server.seed) delete env.VITE_SEED_DEMO;
+  const child = spawn('npm', ['run', server.script, '--', '--config', DRIVE_VITE_CONFIG], {
+    cwd: DRIVE_TREE,
+    env,
+    detached: true,
+    stdio: ['ignore', log, log],
+  });
+  closeSync(log);
+  child.unref();
+  return child;
+}
+
+async function waitForStamp(server: E2eServer, child: ChildProcess, nonce: string, logFile: string): Promise<DevStamp> {
+  const deadline = Date.now() + SERVER_START_TIMEOUT_MS;
+  let exited: number | null = null;
+  child.once('exit', (code) => {
+    exited = code ?? -1;
+  });
+  while (Date.now() < deadline) {
+    if (exited !== null) {
+      throw new DriveEnvironmentError(
+        `The ${server.name} dev server stopped while starting (exit ${exited}). The end of its log (${shown(logFile)}):\n${logTail(logFile)}\nFix what the log names, then run the driver again.`,
+      );
+    }
+    const seen = await probe(server);
+    if (seen.kind === 'stamp' && seen.stamp.nonce === nonce) return seen.stamp;
+    if (seen.kind === 'stamp' && seen.stamp.nonce !== nonce) {
+      throw new DriveEnvironmentError(
+        `Another dev server took port ${server.port} while the driver was starting its own (pid ${seen.stamp.pid}). Stop it, or run the driver on another pair with DRIVE_PORT_BASE=<port>.`,
+      );
+    }
+    await sleep(300);
+  }
+  throw new DriveEnvironmentError(
+    `The ${server.name} dev server did not answer on port ${server.port} within ${SERVER_START_TIMEOUT_MS / 1000} s. The end of its log (${shown(logFile)}):\n${logTail(logFile)}\nCheck the machine load (sysctl -n vm.loadavg) and run the driver again.`,
+  );
+}
+
+export async function ensureServer(server: E2eServer, base: number): Promise<ServerHandle> {
+  const decision = decideServer(await probe(server), server, DRIVE_TREE);
+  const logFile = logFileFor(server);
+  if (decision.action === 'refuse') throw new DriveEnvironmentError(decision.message);
+  if (decision.action === 'reuse') {
+    return { server, stamp: decision.stamp, started: false, leaderPid: null, logFile };
+  }
+  const nonce = driveNonce();
+  const child = spawnServer(server, base, nonce, logFile);
+  try {
+    const stamp = await waitForStamp(server, child, nonce, logFile);
+    return { server, stamp, started: true, leaderPid: child.pid ?? null, logFile };
+  } catch (error) {
+    if (child.pid !== undefined) await stopGroup(child.pid, server);
+    throw error;
+  }
+}
+
+function signalGroup(leader: number, signal: NodeJS.Signals): boolean {
+  try {
+    process.kill(-leader, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function stopGroup(leader: number, server: E2eServer): Promise<boolean> {
+  if (!signalGroup(leader, 'SIGTERM')) return false;
+  const deadline = Date.now() + STOP_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if ((await probe(server)).kind === 'free') return true;
+    await sleep(200);
+  }
+  signalGroup(leader, 'SIGKILL');
+  return true;
+}
+
+function groupOf(pid: number): number | null {
+  try {
+    const out = execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+    const group = Number(out);
+    return Number.isInteger(group) && group > 1 ? group : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function stopKept(server: E2eServer): Promise<string> {
+  const seen = await probe(server);
+  if (seen.kind === 'free') return `Nothing is running on port ${server.port} (${server.name}).`;
+  if (seen.kind === 'other') {
+    return `Port ${server.port} answers (${seen.detail}) but it is not a Cairn dev server, so the driver left it alone.`;
+  }
+  const { stamp } = seen;
+  if (!samePath(stamp.root, DRIVE_TREE) || !isDriveNonce(stamp.nonce)) {
+    return `Port ${server.port} has a dev server the driver did not start from this tree (pid ${stamp.pid}, ${stamp.root}), so the driver left it alone.`;
+  }
+  const group = groupOf(stamp.pid);
+  const ownGroup = groupOf(process.pid);
+  if (group === null || group === ownGroup) {
+    return `The driver could not find the process group of pid ${stamp.pid} on port ${server.port}. Stop it with: kill ${stamp.pid}`;
+  }
+  await stopGroup(group, server);
+  return `Stopped the ${server.name} dev server on port ${server.port} (pid ${stamp.pid}).`;
+}
