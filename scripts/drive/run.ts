@@ -120,10 +120,11 @@ export async function runCommand(options: RunOptions, args: readonly string[]): 
   let exitCode: number = EXIT.passed;
   let ending = '';
 
+  const stopCommand = `${process.env.DRIVE_PORT_BASE ? `DRIVE_PORT_BASE=${servers.base} ` : ''}npm run drive -- stop`;
   const stopStarted = async (): Promise<string> => {
     if (handle === null) return '';
-    if (!handle.started) return ` The ${options.profile} server on port ${server.port} was already running from an earlier --keep run, so it stays up; stop it with: npm run drive -- stop`;
-    if (options.keep) return ` The ${options.profile} server stays up on port ${server.port} for the next run; stop it with: npm run drive -- stop`;
+    if (!handle.started) return ` The ${options.profile} server on port ${server.port} was already running from an earlier --keep run, so it stays up; stop it with: ${stopCommand}`;
+    if (options.keep) return ` The ${options.profile} server stays up on port ${server.port} for the next run; stop it with: ${stopCommand}`;
     if (handle.leaderPid !== null) await stopGroup(handle.leaderPid, server);
     return ` Stopped the ${options.profile} server it started.`;
   };
