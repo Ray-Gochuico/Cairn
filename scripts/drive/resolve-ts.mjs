@@ -1,9 +1,16 @@
-import { registerHooks } from 'node:module';
+import * as nodeModule from 'node:module';
 
 const RELATIVE = /^\.{1,2}\//;
 const HAS_EXTENSION = /\.[cm]?[jt]sx?$|\.json$/;
 
-registerHooks({
+if (typeof nodeModule.registerHooks !== 'function' || !process.features.typescript) {
+  process.stderr.write(
+    `npm run drive runs its TypeScript directly, which needs Node 22.18 or newer (this is Node ${process.versions.node}). Install a newer Node, then run it again.\n`,
+  );
+  process.exit(3);
+}
+
+nodeModule.registerHooks({
   resolve(specifier, context, nextResolve) {
     try {
       return nextResolve(specifier, context);

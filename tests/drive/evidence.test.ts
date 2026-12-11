@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { RUN_MARKER, prepareOut, runNameFor, slug } from '../../scripts/drive/evidence';
+import { RUN_MARKER, checkOut, prepareOut, runNameFor, slug } from '../../scripts/drive/evidence';
 
 describe('runNameFor', () => {
   it('names a run after its profile and first open target, with no timestamp', () => {
@@ -56,6 +56,14 @@ describe('prepareOut', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toMatch(/did not write[\s\S]*--out/);
     expect(existsSync(path.join(root, 'notes.txt'))).toBe(true);
+  });
+
+  it('checks a folder before the run without emptying it', () => {
+    root = mkdtempSync(path.join(os.tmpdir(), 'drive-out-'));
+    writeFileSync(path.join(root, RUN_MARKER), '{}');
+    writeFileSync(path.join(root, 'old.png'), 'x');
+    expect(checkOut(root)).toEqual({ ok: true, dir: root });
+    expect(readdirSync(root).sort()).toEqual([RUN_MARKER, 'old.png'].sort());
   });
 
   it('refuses a path that is a file', () => {

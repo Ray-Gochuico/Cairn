@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { RunOptions } from './args';
 import { parseLocalClock } from './clock';
-import { RUN_MARKER, defaultOutFor, prepareOut, runNameFor } from './evidence';
+import { RUN_MARKER, checkOut, defaultOutFor, prepareOut, runNameFor } from './evidence';
 import { FEATURE_BY_ID } from './feature-map';
 import { EXIT } from './help';
 import { DriveEnvironmentError, ensureServer, stopGroup, type ServerHandle } from './server';
@@ -110,8 +110,9 @@ export async function runCommand(options: RunOptions, args: readonly string[]): 
   if (clock !== null && !clock.ok) return usage(clock.error);
 
   const out = options.out !== null ? fromInvocation(options.out) : defaultOutFor(runNameFor(read.lines, options.profile, options.file));
-  const prepared = prepareOut(out);
-  if (!prepared.ok) return usage(prepared.error);
+  const checked = checkOut(out);
+  if (!checked.ok) return usage(checked.error);
+  let prepared = false;
 
   const server = serverFor(servers, options.profile);
   let handle: ServerHandle | null = null;
@@ -138,8 +139,29 @@ export async function runCommand(options: RunOptions, args: readonly string[]): 
   process.once('SIGINT', interrupted);
   process.once('SIGTERM', interrupted);
 
+  const writeRecords = (): void => {
+    writeFileSync(path.join(out, 'transcript.txt'), `${transcript.join('\n')}\n`);
+    writeFileSync(
+      path.join(out, RUN_MARKER),
+      `${JSON.stringify(
+        {
+          result: exitCode === EXIT.passed ? 'passed' : exitCode === EXIT.failed ? 'failed' : 'did not start',
+          profile: options.profile,
+          clock: options.clock,
+          server: handle === null ? null : { url: server.url, started: handle.started, head: handle.stamp.head },
+          steps: records,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+  };
+
   try {
     handle = await ensureServer(server, servers.base);
+    const ready = prepareOut(out);
+    if (!ready.ok) throw new DriveEnvironmentError(ready.error);
+    prepared = true;
     const how = handle.started ? `started now, pid ${handle.stamp.pid}` : `reused, pid ${handle.stamp.pid}`;
     const clockText = options.clock === null ? 'real clock' : `clock ${options.clock}`;
     say(`${'drive'.padEnd(STATUS_WIDTH)} ${options.profile} profile on ${server.url} (${how}), ${clockText}, evidence in ${shown(out)}`);
@@ -188,29 +210,15 @@ export async function runCommand(options: RunOptions, args: readonly string[]): 
     if (!(error instanceof DriveEnvironmentError)) throw error;
     process.stderr.write(`${error.message}\n`);
     exitCode = EXIT.environment;
-    ending = `${'stop'.padEnd(STATUS_WIDTH)} nothing ran.`;
+    ending = `${'stop'.padEnd(STATUS_WIDTH)} nothing ran${prepared ? '' : `, and ${shown(out)} was left as it was`}.`;
   } finally {
     const video = session !== null ? await session.close().catch(() => null) : null;
     const serverNote = await stopStarted();
     process.removeListener('SIGINT', interrupted);
     process.removeListener('SIGTERM', interrupted);
     const videoNote = video !== null ? ` Video: ${shown(video)}.` : '';
-    say(`${ending} Evidence in ${shown(out)}.${videoNote}${serverNote}`);
-    writeFileSync(path.join(out, 'transcript.txt'), `${transcript.join('\n')}\n`);
-    writeFileSync(
-      path.join(out, RUN_MARKER),
-      `${JSON.stringify(
-        {
-          result: exitCode === EXIT.passed ? 'passed' : exitCode === EXIT.failed ? 'failed' : 'did not start',
-          profile: options.profile,
-          clock: options.clock,
-          server: handle === null ? null : { url: server.url, started: handle.started, head: handle.stamp.head },
-          steps: records,
-        },
-        null,
-        2,
-      )}\n`,
-    );
+    say(`${ending}${prepared ? ` Evidence in ${shown(out)}.` : ''}${videoNote}${serverNote}`);
+    if (prepared) writeRecords();
   }
   return exitCode;
 }

@@ -87,5 +87,7 @@ export function usageText(): string {
     '',
     'Examples:',
     ...EXAMPLES.map((e) => `  ${e}`),
+    '',
+    'The driver checks itself end to end with: npm run test:drive (about two minutes, on ports 1832 and 1833).',
   ].join('\n');
 }

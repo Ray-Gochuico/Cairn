@@ -30,7 +30,7 @@ export function defaultOutFor(name: string): string {
 
 export type OutPrep = { ok: true; dir: string } | { ok: false; error: string };
 
-export function prepareOut(dir: string): OutPrep {
+export function checkOut(dir: string): OutPrep {
   if (existsSync(dir) && !statSync(dir).isDirectory()) {
     return { ok: false, error: `The evidence path ${dir} is a file, not a folder. Choose a folder with --out.` };
   }
@@ -42,7 +42,15 @@ export function prepareOut(dir: string): OutPrep {
         error: `The folder ${dir} holds files the driver did not write, so it will not empty it. Choose another folder with --out.`,
       };
     }
-    for (const entry of entries) rmSync(path.join(dir, entry), { recursive: true, force: true });
+  }
+  return { ok: true, dir };
+}
+
+export function prepareOut(dir: string): OutPrep {
+  const checked = checkOut(dir);
+  if (!checked.ok) return checked;
+  if (existsSync(dir)) {
+    for (const entry of readdirSync(dir)) rmSync(path.join(dir, entry), { recursive: true, force: true });
   }
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, RUN_MARKER), `${JSON.stringify({ result: 'running' })}\n`);
