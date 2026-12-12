@@ -8,6 +8,7 @@ export const SHIM_DATABASE = { name: 'finance-app-shim', store: 'sqlite', key: '
 export const SHIM_SAVE_DELAY_MS = 250;
 const STABLE_GAP_MS = SHIM_SAVE_DELAY_MS + 150;
 const STABLE_TRIES = 8;
+export const SETTLE_WAIT_MS = STABLE_GAP_MS * STABLE_TRIES;
 
 type Where = typeof SHIM_DATABASE;
 

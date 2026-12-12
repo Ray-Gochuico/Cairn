@@ -937,7 +937,7 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     }
     return null;
   };
-  const clipBy = (box: Box, el: Element): Clipped => {
+  const clipBy = (box: Box, el: Element, mode: 'reach' | 'now'): Clipped => {
     const style = styleOf(el);
     if (style.clip !== 'auto' && style.clip !== '' && /rect\(\s*0(px)?[,\s]+0(px)?[,\s]+0(px)?[,\s]+0(px)?\s*\)/.test(style.clip)) return { box: null, by: el, reader: true };
     if (/inset\(\s*50%/.test(style.clipPath)) return { box: null, by: el, reader: true };
@@ -948,20 +948,25 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     const inner: Box = { left: r.left + el.clientLeft, top: r.top + el.clientTop, right: r.left + el.clientLeft + el.clientWidth, bottom: r.top + el.clientTop + el.clientHeight };
     const scrollsX = style.overflowX === 'auto' || style.overflowX === 'scroll';
     const scrollsY = style.overflowY === 'auto' || style.overflowY === 'scroll';
+    const reach = mode === 'reach';
     const area: Box = {
-      left: clipsX ? (scrollsX ? inner.left - el.scrollLeft : inner.left) : -Infinity,
-      right: clipsX ? (scrollsX ? inner.left - el.scrollLeft + el.scrollWidth : inner.right) : Infinity,
-      top: clipsY ? (scrollsY ? inner.top - el.scrollTop : inner.top) : -Infinity,
-      bottom: clipsY ? (scrollsY ? inner.top - el.scrollTop + el.scrollHeight : inner.bottom) : Infinity,
+      left: clipsX ? (scrollsX && reach ? inner.left - el.scrollLeft : inner.left) : -Infinity,
+      right: clipsX ? (scrollsX && reach ? inner.left - el.scrollLeft + el.scrollWidth : inner.right) : Infinity,
+      top: clipsY ? (scrollsY && reach ? inner.top - el.scrollTop : inner.top) : -Infinity,
+      bottom: clipsY ? (scrollsY && reach ? inner.top - el.scrollTop + el.scrollHeight : inner.bottom) : Infinity,
     };
     const next = intersect(box, area);
-    return empty(next) ? { box: null, by: el, reader: tiny(el) } : { box: next, by: null, reader: false };
+    if (empty(next)) return { box: null, by: el, reader: tiny(el) };
+    if (reach && (scrollsX || scrollsY)) {
+      return { box: { left: scrollsX ? inner.left : next.left, right: scrollsX ? inner.right : next.right, top: scrollsY ? inner.top : next.top, bottom: scrollsY ? inner.bottom : next.bottom }, by: null, reader: false };
+    }
+    return { box: next, by: null, reader: false };
   };
-  const clipThrough = (rect: Box, start: Element, ownContent: boolean): Clipped => {
+  const clipThrough = (rect: Box, start: Element, ownContent: boolean, mode: 'reach' | 'now'): Clipped => {
     let box: Box = rect;
     let el: Element = start;
     if (ownContent) {
-      const own = clipBy(box, el);
+      const own = clipBy(box, el, mode);
       if (own.box === null) return own;
       box = own.box;
     }
@@ -973,13 +978,14 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
         break;
       }
       if (next === null || next === document.documentElement || next === document.body.parentElement) break;
-      const clipped = clipBy(box, next);
+      const clipped = clipBy(box, next, mode);
       if (clipped.box === null) return clipped;
       box = clipped.box;
       el = next;
     }
     const scroller = document.scrollingElement ?? document.documentElement;
-    const page: Box = fixed ? viewportRect() : { left: -scroller.scrollLeft, top: -scroller.scrollTop, right: scroller.scrollWidth - scroller.scrollLeft, bottom: scroller.scrollHeight - scroller.scrollTop };
+    const page: Box =
+      fixed || mode === 'now' ? viewportRect() : { left: -scroller.scrollLeft, top: -scroller.scrollTop, right: scroller.scrollWidth - scroller.scrollLeft, bottom: scroller.scrollHeight - scroller.scrollTop };
     box = intersect(box, page);
     if (empty(box)) return { box: null, by: 'page', reader: false };
     return { box, by: null, reader: false };
@@ -1028,7 +1034,7 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     return false;
   };
   type Seen = { state: TextState; reason: string };
-  const judgeBox = (el: Element, rects: Box[], textColorFrom: Element | null): Seen => {
+  const judgeBox = (el: Element, measure: () => Box[], textColorFrom: Element | null): Seen => {
     const ownContent = textColorFrom !== null;
     if (!visibleNow(el, true)) {
       const faded = zeroOpacity(el);
@@ -1039,33 +1045,32 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
       const fill = style.getPropertyValue('-webkit-text-fill-color') || style.color;
       if (alphaOf(fill) === 0 && !clippedText(textColorFrom)) return { state: 'hidden', reason: 'its text colour is transparent' };
     }
-    const sized = rects.filter((r) => r.right - r.left >= 0.5 && r.bottom - r.top >= 0.5);
+    const sizedOf = () => measure().filter((r) => r.right - r.left >= 0.5 && r.bottom - r.top >= 0.5);
+    const sized = sizedOf();
     if (sized.length === 0) return { state: 'hidden', reason: 'it takes up no space' };
-    let survivor: Box | null = null;
+    let reachable: Box | null = null;
     let first: Clipped | null = null;
     for (const rect of sized) {
-      const clipped = clipThrough(rect, el, ownContent);
+      const clipped = clipThrough(rect, el, ownContent, 'reach');
       first ??= clipped;
       if (clipped.box !== null) {
-        survivor = clipped.box;
+        reachable = clipped.box;
         break;
       }
     }
-    if (survivor === null) {
+    if (reachable === null) {
       if (first?.reader) return { state: 'reader', reason: 'it is screen-reader-only text, clipped to a box too small to draw it' };
       if (first?.by === 'page') return { state: 'hidden', reason: 'it is placed outside the page' };
       return { state: 'hidden', reason: `it is clipped away by ${first?.by instanceof Element ? describe(first.by) : 'a box around it'}` };
     }
-    let point = { x: (Math.max(survivor.left, 0) + Math.min(survivor.right, window.innerWidth)) / 2, y: (Math.max(survivor.top, 0) + Math.min(survivor.bottom, window.innerHeight)) / 2 };
-    const view = viewportRect();
-    if (empty(intersect(survivor, view))) {
+    const shownNow = (rects: Box[]) => rects.map((rect) => clipThrough(rect, el, ownContent, 'now').box).find((b): b is Box => b !== null) ?? null;
+    let now = shownNow(sized);
+    if (now === null) {
       el.scrollIntoView({ block: 'center', inline: 'nearest' });
-      const again = Array.from(el.getClientRects()).map((r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom }));
-      const moved = again.map((r) => intersect(r, view)).find((r) => !empty(r));
-      if (moved === undefined) return { state: 'unsure', reason: 'it could not be brought into the window to check what is drawn over it' };
-      point = { x: (moved.left + moved.right) / 2, y: (moved.top + moved.bottom) / 2 };
+      now = shownNow(sizedOf());
+      if (now === null) return { state: 'unsure', reason: 'it could not be brought into the window to check what is drawn over it' };
     }
-    const cover = coverAt(point.x, point.y, el);
+    const cover = coverAt((now.left + now.right) / 2, (now.top + now.bottom) / 2, el);
     if (cover.state !== 'clear') return { state: cover.state, reason: cover.reason };
     return { state: 'drawn', reason: '' };
   };
@@ -1107,17 +1112,17 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
       if (pieces.size === 0) continue;
       let worst: Seen = { state: 'drawn', reason: '' };
       for (const [node, piece] of pieces) {
-        let rects: Box[];
-        if (piece.field) {
-          const r = piece.el.getBoundingClientRect();
-          rects = [{ left: r.left, top: r.top, right: r.right, bottom: r.bottom }];
-        } else {
+        const measure = (): Box[] => {
+          if (piece.field) {
+            const r = piece.el.getBoundingClientRect();
+            return [{ left: r.left, top: r.top, right: r.right, bottom: r.bottom }];
+          }
           const range = document.createRange();
           range.setStart(node, piece.from);
           range.setEnd(node, piece.to);
-          rects = Array.from(range.getClientRects()).map((r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom }));
-        }
-        const seen = judgeBox(piece.el, rects, piece.field ? null : piece.el);
+          return Array.from(range.getClientRects()).map((r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom }));
+        };
+        const seen = judgeBox(piece.el, measure, piece.field ? null : piece.el);
         if (RANK[seen.state] > RANK[worst.state]) worst = seen;
       }
       const elements = [...pieces.values()].map((p) => p.el);
@@ -1146,8 +1151,14 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
       for (const name of names) {
         const at = name.toLowerCase().indexOf(lowerNeedle);
         if (at < 0) continue;
-        const r = el.getBoundingClientRect();
-        const seen = judgeBox(el, [{ left: r.left, top: r.top, right: r.right, bottom: r.bottom }], null);
+        const seen = judgeBox(
+          el,
+          () => {
+            const r = el.getBoundingClientRect();
+            return [{ left: r.left, top: r.top, right: r.right, bottom: r.bottom }];
+          },
+          null,
+        );
         found.push({
           state: seen.state === 'drawn' ? 'label' : seen.state,
           exact: isStrict(name, at),

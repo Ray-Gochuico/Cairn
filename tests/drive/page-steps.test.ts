@@ -1,5 +1,6 @@
 import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -305,6 +306,12 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(problem).toMatch(/"Spending" is not shown outside the sidebar; it is shown in the sidebar \(navigation "Primary"\), link "Spending"/);
       expect(passed(await step(session, 'expect-text "Spending" full'))).toMatch(/found "Spending" in the sidebar \(navigation "Primary"\), link "Spending"/);
       expect(passed(await step(session, 'expect-text Settings'))).toMatch(/found "Settings" in the main area, heading "Settings"/);
+    });
+
+    it('counts text a person reaches by scrolling the main area as shown, and scrolls it into view to check what covers it', async () => {
+      const session = await open(appShell('<div style="height:2000px">Top</div><p>Far down the list</p>'));
+      expect(passed(await step(session, 'expect-text "Far down the list"'))).toMatch(/found "Far down the list" in the main area, paragraph "Far down the list"$/);
+      expect(failed(await step(session, 'expect-no-text "Far down the list"'))).toMatch(/still shown in the main area/);
     });
 
     it('looks only inside an open modal dialog, not at the page behind it', async () => {
@@ -747,6 +754,29 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+  describe('plain words for problems outside the page', () => {
+    it('says the dev server went away when the connection is refused', async () => {
+      const port = await new Promise<number>((resolve) => {
+        const server = createServer();
+        server.listen(0, '127.0.0.1', () => {
+          const address = server.address();
+          const free = typeof address === 'object' && address !== null ? address.port : 0;
+          server.close(() => resolve(free));
+        });
+      });
+      const session = await open(shell('<main>Hi</main>'), VIEWPORT, { baseUrl: `http://localhost:${port}/` });
+      const outcome = await step(session, 'open spending');
+      expect(failed(outcome)).toMatch(new RegExp(`The dev server at http://localhost:${port}/ refused the connection: it went away during the run`));
+    });
+
+    it('refuses a screenshot path outside the evidence folder even when the step skips the parser', async () => {
+      const session = await open(shell('<main>Hi</main>'));
+      const outcome = await session.run({ kind: 'screenshot', file: '../escape.png', full: false }, 1, out);
+      expect(failed(outcome)).toMatch(/Screenshots are saved in the evidence folder, and \.\.\/escape\.png points outside it/);
+      expect(existsSync(path.join(out, '..', 'escape.png'))).toBe(false);
+    });
+  });
+
   describe('expect-url and theme', () => {
     it('fails expect-url on another address', async () => {
       const session = await open(shell('<main>Hi</main>'));
@@ -759,6 +789,42 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       await context?.close();
       const follows = await open(shell(`<main>Follows</main><script>const m=matchMedia('(prefers-color-scheme: dark)');const f=()=>document.documentElement.classList.toggle('dark',m.matches);m.addEventListener('change',f);f();</script>`));
       expect(passed(await step(follows, 'theme dark'))).toMatch(/the app follows the dark color scheme/);
+    });
+  });
+
+  describe('console errors and reload', () => {
+    it('fails expect-no-console-errors on a console error and an uncaught page error, and passes on a quiet page', async () => {
+      const noisy = await open(shell(`<main>Noisy</main><script>setTimeout(()=>{console.error('Could not load the budget');throw new Error('Budget crashed')},30);</script>`));
+      await pageNow().waitForTimeout(100);
+      const outcome = await step(noisy, 'expect-no-console-errors');
+      expect(failed(outcome)).toMatch(/The app logged 1 page error and 1 console error so far/);
+      expect(!outcome.ok && outcome.details?.join('\n')).toMatch(/Budget crashed[\s\S]*Could not load the budget|Could not load the budget[\s\S]*Budget crashed/);
+      expect(noisy.consoleSummary()).toMatchObject({ errors: 1, pageErrors: 1 });
+      await context?.close();
+      const quiet = await open(shell('<main>Quiet</main>'));
+      expect(passed(await step(quiet, 'expect-no-console-errors'))).toMatch(/no page errors and no console errors so far/);
+    });
+
+    it('says when reload went ahead before pending saves settled, and when no database was saved yet', async () => {
+      if (browser === null) throw new Error('no browser');
+      context = await browser.newContext({ viewport: VIEWPORT });
+      await context.route('http://drive.test/**', (route) => route.fulfill({ contentType: 'text/html', body: shell('<main>Saved page</main>') }));
+      page = await context.newPage();
+      await page.goto('http://drive.test/');
+      const session = Session.attach(page, { baseUrl: 'http://drive.test/', out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000 });
+      expect(passed(await step(session, 'reload'))).toMatch(/reloaded at \/ with no database saved yet/);
+      await page.evaluate(() => {
+        const open = indexedDB.open('finance-app-shim');
+        open.onupgradeneeded = () => open.result.createObjectStore('sqlite');
+        open.onsuccess = () => {
+          let n = 0;
+          setInterval(() => {
+            n += 1;
+            open.result.transaction('sqlite', 'readwrite').objectStore('sqlite').put(new Uint8Array([n % 256, n >> 8]), 'finance.db');
+          }, 50);
+        };
+      });
+      expect(passed(await step(session, 'reload'))).toMatch(/reloaded at \/ though pending saves did not settle within 3\.2 s \(the app kept writing\), so a save may have been cut off/);
     });
   });
 

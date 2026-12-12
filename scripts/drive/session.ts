@@ -46,7 +46,7 @@ import {
 } from './page-probes';
 import { DEV_STAMP_PATH } from '../dev-servers';
 import { DriveEnvironmentError } from './server';
-import { formatRows, queryCopy, readSavedDatabase } from './shim-db';
+import { SETTLE_WAIT_MS, formatRows, queryCopy, readSavedDatabase } from './shim-db';
 import { collapseChoices, snapshotLinesWith } from './snapshot-text';
 import { parseStep, type StateCheck, type Step } from './steps';
 import { DRIVE_TREE, invocationDir, shown } from './tree';
@@ -634,10 +634,12 @@ export class Session {
         `If the app moved the feature on purpose, update its route in scripts/drive/feature-map.ts; if not, this is a regression. See the entry with: npm run drive -- describe ${feature.id}`,
       );
     }
+    const checked: string[] = [];
     for (const line of feature.checks) {
       const parsed = parseStep(line);
       if (!parsed.ok) return fail(`The map's check for ${feature.name} is broken: "${line}": ${parsed.error}`, 'Fix the entry in scripts/drive/feature-map.ts.');
       const outcome = await this.run(parsed.step, index);
+      if (outcome.ok) checked.push(`${line}  ->  ${outcome.summary}`);
       if (!outcome.ok) {
         return fail(
           `${feature.name} opened at ${this.where()} but does not look right: "${line}" failed. ${outcome.problem}${profileNote}`,
@@ -648,7 +650,7 @@ export class Session {
     const made = feature.files && feature.files.length > 0 ? `; handed it ${feature.files.map((f) => f.name).join(', ')}, built by the driver` : '';
     return pass(
       `${feature.name} at ${this.where()}${made}; checked ${feature.checks.map((c) => c.replace(/^\S+\s+/, '')).map((c) => (c.includes('"') ? c : quote(c))).join(', ')}`,
-      undefined,
+      checked,
       feature.files?.map((f) => path.join(this.options.out, 'files', feature.id, f.name)),
     );
   }
@@ -1569,7 +1571,7 @@ export class Session {
       ? 'after pending saves settled'
       : /not saved a database yet/.test(saved.reason)
         ? 'with no database saved yet'
-        : 'though pending saves did not settle first (the app kept writing), so a save may have been cut off';
+        : `though pending saves did not settle within ${seconds(SETTLE_WAIT_MS)} (the app kept writing), so a save may have been cut off`;
     this.inflight.clear();
     await this.p.reload({ waitUntil: 'domcontentloaded', timeout: this.bootMs });
     await this.settle(this.bootMs);
