@@ -1,12 +1,14 @@
 import { chromium } from '@playwright/test';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { FEATURES } from '../../scripts/drive/feature-map';
 import { imageSize } from '../../scripts/drive/image-size';
-import { driveServersFor } from '../../scripts/drive/server-plan';
+import { isAlive } from '../../scripts/drive/leases';
+import { leaseDirFor } from '../../scripts/drive/server';
+import { driveServersFor, serverFor } from '../../scripts/drive/server-plan';
 import { Session } from '../../scripts/drive/session';
 import { parseStep } from '../../scripts/drive/steps';
 
@@ -62,6 +64,95 @@ function driveUntil(args: readonly string[], seen: RegExp, whenSeen: (pid: numbe
     });
     child.on('close', (code, signal) => resolve({ code: code ?? (signal === 'SIGINT' ? 130 : 99), out, err }));
   });
+}
+
+const OWN_GROUPS = new Set<number>();
+
+function spawnOwnGroup(command: string, args: readonly string[]): ChildProcess {
+  const child = spawn(command, args, { cwd: ROOT, env: { ...process.env, DRIVE_PORT_BASE: PORT_BASE, INIT_CWD: ROOT }, detached: true });
+  if (typeof child.pid === 'number' && Number.isInteger(child.pid) && child.pid > 0) OWN_GROUPS.add(child.pid);
+  return child;
+}
+
+function groupOf(pid: number): number | null {
+  try {
+    const text = execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+    return /^\d+$/.test(text) ? Number(text) : null;
+  } catch {
+    return null;
+  }
+}
+
+function signalOwnGroup(leader: number, signal: NodeJS.Signals): void {
+  if (!Number.isInteger(leader) || leader <= 0 || !OWN_GROUPS.has(leader)) throw new Error(`Refusing to signal group ${leader}: this test did not spawn it as a group leader.`);
+  if (leader === process.pid || groupOf(process.pid) === leader) throw new Error(`Refusing to signal group ${leader}: it is this test's own group.`);
+  if (groupOf(leader) !== leader) throw new Error(`Refusing to signal group ${leader}: ps does not show ${leader} leading its own group.`);
+  process.kill(-leader, signal);
+}
+
+interface ProcessRow {
+  pid: number;
+  ppid: number;
+  command: string;
+}
+
+function processTable(): ProcessRow[] {
+  return execFileSync('ps', ['-A', '-o', 'pid=,ppid=,command='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+    .split('\n')
+    .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/))
+    .filter((m): m is RegExpMatchArray => m !== null)
+    .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), command: m[3] }));
+}
+
+function treeOf(root: number): ProcessRow[] {
+  const rows = processTable();
+  const found: ProcessRow[] = rows.filter((r) => r.pid === root);
+  for (let i = 0; i < found.length; i += 1) found.push(...rows.filter((r) => r.ppid === found[i].pid));
+  return found;
+}
+
+interface GroupRun {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  out: string;
+  err: string;
+  tree: ProcessRow[];
+}
+
+function interruptGroupWhen(via: 'npm' | 'node', args: readonly string[], seen: RegExp, delayMs: number, signal: NodeJS.Signals): Promise<GroupRun> {
+  return new Promise((resolve) => {
+    const child =
+      via === 'npm'
+        ? spawnOwnGroup('npm', ['run', 'drive', '--', ...args])
+        : spawnOwnGroup(process.execPath, ['--import', './scripts/drive/resolve-ts.mjs', 'scripts/drive/cli.ts', ...args]);
+    let out = '';
+    let err = '';
+    let fired = false;
+    let tree: ProcessRow[] = [];
+    child.stdout?.on('data', (chunk: Buffer) => {
+      out += chunk.toString();
+      if (fired || !seen.test(out) || child.pid === undefined) return;
+      fired = true;
+      const leader = child.pid;
+      setTimeout(() => {
+        tree = treeOf(leader);
+        signalOwnGroup(leader, signal);
+      }, delayMs);
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      err += chunk.toString();
+    });
+    child.on('close', (code, closedBy) => resolve({ code, signal: closedBy, out, err, tree }));
+  });
+}
+
+async function goneWithin(pids: readonly number[], ms: number): Promise<number[]> {
+  let alive = pids.filter(isAlive);
+  for (let waited = 0; alive.length > 0 && waited < ms; waited += 100) {
+    await new Promise((r) => setTimeout(r, 100));
+    alive = pids.filter(isAlive);
+  }
+  return alive;
 }
 
 const outDir = (name: string) => {
@@ -229,7 +320,7 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(refused.code).toBe(1);
     expect(refused.out).toMatch(/still using the seed server on port \d+, so it stays up/);
     expect(run.code).toBe(130);
-    expect(run.err).toMatch(/Interrupted at step 2\. Closing the browser, writing the record/);
+    expect(run.err).toMatch(/Interrupted with Ctrl-C at step 2\. Closing the browser, writing the record/);
     expect(run.out).toMatch(/^stop +2 +wait-text "Text that never appears" +-> +interrupted with Ctrl-C while this step ran, so its outcome is unknown/m);
     expect(run.out).not.toMatch(/Target page, context or browser has been closed/);
     const record = JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'));
@@ -237,6 +328,67 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(record.steps[1]).toMatchObject({ result: 'interrupted' });
     expect(readFileSync(path.join(out, 'index.html'), 'utf8')).toContain('Did not finish: interrupted at step 2. 1 of the 2 steps ran.');
   }, 300_000);
+
+  it('records a run ended by a signal to its whole process group, as a terminal sends Ctrl-C, as did not finish at its step, every time', async () => {
+    const warm = await drive(['--keep', '--quiet', '--out', outDir('group-warm'), 'open', '/']);
+    expect(warm.code).toBe(0);
+    const servers = driveServersFor({ DRIVE_PORT_BASE: PORT_BASE });
+    if (!servers.ok) throw new Error(servers.error);
+    const leases = leaseDirFor(serverFor(servers, 'seed'));
+    const waiting = ['open', 'spending', 'wait-text', 'Text that never appears'];
+    const quick = ['open', 'spending', ...Array.from({ length: 8 }, () => ['expect-text', 'Green Basket Market']).flat()];
+    const moments: { name: string; via: 'npm' | 'node'; signal: NodeJS.Signals; args: string[]; seen: RegExp; delayMs: number; stoppedAt: [number, number] | 'ending' }[] = [
+      { name: 'browser-starting', via: 'npm', signal: 'SIGINT', args: waiting, seen: /^load /m, delayMs: 0, stoppedAt: [1, 1] },
+      { name: 'browser-starting-later', via: 'npm', signal: 'SIGINT', args: waiting, seen: /^load /m, delayMs: 250, stoppedAt: [1, 1] },
+      { name: 'first-step', via: 'npm', signal: 'SIGINT', args: waiting, seen: /^load /m, delayMs: 900, stoppedAt: [1, 2] },
+      { name: 'waiting-step', via: 'npm', signal: 'SIGINT', args: waiting, seen: /^ok +1 /m, delayMs: 0, stoppedAt: [2, 2] },
+      { name: 'waiting-step-later', via: 'npm', signal: 'SIGINT', args: waiting, seen: /^ok +1 /m, delayMs: 2000, stoppedAt: [2, 2] },
+      { name: 'waiting-step-sigterm', via: 'npm', signal: 'SIGTERM', args: waiting, seen: /^ok +1 /m, delayMs: 500, stoppedAt: [2, 2] },
+      { name: 'waiting-step-sighup', via: 'node', signal: 'SIGHUP', args: waiting, seen: /^ok +1 /m, delayMs: 500, stoppedAt: [2, 2] },
+      { name: 'between-steps', via: 'npm', signal: 'SIGINT', args: quick, seen: /^ok +3 /m, delayMs: 0, stoppedAt: [4, 10] },
+      { name: 'between-steps-later', via: 'npm', signal: 'SIGINT', args: quick, seen: /^ok +6 /m, delayMs: 0, stoppedAt: [7, 10] },
+      { name: 'evidence-written', via: 'npm', signal: 'SIGINT', args: ['--video', 'open', 'spending'], seen: /^console /m, delayMs: 0, stoppedAt: 'ending' },
+    ];
+    const problems: string[] = [];
+    for (const moment of moments) {
+      const out = outDir(`group-${moment.name}`);
+      const run = await interruptGroupWhen(moment.via, ['--keep', '--timeout', '60', '--out', out, ...moment.args], moment.seen, moment.delayMs, moment.signal);
+      const say = (problem: string) => problems.push(`${moment.name}: ${problem}`);
+      const driver = run.tree.find((r) => r.command.includes('scripts/drive/cli.ts'));
+      if (driver === undefined) say(`no driver process was seen in the group (${run.tree.map((r) => r.command).join(' | ')})`);
+      const left = await goneWithin(run.tree.map((r) => r.pid), 5000);
+      if (left.length > 0) say(`processes of the run still alive: ${run.tree.filter((r) => left.includes(r.pid)).map((r) => `${r.pid} ${r.command.slice(0, 80)}`).join(' | ')}`);
+      if (driver !== undefined && existsSync(path.join(leases, `${driver.pid}.json`))) say('the run left its lease file');
+      if (run.code !== 130) say(`exit code ${run.code} (signal ${run.signal}), not 130`);
+      if (run.out.includes('has been closed')) say('the transcript shows a browser-closed error');
+      const recordFile = path.join(out, 'drive-run.json');
+      const record = existsSync(recordFile) ? JSON.parse(readFileSync(recordFile, 'utf8')) : null;
+      if (record === null) {
+        say('there is no drive-run.json');
+        continue;
+      }
+      if (record.result !== 'did not finish') say(`the record says ${record.result}, not did not finish (error: ${record.error})`);
+      const html = existsSync(path.join(out, 'index.html')) ? readFileSync(path.join(out, 'index.html'), 'utf8') : '';
+      if (!html.includes('Did not finish:')) say('index.html is missing or does not say did not finish');
+      const results: string[] = (record.steps ?? []).map((s: { result: string }) => s.result);
+      if (moment.stoppedAt === 'ending') {
+        if (!/^interrupted after step 1 of 1, while the run was ending/.test(String(record.error))) say(`the record's error is ${record.error}`);
+        if (results.join(',') !== 'passed') say(`step results are ${results.join(',')}`);
+        continue;
+      }
+      const [low, high] = moment.stoppedAt;
+      const at = record.stoppedAt;
+      if (typeof at !== 'number' || at < low || at > high) {
+        say(`stopped at ${at}, not within steps ${low} to ${high}`);
+        continue;
+      }
+      if (!String(record.error).startsWith(`interrupted at step ${at}`)) say(`the record's error is ${record.error}`);
+      const before = results.slice(0, at - 1);
+      const after = results.slice(at);
+      if (before.some((r) => r !== 'passed') || !['interrupted', 'not run'].includes(results[at - 1]) || after.some((r) => r !== 'not run')) say(`step results are ${results.join(',')}`);
+    }
+    expect(problems).toEqual([]);
+  }, 600_000);
 
   it('runs a setup file then a check file as one run, and replays it from its own evidence', async () => {
     scratch ??= mkdtempSync(path.join(os.tmpdir(), 'drive-self-'));

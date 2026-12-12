@@ -102,11 +102,13 @@ export interface RunEnding {
   finished: boolean;
   exitCode: number;
   crash: string | null;
+  interrupted: boolean;
   anyRan: boolean;
 }
 
 export function resultOf(end: RunEnding): RunResult {
   if (end.crash !== null) return 'driver error';
+  if (end.interrupted) return 'did not finish';
   if (!end.finished) return end.anyRan ? 'did not finish' : 'did not start';
   return end.exitCode === 0 ? 'passed' : 'failed';
 }

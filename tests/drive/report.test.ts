@@ -162,12 +162,14 @@ describe('the run record never claims a pass it did not earn', () => {
   const notRun = base.steps.map((s) => ({ ...s, result: 'not run' as const, summary: '', failure: undefined }));
 
   it('calls a run a pass only when the step loop finished with every step passing', () => {
-    expect(resultOf({ finished: true, exitCode: 0, crash: null, anyRan: true })).toBe('passed');
-    expect(resultOf({ finished: true, exitCode: 1, crash: null, anyRan: true })).toBe('failed');
-    expect(resultOf({ finished: false, exitCode: 0, crash: null, anyRan: false })).toBe('did not start');
-    expect(resultOf({ finished: false, exitCode: 3, crash: null, anyRan: true })).toBe('did not finish');
-    expect(resultOf({ finished: false, exitCode: 0, crash: 'EACCES: permission denied, copyfile', anyRan: false })).toBe('driver error');
-    expect(resultOf({ finished: true, exitCode: 0, crash: 'late', anyRan: true })).toBe('driver error');
+    expect(resultOf({ finished: true, exitCode: 0, crash: null, interrupted: false, anyRan: true })).toBe('passed');
+    expect(resultOf({ finished: true, exitCode: 1, crash: null, interrupted: false, anyRan: true })).toBe('failed');
+    expect(resultOf({ finished: false, exitCode: 0, crash: null, interrupted: false, anyRan: false })).toBe('did not start');
+    expect(resultOf({ finished: false, exitCode: 3, crash: null, interrupted: false, anyRan: true })).toBe('did not finish');
+    expect(resultOf({ finished: false, exitCode: 0, crash: 'EACCES: permission denied, copyfile', interrupted: false, anyRan: false })).toBe('driver error');
+    expect(resultOf({ finished: true, exitCode: 0, crash: 'late', interrupted: false, anyRan: true })).toBe('driver error');
+    expect(resultOf({ finished: false, exitCode: 130, crash: null, interrupted: true, anyRan: false })).toBe('did not finish');
+    expect(resultOf({ finished: true, exitCode: 0, crash: null, interrupted: true, anyRan: true })).toBe('did not finish');
   });
 
   it('writes a driver error with its message, and no page that says passed', () => {

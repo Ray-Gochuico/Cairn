@@ -497,24 +497,28 @@ export class Session {
   }
 
   async start(): Promise<void> {
+    let browser: Browser;
     try {
-      this.browser = await chromium.launch({ headless: !this.options.headed });
+      browser = await chromium.launch({ headless: !this.options.headed, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
     } catch (error) {
       const message = error instanceof Error ? error.message.split('\n')[0] : String(error);
       throw new DriveEnvironmentError(
         `Playwright could not start Chromium: ${message}. Install the browser with: npx playwright install chromium`,
       );
     }
-    this.context = await this.browser.newContext({
+    this.browser = browser;
+    const context = await browser.newContext({
       viewport: { ...DEFAULT_VIEWPORT },
       colorScheme: 'light',
       ...(this.options.video ? { recordVideo: { dir: path.join(this.options.out, '.video'), size: { ...DEFAULT_VIEWPORT } } } : {}),
     });
-    await this.guardNetwork(this.context);
-    if (this.options.clock !== null) await this.context.clock.install({ time: this.options.clock });
-    await this.context.addInitScript(countMutations, MUTATIONS);
-    this.page = await this.context.newPage();
-    this.listen(this.page);
+    this.context = context;
+    await this.guardNetwork(context);
+    if (this.options.clock !== null) await context.clock.install({ time: this.options.clock });
+    await context.addInitScript(countMutations, MUTATIONS);
+    const page = await context.newPage();
+    this.page = page;
+    this.listen(page);
   }
 
   async ensureLoaded(): Promise<void> {
@@ -523,7 +527,11 @@ export class Session {
 
   async close(): Promise<string | null> {
     const video = this.page?.video() ?? null;
-    await this.context?.close().catch(() => undefined);
+    const { context, browser } = this;
+    this.page = null;
+    this.context = null;
+    this.browser = null;
+    await context?.close().catch(() => undefined);
     let saved: string | null = null;
     if (video !== null) {
       const target = path.join(this.options.out, 'run.webm');
@@ -532,7 +540,7 @@ export class Session {
       rmSync(path.join(this.options.out, '.video'), { recursive: true, force: true });
       saved = target;
     }
-    await this.browser?.close().catch(() => undefined);
+    await browser?.close().catch(() => undefined);
     return saved;
   }
 

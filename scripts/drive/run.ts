@@ -46,6 +46,14 @@ interface PlannedStep extends StepSource {
 }
 
 const STATUS_WIDTH = 7;
+const ENDING_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+export const SIGNAL_ECHO_MS = 1000;
+
+export function signalText(signal: NodeJS.Signals): string {
+  if (signal === 'SIGINT') return 'with Ctrl-C';
+  if (signal === 'SIGHUP') return 'by a closed terminal (SIGHUP)';
+  return `by ${signal}`;
+}
 const QUIET_KINDS: ReadonlySet<string> = new Set(['snapshot', 'console']);
 
 function readStepLines(options: RunOptions, args: readonly string[]): { ok: true; lines: StepSource[]; files: string[] } | { ok: false; error: string } {
@@ -296,23 +304,36 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
 
   let reached: number | null = null;
   let interruption: number | null = null;
-  const interrupted = async () => {
-    if (interruption !== null) process.exit(EXIT.interrupted);
-    interruption = reached ?? 1;
-    process.stderr.write(
-      `\nInterrupted${reached !== null ? ` at step ${reached}` : ' before the first step'}. Closing the browser, writing the record, and stopping the server if no other run is using it. Press Ctrl-C again to leave at once.\n`,
-    );
-    if (session === null) {
-      await leaveServer().catch(() => '');
+  let endedBy: NodeJS.Signals | null = null;
+  let endedAt = 0;
+  const how = () => signalText(endedBy ?? 'SIGINT');
+  const interrupted = (signal: NodeJS.Signals) => {
+    if (endedBy !== null) {
+      if (Date.now() - endedAt < SIGNAL_ECHO_MS) return;
       process.exit(EXIT.interrupted);
     }
-    await session.close().catch(() => null);
+    endedBy = signal;
+    endedAt = Date.now();
+    interruption = reached ?? 1;
+    if (signal === 'SIGHUP') {
+      process.stdout.on('error', () => undefined);
+      process.stderr.on('error', () => undefined);
+    }
+    process.stderr.write(
+      `\nInterrupted ${how()}${reached !== null ? ` at step ${reached}` : ' before the first step'}. Closing the browser, writing the record and the evidence page, and leaving or stopping the server as at any other end. Press Ctrl-C again, a second or more from now, to leave at once without them.\n`,
+    );
+    if (session === null) {
+      void leaveServer()
+        .catch(() => '')
+        .then(() => process.exit(EXIT.interrupted));
+      return;
+    }
+    void session.close().catch(() => null);
   };
-  process.once('SIGINT', interrupted);
-  process.once('SIGTERM', interrupted);
+  for (const signal of ENDING_SIGNALS) process.on(signal, interrupted);
 
   const writeRecords = (): void => {
-    record.result = resultOf({ finished, exitCode, crash, anyRan: records.some((r) => r.result !== 'not run') });
+    record.result = resultOf({ finished, exitCode, crash, interrupted: endedBy !== null, anyRan: records.some((r) => r.result !== 'not run') });
     record.error = crash ?? stopReason;
     record.server = handle === null ? null : { url: server.url, started: handle.started, head: handle.stamp.head };
     for (const [name, content] of recordFiles(record, transcript)) writeFileSync(path.join(out, name), content);
@@ -368,9 +389,10 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       }
       const outcome: StepOutcome = await session.run(item.step, item.index, item.base);
       const step = records[item.index - 1];
-      if (interruption !== null && !outcome.ok) {
+      if (interruption !== null) {
+        interruption = item.index;
         step.result = 'interrupted';
-        step.summary = 'interrupted with Ctrl-C while this step ran, so its outcome is unknown';
+        step.summary = `interrupted ${how()} while this step ran, so its outcome is unknown`;
         say(`${'stop'.padEnd(STATUS_WIDTH)} ${number}  ${short(item.line)}  ->  ${step.summary}`);
         break;
       }
@@ -436,7 +458,7 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       stopReason = `interrupted at step ${interruption}`;
       record.stoppedAt = interruption;
       const passedSoFar = records.filter((r) => r.result === 'passed').length;
-      ending = `${'stop'.padEnd(STATUS_WIDTH)} interrupted with Ctrl-C at step ${interruption} of ${planned.length}, after ${passedSoFar} passed; the record says did not finish.`;
+      ending = `${'stop'.padEnd(STATUS_WIDTH)} interrupted ${how()} at step ${interruption} of ${planned.length}, after ${passedSoFar} passed; the record says did not finish.`;
     }
     const failedList = record.failedExpectations.map((i) => `step ${i} (${short(planned[i - 1].line, 50)})`).join(', ');
     if (serverGone || interruption !== null) {
@@ -456,7 +478,7 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       exitCode = EXIT.interrupted;
       stopReason = `interrupted at step ${interruption}`;
       record.stoppedAt = interruption;
-      ending = `${'stop'.padEnd(STATUS_WIDTH)} interrupted with Ctrl-C before step ${interruption} could run; the record says did not finish.`;
+      ending = `${'stop'.padEnd(STATUS_WIDTH)} interrupted ${how()} before step ${interruption} could run; the record says did not finish.`;
     } else if (!(error instanceof DriveEnvironmentError)) {
       crash = error instanceof Error ? error.message.split('\n')[0] : String(error);
       ending = `${'stop'.padEnd(STATUS_WIDTH)} the driver stopped on an unexpected problem${prepared ? `; ${shown(out)} records it as a driver error` : ''}.`;
@@ -477,8 +499,13 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
     }
     const video = session !== null ? await session.close().catch(() => null) : null;
     const serverNote = await leaveServer().catch((problem: unknown) => ` The server could not be stopped: ${problem instanceof Error ? problem.message : String(problem)}`);
-    process.removeListener('SIGINT', interrupted);
-    process.removeListener('SIGTERM', interrupted);
+    if (interruption !== null && exitCode !== EXIT.interrupted && crash === null) {
+      const last = records.filter((r) => r.result !== 'not run').at(-1)?.index ?? planned.length;
+      exitCode = EXIT.interrupted;
+      finished = false;
+      stopReason = `interrupted after step ${last} of ${planned.length}, while the run was ending`;
+      ending = `${'stop'.padEnd(STATUS_WIDTH)} interrupted ${how()} after step ${last} of ${planned.length}, while the run was ending; the record says did not finish, and each step keeps the result it had.`;
+    }
     if (video !== null) record.video = path.relative(out, video);
     const videoNote = video !== null ? ` Video: ${shown(video)}.` : '';
     const reportNote = prepared ? ` Evidence in ${shown(out)}; read it as a page: ${shown(path.join(out, REPORT_FILE))}.` : '';
@@ -489,6 +516,7 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       writeRecords();
       if (comparison !== null && comparison.ok) writeFileSync(path.join(out, COMPARE_FILE), compareHtml(record, comparison.record, comparison.relative));
     }
+    for (const signal of ENDING_SIGNALS) process.removeListener(signal, interrupted);
   }
   return exitCode;
 }
