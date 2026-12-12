@@ -354,10 +354,12 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
         screenshot: evidence.screenshot !== null ? evidenceFile(out, evidence.screenshot) : null,
         snapshot: evidence.snapshotFile !== null ? evidenceFile(out, evidence.snapshotFile).path : null,
         excerpt: evidence.excerpt,
+        outlined: evidence.outlined,
       };
       detail(`what the page shows instead (${evidence.where} at ${evidence.at}):`);
       for (const line of evidence.excerpt) detail(`| ${line}`);
-      detail(evidence.screenshot !== null ? `failure screenshot: ${shown(evidence.screenshot)}` : 'failure screenshot: the page could not be captured');
+      const outlinedNote = evidence.outlined !== null ? ` (scrolled to ${evidence.outlined} and outlined it in red)` : '';
+      detail(evidence.screenshot !== null ? `failure screenshot: ${shown(evidence.screenshot)}${outlinedNote}` : 'failure screenshot: the page could not be captured');
       exitCode = EXIT.failed;
       if (options.keepGoing && isExpectation(item.step)) {
         record.failedExpectations.push(item.index);

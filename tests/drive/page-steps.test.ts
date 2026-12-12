@@ -447,6 +447,41 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+
+  describe('the failure screenshot shows what failed', () => {
+    const far = appShell(`<div style="height:1600px">Top of the check-in</div><div style="border:1px solid #ccc;padding:8px">Partner Savings<br><label>balance for Partner Savings <input value="12000"></label></div><div style="height:600px"></div>`);
+    const inView = () =>
+      pageNow().evaluate(() => {
+        const input = document.querySelector('input');
+        if (input === null) return false;
+        const rect = input.getBoundingClientRect();
+        return rect.top >= 0 && rect.bottom <= window.innerHeight;
+      });
+
+    it('scrolls the failing control into view, outlines it for the shot, and leaves no outline behind', async () => {
+      const session = await open(far);
+      expect(await inView()).toBe(false);
+      failed(await step(session, 'expect-empty "balance for Partner Savings"', 2));
+      const evidence = await session.failureEvidence(2);
+      expect(evidence.outlined).toBe('textbox "balance for Partner Savings"');
+      expect(await inView()).toBe(true);
+      expect(await pageNow().evaluate(() => document.querySelectorAll('[data-cairn-drive-outline]').length)).toBe(0);
+      expect(evidence.screenshot !== null && existsSync(evidence.screenshot)).toBe(true);
+    });
+
+    it('outlines the region when the step named one and nothing inside it was found', async () => {
+      const session = await open(far);
+      failed(await step(session, 'expect-text "Saved" in "Partner Savings"', 3));
+      expect((await session.failureEvidence(3)).outlined).toBe('card "Partner Savings"');
+    });
+
+    it('says nothing was outlined when the step had no target on the page', async () => {
+      const session = await open(far);
+      failed(await step(session, 'expect-text "Nowhere at all"', 4));
+      expect((await session.failureEvidence(4)).outlined).toBeNull();
+    });
+  });
+
   describe('text checks look where a person looks', () => {
     it('leaves the sidebar out unless full is given, and says where the text is instead', async () => {
       const session = await open(appShell('<h1>Settings</h1><p>Pick a theme.</p>', SIDEBAR));

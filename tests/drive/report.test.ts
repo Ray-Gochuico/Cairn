@@ -138,6 +138,11 @@ describe('reportHtml', () => {
     expect(html).toMatch(/<dt>Console<\/dt><dd><span class="bad">1 page error<\/span>, <span class="bad">1 error<\/span> and 2 warnings[\s\S]*console\.txt/);
   });
 
+  it('says in the caption when the failure shot was scrolled to an outlined control', () => {
+    const steps = base.steps.map((step) => (step.failure ? { ...step, failure: { ...step.failure, outlined: 'textbox "balance for Partner Savings"' } } : step));
+    expect(reportHtml({ ...base, steps })).toContain('What the page showed when step 3 failed, scrolled to textbox &quot;balance for Partner Savings&quot;, outlined in red');
+  });
+
   it('says which outside hosts were blocked, and says so for an older record that has no network line', () => {
     expect(html).toContain('<dt>Network</dt><dd>blocked 3 requests to 1 outside host (query1.finance.yahoo.com 3); only http://localhost:1822 was reachable.');
     expect(reportHtml({ ...base, network: undefined as unknown as null })).toContain('<dt>Network</dt><dd>not recorded</dd>');

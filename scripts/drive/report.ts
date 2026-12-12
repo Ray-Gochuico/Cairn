@@ -18,7 +18,7 @@ export interface StepRecord {
   next?: string;
   details: string[];
   files: EvidenceFile[];
-  failure?: { at: string; where: string; screenshot: EvidenceFile | null; snapshot: string | null; excerpt: string[] };
+  failure?: { at: string; where: string; screenshot: EvidenceFile | null; snapshot: string | null; excerpt: string[]; outlined?: string | null };
 }
 
 export interface ConsoleCounts {
@@ -176,7 +176,10 @@ function stepItem(step: StepRecord): string {
       const body = `<pre>${escapeHtml(step.failure.excerpt.join('\n'))}</pre>`;
       parts.push(`<details><summary>What the page showed instead (${step.failure.excerpt.length} lines)</summary>${body}</details>`);
     }
-    if (step.failure.screenshot) parts.push(figure(step.failure.screenshot, `What the page showed when step ${step.index} failed`));
+    if (step.failure.screenshot) {
+      const outlined = step.failure.outlined ? `, scrolled to ${step.failure.outlined}, outlined in red` : '';
+      parts.push(figure(step.failure.screenshot, `What the page showed when step ${step.index} failed${outlined}`));
+    }
     if (step.failure.snapshot) parts.push(`<p class="files"><a href="${href(step.failure.snapshot)}">${escapeHtml(step.failure.snapshot)}</a></p>`);
   }
   parts.push('</li>');

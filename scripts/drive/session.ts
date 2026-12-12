@@ -102,7 +102,10 @@ export interface FailureEvidence {
   excerpt: string[];
   screenshot: string | null;
   snapshotFile: string | null;
+  outlined: string | null;
 }
+
+export const OUTLINE_ATTR = 'data-cairn-drive-outline';
 
 const pass = (summary: string, details?: string[], files?: string[]): StepOutcome => ({ ok: true, summary, details, files });
 const fail = (problem: string, next: string, files?: string[], details?: string[]): StepOutcome => ({ ok: false, problem, next, files, details });
@@ -300,6 +303,30 @@ function setWriteDelay(args: { key: string; version: number; ms: number }): 'set
   return 'set';
 }
 
+function drawOutline(args: { box: { x: number; y: number; width: number; height: number }; attr: string }): void {
+  const ring = document.createElement('div');
+  ring.setAttribute(args.attr, '');
+  ring.setAttribute('aria-hidden', 'true');
+  Object.assign(ring.style, {
+    position: 'fixed',
+    left: `${args.box.x - 4}px`,
+    top: `${args.box.y - 4}px`,
+    width: `${args.box.width + 8}px`,
+    height: `${args.box.height + 8}px`,
+    border: '3px solid #d0021b',
+    boxShadow: '0 0 0 2px #ffffff',
+    borderRadius: '4px',
+    boxSizing: 'border-box',
+    pointerEvents: 'none',
+    zIndex: '2147483647',
+  });
+  document.body.appendChild(ring);
+}
+
+function removeOutline(attr: string): void {
+  for (const ring of Array.from(document.querySelectorAll(`[${attr}]`))) ring.remove();
+}
+
 function isDarkNow(): boolean {
   return document.documentElement.classList.contains('dark');
 }
@@ -390,6 +417,7 @@ export class Session {
   private readonly inflight = new Set<unknown>();
   private readonly dbResults = new Map<string, { step: number; name: string | undefined; sql: string; rows: Row[] }>();
   private readonly outside = new Map<string, number>();
+  private focus: { locator: Locator; label: string } | null = null;
   private readonly blockedUrls = new Set<string>();
 
   constructor(options: SessionOptions) {
@@ -573,7 +601,12 @@ export class Session {
     return this.where();
   }
 
+  private aim(locator: Locator, label: string): void {
+    this.focus = { locator, label: label.replace(/ \((?:matched on its|[a-z ]+ match for) .*\)$/, '') };
+  }
+
   async run(step: Step, index: number, fileBase: string = invocationDir()): Promise<StepOutcome> {
+    this.focus = null;
     try {
       if (step.kind !== 'open') await this.ensureLoaded();
       return await this.dispatch(step, index, fileBase);
@@ -679,6 +712,7 @@ export class Session {
     if (region === undefined) return { ok: true, scopes: undefined, inText: '', note: '' };
     const found = await resolveRegion(this.p, region, timeoutMs);
     if (!found.ok) return { ok: false, outcome: fail(found.problem, found.next) };
+    this.aim(found.scope.root, found.scope.label);
     return { ok: true, scopes: [found.scope], inText: ` in ${found.scope.label}`, note: found.note };
   }
 
@@ -767,6 +801,7 @@ export class Session {
       return fail(notFound(found, `clickable is named ${quote(name)} in`, near), `Run snapshot to see the names on the page, then use the exact one.${inHint}`);
     }
     const target = (await accessibleName(found.locator)) ?? (await found.locator.evaluate(describeElement));
+    this.aim(found.locator, target);
     const how = found.how === 'exact' ? '' : ` (${found.how} match)`;
     const counted = nth !== undefined ? ` (#${nth} read as the ${ordinalWord(nth)} match in page order; quote the name if #${nth} is part of it)` : '';
     if (times > 1) return this.clickFast(found.locator, target, times, `${found.where}${how}${scoped.note}${counted}`);
@@ -836,7 +871,9 @@ export class Session {
         outcome: fail(notFound(found, `you can type in has the label ${quote(label)} in`, near), 'Run snapshot to see the field labels, then use the exact one.'),
       };
     }
-    return { ok: true, locator: found.locator, where: `${found.where}${scoped.note}`, name: await this.controlName(found.locator, found.how, label) };
+    const name = await this.controlName(found.locator, found.how, label);
+    this.aim(found.locator, name);
+    return { ok: true, locator: found.locator, where: `${found.where}${scoped.note}`, name };
   }
 
   private async controlName(locator: Locator, how: Tier['how'], asked: string): Promise<string> {
@@ -981,6 +1018,7 @@ export class Session {
       return fail(notFound(found, `you can choose in has the label ${quote(label)} in`, near), 'Run snapshot to see the labels, then use the exact one.');
     }
     const control = await this.controlName(found.locator, found.how, label);
+    this.aim(found.locator, control);
     const kind = await found.locator.evaluate(choiceKind);
     const noOption = (names: string[]) =>
       fail(
@@ -1321,6 +1359,7 @@ export class Session {
       return this.wholeNameMissing(found, name, finder, scoped.scopes, checkable ? 'that can be ticked' : 'you can use', roles);
     }
     const target = await this.controlName(found.locator, found.how, name);
+    this.aim(found.locator, target);
     const where = `${found.where}${scoped.note}`;
     if (checkable) {
       const want = kind === 'expect-checked' ? 'checked' : 'unchecked';
@@ -1375,7 +1414,9 @@ export class Session {
     if (found.kind === 'none') {
       return { ok: false, outcome: await this.wholeNameMissing(found, label, finder, scoped.scopes, 'with a value', ['textbox', 'spinbutton', 'searchbox', 'combobox']) };
     }
-    return { ok: true, locator: found.locator, where: `${found.where}${scoped.note}`, name: await this.controlName(found.locator, found.how, label) };
+    const name = await this.controlName(found.locator, found.how, label);
+    this.aim(found.locator, name);
+    return { ok: true, locator: found.locator, where: `${found.where}${scoped.note}`, name };
   }
 
   private async expectValue(label: string, value: string, nth: number | undefined, region: string | undefined): Promise<StepOutcome> {
@@ -1430,6 +1471,7 @@ export class Session {
     if (found.kind === 'none') {
       return fail(`${quote(text)} is not shown as text${scoped.inText} after ${seconds(this.expectMs)} (at ${this.where()}).`, 'Check the wording in the snapshot below.');
     }
+    this.aim(found.locator, quote(text));
     await found.locator.scrollIntoViewIfNeeded({ timeout: this.expectMs }).catch(() => undefined);
     const result = await found.locator.evaluate(contrastProbe, { needle: text, ratio, styleId: FORCE_STYLE });
     if (result.status === 'unmeasurable') {
@@ -1781,6 +1823,20 @@ export class Session {
     return pass(`every database write and stubbed file write now waits ${grouped(ms)} ms before it runs, until delay-writes 0, the next open of a feature or a reload; db waits for held writes`);
   }
 
+  private async outlineFocus(): Promise<string | null> {
+    if (this.focus === null) return null;
+    const { locator, label } = this.focus;
+    try {
+      await locator.scrollIntoViewIfNeeded({ timeout: 1000 });
+      const box = await locator.boundingBox({ timeout: 1000 });
+      if (box === null) return null;
+      await this.p.evaluate(drawOutline, { box, attr: OUTLINE_ATTR });
+      return label;
+    } catch {
+      return null;
+    }
+  }
+
   async failureEvidence(index: number): Promise<FailureEvidence> {
     const at = this.safeWhere();
     const screenshot = path.join(this.options.out, `failure-step-${pad(index)}.png`);
@@ -1789,12 +1845,14 @@ export class Session {
     let excerpt: string[] = [];
     let where = 'the page';
     let savedSnapshot: string | null = null;
+    const outlined = await this.outlineFocus();
     try {
       await this.p.screenshot({ path: screenshot });
       shot = screenshot;
     } catch {
       shot = null;
     }
+    await this.p.evaluate(removeOutline, OUTLINE_ATTR).catch(() => undefined);
     try {
       const snap = await this.snapshotText('focus');
       where = snap.where;
@@ -1805,6 +1863,6 @@ export class Session {
     } catch {
       excerpt = ['(the page could not be read)'];
     }
-    return { at, where, excerpt, screenshot: shot, snapshotFile: savedSnapshot };
+    return { at, where, excerpt, screenshot: shot, snapshotFile: savedSnapshot, outlined: shot === null ? null : outlined };
   }
 }
