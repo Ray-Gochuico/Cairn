@@ -19,7 +19,9 @@ import {
   namesNear,
   partialCandidates,
   resolveRegion,
+  behindNote,
   scopesOf,
+  searchedIn,
   tiersFor,
   type Finder,
   type Found,
@@ -358,10 +360,10 @@ const controlFinder: Finder = (root, tier) =>
 
 type Scoping = { ok: true; scopes: Scope[] | undefined; inText: string; note: string } | { ok: false; outcome: StepOutcome };
 
-type TextTarget = { kind: 'default' } | { kind: 'full' } | { kind: 'region'; scope: Scope };
+type TextTarget = { kind: 'default' } | { kind: 'full' } | { kind: 'whole' } | { kind: 'region'; scope: Scope };
 
 type TextLook =
-  | { ok: true; probe: TextProbeResult; found: TextFound[]; label: string; lines: Map<TextFound, string> }
+  | { ok: true; probe: TextProbeResult; found: TextFound[]; label: string; lines: Map<TextFound, string>; modal: Scope | null }
   | { ok: false; reason: string };
 
 const SEEN: ReadonlySet<string> = new Set(['drawn', 'reader', 'label']);
@@ -1212,21 +1214,23 @@ export class Session {
     let root: Locator;
     let mode: 'default' | 'full' | 'region';
     let label: string;
+    let modal: Scope | null = null;
     if (target.kind === 'region') {
       root = target.scope.root;
       mode = 'region';
       label = target.scope.label;
       if ((await root.count().catch(() => 0)) === 0) return { ok: false, reason: `${label} went away (the page drew it again)` };
     } else {
-      const [top] = target.kind === 'default' ? await scopesOf(this.p) : [null];
+      const [top] = target.kind !== 'full' ? await scopesOf(this.p) : [null];
       if (top !== null && top.kind === 'dialog' && top.modal) {
         root = top.root;
         mode = 'full';
-        label = top.label;
+        label = searchedIn(top);
+        modal = top;
       } else {
         root = this.p.locator('body');
-        mode = target.kind;
-        label = target.kind === 'full' ? 'the whole page' : 'the page outside the sidebar';
+        mode = target.kind === 'default' ? 'default' : 'full';
+        label = target.kind === 'default' ? 'the page outside the sidebar' : 'the whole page';
       }
     }
     const probe = await root.evaluate(textProbe, { needle: text, mode, styleId: FORCE_STYLE }, { timeout: 2000 }).catch(() => null);
@@ -1245,13 +1249,13 @@ export class Session {
       lines.set(item, line.slice(0, 120));
       found.push(item);
     }
-    return { ok: true, probe, found, label, lines };
+    return { ok: true, probe, found, label, lines, modal };
   }
 
   private async watchText(
     text: string,
     region: string | undefined,
-    target: 'default' | 'full',
+    target: 'default' | 'full' | 'whole',
     timeoutMs: number,
     done: (look: Extract<TextLook, { ok: true }>) => boolean,
   ): Promise<{ ok: true; look: TextLook; scoped: Extract<Scoping, { ok: true }> } | { ok: false; outcome: StepOutcome }> {
@@ -1293,7 +1297,8 @@ export class Session {
       const line = look.lines.get(hit);
       const across = line !== undefined ? `, across elements, on the printed line: ${line}` : '';
       const loading = look.probe.root === 'loading' ? '; the page was still loading' : '';
-      return pass(`found ${quote(text)} ${foundPlace(hit, look.label)}${scoped.note}${across}${foundNotes(hit)}${loading}`);
+      const behind = look.modal !== null ? behindNote(look.modal) : '';
+      return pass(`found ${quote(text)} ${foundPlace(hit, look.label)}${behind}${scoped.note}${across}${foundNotes(hit)}${loading}`);
     }
     const unseen = look.found.find((f) => f.exact);
     if (unseen !== undefined) {
@@ -1316,6 +1321,12 @@ export class Session {
     if (region === undefined && !full) {
       const wide = await this.lookFor(text, { kind: 'full' });
       const elsewhere = wide.ok ? wide.found.find((f) => f.exact && SEEN.has(f.state)) : undefined;
+      if (elsewhere !== undefined && look.modal !== null) {
+        return fail(
+          `${quote(text)} is not shown in ${searchedIn(look.modal)}. It is on the page behind that modal dialog, ${foundPlace(elsewhere, 'the page')}, which a person cannot reach while the dialog is open.`,
+          `Close the dialog first, or add full after the quoted text to search behind it as well: ${mode === 'wait' ? 'wait-text' : 'expect-text'} ${quote(text)} full`,
+        );
+      }
       if (elsewhere !== undefined) {
         return fail(
           `${quote(text)} is not shown ${look.label === 'the page outside the sidebar' ? 'outside the sidebar' : `in ${look.label}`}; it is shown ${foundPlace(elsewhere, 'the page')}.`,
@@ -1329,7 +1340,7 @@ export class Session {
   private async expectNoText(text: string, region: string | undefined): Promise<StepOutcome> {
     const gone = (look: Extract<TextLook, { ok: true }>) =>
       !look.found.some((f) => NOT_SURE_GONE.has(f.state)) && this.blankReason(look.probe, look.label) === null;
-    const watched = await this.watchText(text, region, 'full', this.expectMs, gone);
+    const watched = await this.watchText(text, region, 'whole', this.expectMs, gone);
     if (!watched.ok) return watched.outcome;
     const { look, scoped } = watched;
     if (!look.ok) {

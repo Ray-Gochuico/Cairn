@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { REGION_ATTR, regionProbe, type RegionResult } from './page-probes';
+import { LAYER_ATTR, REGION_ATTR, layerProbe, regionProbe, type LayerResult, type RegionResult } from './page-probes';
 
 export type AriaRole = Parameters<Page['getByRole']>[0];
 
@@ -8,6 +8,24 @@ export interface Scope {
   label: string;
   root: Locator;
   modal: boolean;
+  controls?: Locator;
+}
+
+export function behindNote(scope: Scope): string {
+  if (!scope.modal) return '';
+  const name = scope.label.match(/^dialog "(.*)"$/)?.[1];
+  return ` (modal: the page behind ${name !== undefined ? `"${name}"` : 'it'} was not searched)`;
+}
+
+export function searchedIn(scope: Scope): string {
+  return `${scope.label}${behindNote(scope)}`;
+}
+
+export async function markLayer(page: Page): Promise<LayerResult> {
+  return page
+    .locator('body')
+    .evaluate(layerProbe, LAYER_ATTR)
+    .catch((): LayerResult => ({ dialog: false, modal: false, name: '', why: '', popups: 0 }));
 }
 
 export interface Tier {
@@ -90,31 +108,17 @@ export async function scopesOf(page: Page): Promise<Scope[]> {
     ...((await main.count()) > 0 ? [{ kind: 'main' as const, label: 'the main area', root: main.first(), modal: false }] : []),
     { kind: 'page', label: 'the page', root: page.locator('body'), modal: false },
   ];
-  const dialogs = page.locator('[role="dialog"], [role="alertdialog"]').filter({ visible: true });
-  const count = await dialogs.count();
-  if (count === 0) return pageScopes;
-  const top = dialogs.nth(count - 1);
-  const facts = await top
-    .evaluate((el) => {
-      const labelledBy = el.getAttribute('aria-labelledby');
-      const byId = labelledBy
-        ? labelledBy
-            .split(/\s+/)
-            .map((id) => document.getElementById(id)?.textContent ?? '')
-            .join(' ')
-        : '';
-      const heading = el.querySelector('h1, h2, h3, [role="heading"]')?.textContent ?? '';
-      const name = (el.getAttribute('aria-label') || byId || heading).replace(/\s+/g, ' ').trim();
-      return { name, modal: el.getAttribute('aria-modal') === 'true' };
-    })
-    .catch(() => ({ name: '', modal: false }));
+  const layer = await markLayer(page);
+  if (!layer.dialog) return pageScopes;
+  const root = page.locator(`[${LAYER_ATTR}="${layer.modal ? 'modal' : 'dialog'}"]`);
   const dialog: Scope = {
     kind: 'dialog',
-    label: facts.name ? `dialog "${facts.name}"` : 'the open dialog',
-    root: top,
-    modal: facts.modal,
+    label: layer.name ? `dialog "${layer.name}"` : 'the open dialog',
+    root,
+    modal: layer.modal,
+    ...(layer.popups > 0 ? { controls: page.locator(`[${LAYER_ATTR}="modal"], [${LAYER_ATTR}="popup"]`) } : {}),
   };
-  return facts.modal ? [dialog] : [dialog, ...pageScopes];
+  return layer.modal ? [dialog] : [dialog, ...pageScopes];
 }
 
 export type RegionFound = { ok: true; scope: Scope; note: string; warning: string | null } | { ok: false; problem: string; next: string };
@@ -127,9 +131,10 @@ export async function resolveRegion(page: Page, name: string, timeoutMs: number)
   const deadline = Date.now() + timeoutMs;
   let last: RegionResult = { status: 'none', near: [] };
   for (;;) {
+    await markLayer(page);
     last = await page
       .locator('body')
-      .evaluate(regionProbe, { mode: 'mark' as const, name, attr: REGION_ATTR, token })
+      .evaluate(regionProbe, { mode: 'mark' as const, name, attr: REGION_ATTR, token, layerAttr: LAYER_ATTR })
       .catch((): RegionResult => ({ status: 'none', near: [] }));
     if (last.status === 'one') {
       const label = `${last.kind} "${last.label}"`;
@@ -176,7 +181,7 @@ async function describeCandidates(locator: Locator, count: number): Promise<stri
         return `${role} "${clean(el.getAttribute('aria-label') || el.textContent)}"`;
       })
       .catch(() => 'an element that went away'));
-    const region = await item.evaluate(regionProbe, { mode: 'describe' as const, name: '', attr: REGION_ATTR, token: '' }).catch(() => null);
+    const region = await item.evaluate(regionProbe, { mode: 'describe' as const, name: '', attr: REGION_ATTR, token: '', layerAttr: LAYER_ATTR }).catch(() => null);
     const holder = region !== null && region.status === 'described' ? region.text : null;
     const heading =
       holder === null
@@ -238,18 +243,19 @@ async function findOnce(
   const scopes = fixed ?? (await scopesOf(page));
   for (const tier of tiersFor(name).filter((t) => !wholeName || t.how === 'exact' || t.how === 'any case')) {
     for (const scope of scopes) {
-      const matched = finder(scope.root, tier);
+      const matched = finder(scope.controls ?? scope.root, tier);
       const locator = visibleOnly ? matched.filter({ visible: true }) : matched;
       const count = await locator.count();
+      const where = searchedIn(scope);
       if (count > 0 && nth !== undefined) {
-        if (nth > count) return { kind: 'too-few', count, where: scope.label };
-        return { kind: 'one', locator: locator.nth(nth - 1), where: scope.label, how: tier.how };
+        if (nth > count) return { kind: 'too-few', count, where };
+        return { kind: 'one', locator: locator.nth(nth - 1), where, how: tier.how };
       }
-      if (count === 1) return { kind: 'one', locator: locator.first(), where: scope.label, how: tier.how };
-      if (count > 1) return { kind: 'many', candidates: await describeCandidates(locator, count), where: scope.label };
+      if (count === 1) return { kind: 'one', locator: locator.first(), where, how: tier.how };
+      if (count > 1) return { kind: 'many', candidates: await describeCandidates(locator, count), where };
     }
   }
-  return { kind: 'none', where: scopes[0].modal || scopes[0].kind === 'region' ? scopes[0].label : 'the page', scopes };
+  return { kind: 'none', where: scopes[0].modal || scopes[0].kind === 'region' ? searchedIn(scopes[0]) : 'the page', scopes };
 }
 
 const SNAPSHOT_LINE = /^\s*- (\w+) "((?:[^"\\]|\\.)*)"/;

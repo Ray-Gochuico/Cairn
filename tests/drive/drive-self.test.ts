@@ -258,7 +258,7 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
       'full',
     ]);
     expect(run.code).toBe(1);
-    expect(run.out).toMatch(/^ok +2 +click Save x2 +-> +sent 2 clicks to button "Save" in dialog "Review transactions" with no wait between them: 1 landed on the enabled control/m);
+    expect(run.out).toMatch(/^ok +2 +click Save x2 +-> +sent 2 clicks to button "Save" in dialog "Review transactions" \(modal: the page behind "Review transactions" was not searched\) with no wait between them: 1 landed on the enabled control/m);
     expect(run.out).toMatch(/^ok +3 +db .* +-> +1 row, saved/m);
     expect(JSON.parse(readFileSync(path.join(out, '03-db.json'), 'utf8'))).toEqual([{ saved: 4 }]);
     expect(run.out).toMatch(/^ok +5 +db .* +-> +0 rows, saved/m);
@@ -284,6 +284,19 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'))).toMatchObject({ result: 'failed', failedExpectations: [9], console: { file: 'console.txt' } });
   }, 300_000);
 
+  it('searches only the PDF review while it is open, says by name that the page behind it was not searched, and refuses a click behind it', async () => {
+    const out = outDir('modal-review');
+    const run = await drive(['--keep', '--keep-going', '--out', out, 'open', 'statement-review', 'expect-text', 'Green Basket Market', 'expect-no-text', 'Green Basket Market', 'expect-text', 'HARBORVIEW GROCER', 'screenshot', 'review.png', 'click', 'Edit Green Basket Market']);
+    expect(run.code).toBe(1);
+    const behind = '\\(modal: the page behind "Review transactions" was not searched\\)';
+    expect(run.out).toMatch(new RegExp(`^fail +2 +expect-text "Green Basket Market" +-> +"Green Basket Market" is not shown in dialog "Review transactions" ${behind}`, 'm'));
+    expect(run.out).toMatch(new RegExp(`^ok +3 +expect-no-text "Green Basket Market" +-> +"Green Basket Market" is not shown in dialog "Review transactions" ${behind}$`, 'm'));
+    expect(run.out).toMatch(new RegExp(`^ok +4 +expect-text "HARBORVIEW GROCER" +-> +found "HARBORVIEW GROCER" in dialog "Review transactions", .*${behind}`, 'm'));
+    expect(run.out).toMatch(/^ok +5 +screenshot review\.png +-> +saved .*review\.png \(\d+x\d+ px\): the window only, with dialog "Review transactions" open$/m);
+    expect(run.out).toMatch(new RegExp(`^fail +6 +click "Edit Green Basket Market" +-> +Nothing clickable is named "Edit Green Basket Market" in dialog "Review transactions" ${behind}`, 'm'));
+    expect(JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'))).toMatchObject({ result: 'failed', failedExpectations: [2], stoppedAt: 6 });
+  }, 300_000);
+
   it('holds the PDF review save in flight with delay-writes, so the second fast click meets the lock and each row is saved once', async () => {
     const out = outDir('in-flight');
     const run = await drive([
@@ -304,7 +317,7 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     ]);
     expect(run.code).toBe(0);
     expect(run.out).toMatch(/^ok +2 +delay-writes 400 +-> +every database write and stubbed file write now waits 400 ms/m);
-    expect(run.out).toMatch(/^ok +3 +click Save x2 +-> +sent 2 clicks to button "Save" in dialog "Review transactions" with no wait between them: 1 landed on the enabled control, 1 did not/m);
+    expect(run.out).toMatch(/^ok +3 +click Save x2 +-> +sent 2 clicks to button "Save" in dialog "Review transactions" \(modal: the page behind "Review transactions" was not searched\) with no wait between them: 1 landed on the enabled control, 1 did not/m);
     expect(JSON.parse(readFileSync(path.join(out, '05-db.json'), 'utf8'))).toEqual([{ saved: 4 }]);
   }, 300_000);
 

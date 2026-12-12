@@ -1,11 +1,94 @@
 export const REGION_ATTR = 'data-cairn-drive-region';
 export const CLICKS_KEY = '__cairnDriveClicks';
+export const LAYER_ATTR = 'data-cairn-drive-layer';
+
+export interface LayerResult {
+  dialog: boolean;
+  modal: boolean;
+  name: string;
+  why: string;
+  popups: number;
+}
+
+export function layerProbe(_scope: Element, attr: string): LayerResult {
+  for (const old of Array.from(document.querySelectorAll(`[${attr}]`))) old.removeAttribute(attr);
+  const shown = (el: Element): boolean => {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const check = (el as Element & { checkVisibility?: (o: object) => boolean }).checkVisibility;
+    return check ? check.call(el, { checkVisibilityCSS: true, visibilityProperty: true }) : true;
+  };
+  const hiddenFromReaders = (el: Element): boolean => el.closest('[aria-hidden="true"], [inert]') !== null;
+  const nameOf = (el: Element): string => {
+    const labelledBy = el.getAttribute('aria-labelledby');
+    const byId = labelledBy
+      ? labelledBy
+          .split(/\s+/)
+          .map((id) => document.getElementById(id)?.textContent ?? '')
+          .join(' ')
+      : '';
+    const heading = el.querySelector('h1, h2, h3, [role="heading"]')?.textContent ?? '';
+    return (el.getAttribute('aria-label') || byId || heading).replace(/\s+/g, ' ').trim();
+  };
+  const popupsOf = (dialog: Element): Element[] => {
+    const ids = Array.from(dialog.querySelectorAll('[aria-controls], [aria-owns]')).flatMap((el) =>
+      `${el.getAttribute('aria-controls') ?? ''} ${el.getAttribute('aria-owns') ?? ''}`.split(/\s+/).filter((id) => id !== ''),
+    );
+    const found = ids.map((id) => document.getElementById(id)).filter((el): el is HTMLElement => el !== null);
+    return found.filter((el) => !dialog.contains(el) && shown(el) && !hiddenFromReaders(el));
+  };
+  const SKIPPED = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'LINK', 'META']);
+  const LIVE = '[aria-live], [role="status"], [role="alert"], [role="log"]';
+  const outsideHidden = (dialog: Element, popups: readonly Element[]): boolean => {
+    let sawHidden = false;
+    const closed = (el: Element): boolean => {
+      if (SKIPPED.has(el.tagName) || el.matches(LIVE) || popups.includes(el) || !shown(el)) return true;
+      if (hiddenFromReaders(el)) {
+        sawHidden = true;
+        return true;
+      }
+      if (Array.from(el.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? '').trim() !== '')) return false;
+      const children = Array.from(el.children);
+      return children.length > 0 && children.every(closed);
+    };
+    for (let a: Element = dialog; a.parentElement !== null && a !== document.body; a = a.parentElement) {
+      for (const sibling of Array.from(a.parentElement.children)) if (sibling !== a && !closed(sibling)) return false;
+    }
+    return sawHidden;
+  };
+  const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')).filter(shown);
+  if (dialogs.length === 0) return { dialog: false, modal: false, name: '', why: '', popups: 0 };
+  const verdicts = dialogs.map((dialog) => {
+    const popups = popupsOf(dialog);
+    const why =
+      dialog.getAttribute('aria-modal') === 'true'
+        ? 'it is marked aria-modal'
+        : dialog.getAttribute('role') === 'alertdialog'
+          ? 'it is an alert dialog'
+          : dialog.matches(':modal')
+            ? 'it was opened as a modal dialog'
+            : outsideHidden(dialog, popups)
+              ? 'the page outside it is hidden from assistive technology while it is open'
+              : '';
+    return { dialog, popups, why };
+  });
+  const modal = verdicts.filter((v) => v.why !== '').at(-1);
+  if (modal === undefined) {
+    const top = verdicts[verdicts.length - 1];
+    top.dialog.setAttribute(attr, 'dialog');
+    return { dialog: true, modal: false, name: nameOf(top.dialog), why: '', popups: 0 };
+  }
+  modal.dialog.setAttribute(attr, 'modal');
+  for (const popup of modal.popups) popup.setAttribute(attr, 'popup');
+  return { dialog: true, modal: true, name: nameOf(modal.dialog), why: modal.why, popups: modal.popups.length };
+}
 
 export interface RegionArgs {
   mode: 'mark' | 'describe';
   name: string;
   attr: string;
   token: string;
+  layerAttr: string;
 }
 
 export type RegionResult =
@@ -147,9 +230,7 @@ export function regionProbe(target: Element, args: RegionArgs): RegionResult {
   }
 
   for (const old of Array.from(document.querySelectorAll(`[${args.attr}]`))) old.removeAttribute(args.attr);
-  const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')).filter(shown);
-  const modal = dialogs.reverse().find((d) => d.getAttribute('aria-modal') === 'true' || d.getAttribute('role') === 'alertdialog');
-  const root = modal ?? document.body;
+  const root = document.querySelector(`[${args.layerAttr}="modal"]`) ?? document.body;
   const wanted = norm(args.name);
   const low = wanted.toLowerCase();
   const tierOf = (label: string): number => {

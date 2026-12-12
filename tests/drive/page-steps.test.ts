@@ -175,6 +175,67 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     if (out !== '') rmSync(out, { recursive: true, force: true });
   });
 
+  describe('modal dialogs in every form the app or a browser makes', () => {
+    const BEHIND = '<main><section aria-label="Spending"><h1>Spending</h1><p>Green Basket Market</p><button onclick="window.behindClicked=true">Edit Green Basket Market</button><label>Note behind <input></label></section><div role="status" aria-live="polite">Saved</div></main>';
+    const INSIDE = '<h2 id="review-title">Review transactions</h2><p>HARBORVIEW GROCER</p><button onclick="window.saveClicked=true">Save</button>';
+    const FORMS: Record<string, string> = {
+      'aria-modal': `${BEHIND}<div role="dialog" aria-modal="true" aria-labelledby="review-title">${INSIDE}</div>`,
+      alertdialog: `${BEHIND}<div role="alertdialog" aria-labelledby="review-title">${INSIDE}</div>`,
+      'native showModal': `${BEHIND}<dialog id="native" aria-labelledby="review-title">${INSIDE}</dialog><script>document.getElementById('native').showModal()</script>`,
+      'page hidden like Radix': `<div id="app">${BEHIND.replace('<main>', '<main aria-hidden="true" data-aria-hidden="true">').replace('<div role="status" aria-live="polite">Saved</div></main>', '</main><div role="status" aria-live="polite">Saved</div>')}</div><div aria-hidden="true" data-aria-hidden="true" style="position:fixed;inset:0;background:rgba(0,0,0,.5)"></div><div role="dialog" aria-labelledby="review-title" style="position:fixed;top:40px;left:40px;background:#fff;padding:12px">${INSIDE}</div>`,
+      'page inert': `<div inert>${BEHIND}</div><div role="dialog" aria-labelledby="review-title" style="position:fixed;top:40px;left:40px;background:#fff;padding:12px">${INSIDE}</div>`,
+    };
+    const NOT_SEARCHED = 'dialog "Review transactions" (modal: the page behind "Review transactions" was not searched)';
+
+    for (const [form, body] of Object.entries(FORMS)) {
+      it(`searches only the dialog while it is open (${form}) and says so by name, pass or fail`, async () => {
+        const session = await open(shell(body));
+        expect(passed(await step(session, 'expect-text "HARBORVIEW GROCER"'))).toContain('(modal: the page behind "Review transactions" was not searched)');
+        expect(failed(await step(session, 'expect-text "Green Basket Market"'))).toContain(NOT_SEARCHED);
+        expect(passed(await step(session, 'expect-no-text "Green Basket Market"'))).toBe(`"Green Basket Market" is not shown in ${NOT_SEARCHED}`);
+        expect(failed(await step(session, 'expect-no-text "HARBORVIEW GROCER"'))).toMatch(/is still shown in dialog "Review transactions"/);
+        expect(failed(await step(session, 'click "Edit Green Basket Market"'))).toContain(`Nothing clickable is named "Edit Green Basket Market" in ${NOT_SEARCHED}`);
+        expect(await pageNow().evaluate(() => (window as unknown as { behindClicked?: boolean }).behindClicked ?? false)).toBe(false);
+        expect(failed(await step(session, 'fill "Note behind" hello'))).toContain(NOT_SEARCHED);
+        expect(passed(await step(session, 'click Save'))).toContain(`button "Save" in ${NOT_SEARCHED}`);
+        expect(await pageNow().evaluate(() => (window as unknown as { saveClicked?: boolean }).saveClicked ?? false)).toBe(true);
+        expect(passed(await step(session, 'screenshot modal.png'))).toContain('the window only, with dialog "Review transactions" open');
+      });
+    }
+
+    it('keeps searching the page behind a dialog that is not modal, and says nothing about a modal dialog', async () => {
+      const session = await open(shell(`${BEHIND}<div role="dialog" aria-labelledby="review-title" style="position:fixed;top:40px;right:20px;background:#fff">${INSIDE}</div>`));
+      expect(passed(await step(session, 'expect-text "Green Basket Market"'))).not.toContain('modal');
+      expect(passed(await step(session, 'click "Edit Green Basket Market"'))).not.toContain('modal');
+      expect(await pageNow().evaluate(() => (window as unknown as { behindClicked?: boolean }).behindClicked ?? false)).toBe(true);
+    });
+
+    it('reaches a choice list the modal dialog portals outside itself, and one opened from the page with no dialog', async () => {
+      const portaled = await open(
+        shell(
+          `<div aria-hidden="true" data-aria-hidden="true">${BEHIND}</div><div role="dialog" aria-labelledby="review-title" style="position:fixed;top:40px;left:40px;background:#fff">${INSIDE}<button role="combobox" aria-expanded="true" aria-controls="category-list">Category</button></div><div style="position:fixed;top:300px;left:40px;background:#fff"><div role="listbox" id="category-list"><div role="option" onclick="window.picked='Groceries'">Groceries</div></div></div>`,
+        ),
+      );
+      expect(passed(await step(portaled, 'click Groceries'))).toContain('option "Groceries"');
+      expect(await pageNow().evaluate(() => (window as unknown as { picked?: string }).picked)).toBe('Groceries');
+      expect(passed(await step(portaled, 'expect-no-text "Green Basket Market"'))).toContain(NOT_SEARCHED);
+      await context?.close();
+      const plain = await open(
+        shell(
+          `<main><h1>Budget</h1><button role="combobox" aria-expanded="true" aria-controls="month-list">Month</button></main><div style="position:fixed;top:300px;left:40px;background:#fff"><div role="listbox" id="month-list"><div role="option" onclick="window.picked='December'">December</div></div></div>`,
+        ),
+      );
+      expect(passed(await step(plain, 'click December'))).not.toContain('modal');
+      expect(await pageNow().evaluate(() => (window as unknown as { picked?: string }).picked)).toBe('December');
+    });
+
+    it('searches only the dialog for a region named inside it while it is open', async () => {
+      const session = await open(shell(FORMS['page hidden like Radix']));
+      expect(passed(await step(session, 'expect-text "HARBORVIEW GROCER" in "Review transactions"'))).toContain('HARBORVIEW GROCER');
+      expect(failed(await step(session, 'expect-text "Green Basket Market" in "Spending"'))).toMatch(/No card, row, list item, section or dialog is named "Spending"/);
+    });
+  });
+
   describe('screenshot full', () => {
     const tall = appShell(`<div style="height:2400px;padding:8px">Top of the page<div style="position:absolute;top:2300px">Bottom line</div></div>`);
 
@@ -515,7 +576,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       );
       expect(failed(await step(session, 'expect-text "Balance $5,000 behind"'))).toMatch(/not shown in dialog "Edit"/);
       expect(passed(await step(session, 'expect-text "Dialog body"'))).toMatch(/found "Dialog body" in dialog "Edit", paragraph "Dialog body"/);
-      expect(failed(await step(session, 'expect-no-text "Balance $5,000 behind"'))).toMatch(/still shown in the main area[\s\S]*a person may still see it: something see-through is drawn over it/);
+      expect(passed(await step(session, 'expect-no-text "Balance $5,000 behind"'))).toBe('"Balance $5,000 behind" is not shown in dialog "Edit" (modal: the page behind "Edit" was not searched)');
     });
 
     it('matches whole words in the case given, and names the paragraph a match sits in', async () => {
