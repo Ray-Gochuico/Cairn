@@ -1,9 +1,10 @@
 import type { Locator, Page } from '@playwright/test';
+import { REGION_ATTR, regionProbe, type RegionResult } from './page-probes';
 
 export type AriaRole = Parameters<Page['getByRole']>[0];
 
 export interface Scope {
-  kind: 'dialog' | 'main' | 'page';
+  kind: 'dialog' | 'main' | 'page' | 'region';
   label: string;
   root: Locator;
   modal: boolean;
@@ -38,6 +39,8 @@ export const CLICKABLE_ROLES: readonly AriaRole[] = [
   'combobox',
 ];
 
+export const CHECKABLE_ROLES: readonly AriaRole[] = ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'];
+
 export const FIELD_ROLES: readonly AriaRole[] = ['textbox', 'spinbutton', 'searchbox', 'combobox'];
 
 export const CHOICE_ROLES: readonly AriaRole[] = ['combobox', 'listbox', 'radiogroup', 'tablist'];
@@ -61,6 +64,15 @@ export function byRoles(root: Locator, roles: readonly AriaRole[], tier: Tier): 
   return roles
     .map((role) => root.getByRole(role, { name: tier.match, exact: tier.exact }))
     .reduce((all, next) => all.or(next));
+}
+
+export function summaries(root: Locator, tier: Tier): Locator {
+  const text = typeof tier.match === 'string' ? (tier.exact ? new RegExp(`^\\s*${escapeRegex(tier.match)}\\s*$`) : tier.match) : tier.match;
+  return root.locator('summary').filter({ hasText: text });
+}
+
+export function clickables(root: Locator, tier: Tier): Locator {
+  return byRoles(root, CLICKABLE_ROLES, tier).or(summaries(root, tier));
 }
 
 export async function scopesOf(page: Page): Promise<Scope[]> {
@@ -96,46 +108,95 @@ export async function scopesOf(page: Page): Promise<Scope[]> {
   return facts.modal ? [dialog] : [dialog, ...pageScopes];
 }
 
+export type RegionFound = { ok: true; scope: Scope; note: string } | { ok: false; problem: string; next: string };
+
+let regionCounter = 0;
+
+export async function resolveRegion(page: Page, name: string, timeoutMs: number): Promise<RegionFound> {
+  regionCounter += 1;
+  const token = `r${process.pid}-${regionCounter}`;
+  const deadline = Date.now() + timeoutMs;
+  let last: RegionResult = { status: 'none', near: [] };
+  for (;;) {
+    last = await page
+      .locator('body')
+      .evaluate(regionProbe, { mode: 'mark' as const, name, attr: REGION_ATTR, token })
+      .catch((): RegionResult => ({ status: 'none', near: [] }));
+    if (last.status === 'one') {
+      const label = `${last.kind} "${last.label}"`;
+      const where = last.line > 1 ? `${label} (its ${last.line === 2 ? '2nd' : '3rd'} line; it starts "${last.first.slice(0, 40)}")` : label;
+      return {
+        ok: true,
+        scope: { kind: 'region', label: where, root: page.locator(`[${REGION_ATTR}="${token}"]`), modal: false },
+        note: last.how === 'exact' ? '' : ` (the region name is a ${last.how} match)`,
+      };
+    }
+    if (Date.now() >= deadline) break;
+    await page.waitForTimeout(POLL_MS);
+  }
+  if (last.status === 'many') {
+    return {
+      ok: false,
+      problem: `Several regions match "${name}": ${last.candidates.join('; ')}.`,
+      next: 'Use a longer region name, as the region shows it, so only one matches. Run snapshot to see the names.',
+    };
+  }
+  const near = last.status === 'none' && last.near.length > 0 ? ` Regions with a similar name: ${last.near.join(', ')}.` : '';
+  return {
+    ok: false,
+    problem: `No card, row, list item, section or dialog is named "${name}" here.${near}`,
+    next: 'Name the region by its title or first line as it shows on screen. To check text that holds the word in, quote the whole text instead.',
+  };
+}
+
 async function describeCandidates(locator: Locator, count: number): Promise<string[]> {
   const out: string[] = [];
   for (let i = 0; i < Math.min(count, 6); i++) {
-    const text = await locator
-      .nth(i)
+    const item = locator.nth(i);
+    const own = await item
       .evaluate((el) => {
         const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
         const role = el.getAttribute('role') || el.tagName.toLowerCase();
-        const name = clean(el.getAttribute('aria-label') || el.textContent);
-        const row = el.parentElement?.closest('[role="row"], tr, li, [role="listitem"]');
-        if (row) return `${role} "${name}" in the row "${clean(row.textContent)}"`;
-        let holder = el.parentElement;
-        while (holder && holder !== document.body) {
-          const heading = Array.from(holder.querySelectorAll('h1, h2, h3, h4, h5, h6, [role="heading"]')).find(
-            (h) => !el.contains(h) && !h.contains(el),
-          );
-          if (heading) return `${role} "${name}" under "${clean(heading.textContent)}"`;
-          holder = holder.parentElement;
-        }
-        return `${role} "${name}"`;
+        return `${role} "${clean(el.getAttribute('aria-label') || el.textContent)}"`;
       })
       .catch(() => 'an element that went away');
-    out.push(`#${i + 1} ${text}`);
+    const region = await item.evaluate(regionProbe, { mode: 'describe' as const, name: '', attr: REGION_ATTR, token: '' }).catch(() => null);
+    const holder = region !== null && region.status === 'described' ? region.text : null;
+    const heading =
+      holder === null
+        ? await item
+            .evaluate((el) => {
+              let holderEl = el.parentElement;
+              while (holderEl && holderEl !== document.body) {
+                const found = Array.from(holderEl.querySelectorAll('h1, h2, h3, h4, h5, h6, [role="heading"]')).find(
+                  (h) => !el.contains(h) && !h.contains(el),
+                );
+                if (found) return (found.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+                holderEl = holderEl.parentElement;
+              }
+              return null;
+            })
+            .catch(() => null)
+        : null;
+    const where = holder !== null ? ` in ${holder}` : heading !== null ? ` under "${heading}"` : '';
+    out.push(`#${i + 1} ${own}${where}`);
   }
   if (count > 6) out.push(`and ${count - 6} more`);
   return out;
 }
 
-export async function findOne(
-  page: Page,
-  name: string,
-  finder: Finder,
-  timeoutMs: number,
-  options: { visibleOnly?: boolean; nth?: number } = {},
-): Promise<Found> {
+export interface FindOptions {
+  visibleOnly?: boolean;
+  nth?: number;
+  scopes?: Scope[];
+}
+
+export async function findOne(page: Page, name: string, finder: Finder, timeoutMs: number, options: FindOptions = {}): Promise<Found> {
   const visibleOnly = options.visibleOnly ?? true;
   const deadline = Date.now() + timeoutMs;
   let last: Found = { kind: 'none', where: 'the page', scopes: [] };
   for (;;) {
-    last = await findOnce(page, name, finder, visibleOnly, options.nth);
+    last = await findOnce(page, name, finder, visibleOnly, options.nth, options.scopes);
     if (last.kind === 'one' || Date.now() >= deadline) return last;
     await page.waitForTimeout(POLL_MS);
   }
@@ -147,8 +208,9 @@ async function findOnce(
   finder: Finder,
   visibleOnly: boolean,
   nth: number | undefined,
+  fixed: Scope[] | undefined,
 ): Promise<Found> {
-  const scopes = await scopesOf(page);
+  const scopes = fixed ?? (await scopesOf(page));
   for (const tier of tiersFor(name)) {
     for (const scope of scopes) {
       const matched = finder(scope.root, tier);
@@ -162,7 +224,7 @@ async function findOnce(
       if (count > 1) return { kind: 'many', candidates: await describeCandidates(locator, count), where: scope.label };
     }
   }
-  return { kind: 'none', where: scopes[0].modal ? scopes[0].label : 'the page', scopes };
+  return { kind: 'none', where: scopes[0].modal || scopes[0].kind === 'region' ? scopes[0].label : 'the page', scopes };
 }
 
 const SNAPSHOT_LINE = /^\s*- (\w+) "((?:[^"\\]|\\.)*)"/;

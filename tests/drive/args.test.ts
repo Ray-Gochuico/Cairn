@@ -10,11 +10,14 @@ describe('parseDriveArgs', () => {
   });
 
   it('reads the map commands and stop', () => {
-    expect(parseDriveArgs(['features'])).toEqual({ kind: 'features' });
-    expect(parseDriveArgs(['describe', 'monthly-check-in'])).toEqual({ kind: 'describe', id: 'monthly-check-in' });
+    expect(parseDriveArgs(['features'])).toEqual({ kind: 'features', query: null });
+    expect(parseDriveArgs(['features', 'check-in'])).toEqual({ kind: 'features', query: 'check-in' });
+    expect(parseDriveArgs(['features', 'balance', 'history'])).toEqual({ kind: 'features', query: 'balance history' });
+    expect(parseDriveArgs(['describe', 'monthly-check-in'])).toEqual({ kind: 'describe', query: 'monthly-check-in' });
+    expect(parseDriveArgs(['describe', 'Monthly', 'check-in'])).toEqual({ kind: 'describe', query: 'Monthly check-in' });
     expect(parseDriveArgs(['stop'])).toEqual({ kind: 'stop' });
     const missing = parseDriveArgs(['describe']);
-    expect(missing.kind === 'usage-error' && missing.message).toMatch(/describe <feature id>[\s\S]*features/);
+    expect(missing.kind === 'usage-error' && missing.message).toMatch(/describe <feature id or name>[\s\S]*features/);
   });
 
   it('runs the steps with the default options when no flag is given', () => {
@@ -30,8 +33,11 @@ describe('parseDriveArgs', () => {
       out: null,
       video: false,
       headed: false,
-      file: null,
+      files: [],
       timeoutSeconds: 10,
+      keepGoing: false,
+      quiet: false,
+      claim: null,
     });
   });
 
@@ -61,8 +67,11 @@ describe('parseDriveArgs', () => {
         out: 'evidence.local/setup',
         video: true,
         headed: true,
-        file: 'steps.txt',
+        files: ['steps.txt'],
         timeoutSeconds: 30,
+        keepGoing: false,
+        quiet: false,
+        claim: null,
       },
       args: ['open', '/setup'],
     });
@@ -70,7 +79,30 @@ describe('parseDriveArgs', () => {
 
   it('runs a steps file alone', () => {
     const parsed = parseDriveArgs(['-f', '-']);
-    expect(parsed.kind === 'run' && parsed.options.file).toBe('-');
+    expect(parsed.kind === 'run' && parsed.options.files).toEqual(['-']);
+  });
+
+  it('runs several steps files in the order given, then the steps on the command line', () => {
+    const parsed = parseDriveArgs(['--file', 'setup.steps', '-f', 'check.steps', '--file=more.steps', 'snapshot']);
+    expect(parsed.kind === 'run' && parsed.options.files).toEqual(['setup.steps', 'check.steps', 'more.steps']);
+    expect(parsed.kind === 'run' && parsed.args).toEqual(['snapshot']);
+    const mixed = parseDriveArgs(['--file', '-', '--file', 'check.steps']);
+    expect(mixed.kind === 'usage-error' && mixed.message).toMatch(/stdin/);
+  });
+
+  it('reads --keep-going, --quiet and --claim', () => {
+    const parsed = parseDriveArgs(['--keep-going', '--quiet', '--claim', 'Saving twice stores one row', 'open', 'spending']);
+    expect(parsed.kind === 'run' && parsed.options).toMatchObject({ keepGoing: true, quiet: true, claim: 'Saving twice stores one row' });
+    const empty = parseDriveArgs(['--claim', ' ', 'snapshot']);
+    expect(empty.kind === 'usage-error' && empty.message).toMatch(/--claim needs the sentence/);
+  });
+
+  it('passes --drag through to the drop step instead of reading it as a flag', () => {
+    expect(parseDriveArgs(['drop', '--drag', 'Import', 'a.pdf'])).toEqual({
+      kind: 'run',
+      options: DEFAULT_OPTIONS,
+      args: ['drop', '--drag', 'Import', 'a.pdf'],
+    });
   });
 
   it('refuses bad flags and values with the fix in the message', () => {

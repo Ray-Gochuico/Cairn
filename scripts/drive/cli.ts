@@ -1,5 +1,5 @@
 import { parseDriveArgs } from './args';
-import { describeById, featureList } from './feature-format';
+import { describeByQuery, featureList, featureSearch } from './feature-format';
 import { EXIT, usageText } from './help';
 import { runCommand } from './run';
 import { stopKept } from './server';
@@ -15,10 +15,10 @@ async function main(argv: readonly string[]): Promise<number> {
       process.stderr.write(`${command.message}\n`);
       return EXIT.usage;
     case 'features':
-      process.stdout.write(`${featureList()}\n`);
+      process.stdout.write(`${command.query === null ? featureList() : featureSearch(command.query)}\n`);
       return EXIT.passed;
     case 'describe': {
-      const described = describeById(command.id);
+      const described = describeByQuery(command.query);
       if (!described.ok) {
         process.stderr.write(`${described.error}\n`);
         return EXIT.usage;
@@ -36,7 +36,7 @@ async function main(argv: readonly string[]): Promise<number> {
       return EXIT.passed;
     }
     case 'run':
-      return runCommand(command.options, command.args);
+      return runCommand(command.options, command.args, argv);
   }
 }
 

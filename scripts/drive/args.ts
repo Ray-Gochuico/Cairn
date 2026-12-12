@@ -1,5 +1,5 @@
 import { parseLocalClock } from './clock';
-import { closestName } from './steps';
+import { STEP_FLAGS, closestName } from './steps';
 
 export type Profile = 'seed' | 'empty';
 
@@ -10,8 +10,11 @@ export interface RunOptions {
   out: string | null;
   video: boolean;
   headed: boolean;
-  file: string | null;
+  files: string[];
   timeoutSeconds: number;
+  keepGoing: boolean;
+  quiet: boolean;
+  claim: string | null;
 }
 
 export const DEFAULT_OPTIONS: RunOptions = {
@@ -21,22 +24,25 @@ export const DEFAULT_OPTIONS: RunOptions = {
   out: null,
   video: false,
   headed: false,
-  file: null,
+  files: [],
   timeoutSeconds: 10,
+  keepGoing: false,
+  quiet: false,
+  claim: null,
 };
 
 export const MAX_TIMEOUT_SECONDS = 600;
 
 export type DriveCommand =
   | { kind: 'help' }
-  | { kind: 'features' }
-  | { kind: 'describe'; id: string }
+  | { kind: 'features'; query: string | null }
+  | { kind: 'describe'; query: string }
   | { kind: 'stop' }
   | { kind: 'run'; options: RunOptions; args: string[] }
   | { kind: 'usage-error'; message: string };
 
-const VALUE_FLAGS = ['--profile', '--clock', '--out', '--file', '--timeout'] as const;
-const SWITCH_FLAGS = ['--keep', '--video', '--headed'] as const;
+const VALUE_FLAGS = ['--profile', '--clock', '--out', '--file', '--timeout', '--claim'] as const;
+const SWITCH_FLAGS = ['--keep', '--video', '--headed', '--keep-going', '--quiet'] as const;
 const ALL_FLAGS: readonly string[] = [...VALUE_FLAGS, ...SWITCH_FLAGS, '--help'];
 
 type ValueFlag = (typeof VALUE_FLAGS)[number];
@@ -69,7 +75,11 @@ function applyValue(options: RunOptions, flag: ValueFlag, value: string): string
       options.out = value;
       return null;
     case '--file':
-      options.file = value;
+      options.files = [...options.files, value];
+      return null;
+    case '--claim':
+      if (value.trim() === '') return '--claim needs the sentence the run sets out to show, such as --claim "Saving twice stores one row".';
+      options.claim = value.trim();
       return null;
     case '--timeout': {
       const seconds = Number(value);
@@ -86,16 +96,18 @@ function applySwitch(options: RunOptions, flag: SwitchFlag): void {
   if (flag === '--keep') options.keep = true;
   if (flag === '--video') options.video = true;
   if (flag === '--headed') options.headed = true;
+  if (flag === '--keep-going') options.keepGoing = true;
+  if (flag === '--quiet') options.quiet = true;
 }
 
 export function parseDriveArgs(argv: readonly string[]): DriveCommand {
   if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) return { kind: 'help' };
-  const options: RunOptions = { ...DEFAULT_OPTIONS };
+  const options: RunOptions = { ...DEFAULT_OPTIONS, files: [] };
   const positionals: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const isShortFile = arg === '-f';
-    if (!arg.startsWith('--') && !isShortFile) {
+    if ((!arg.startsWith('--') && !isShortFile) || STEP_FLAGS.includes(arg)) {
       positionals.push(arg);
       continue;
     }
@@ -120,15 +132,18 @@ export function parseDriveArgs(argv: readonly string[]): DriveCommand {
   }
   const [first, ...rest] = positionals;
   if (first === 'help') return { kind: 'help' };
-  if (first === 'features') return { kind: 'features' };
+  if (first === 'features') return { kind: 'features', query: rest.length > 0 ? rest.join(' ') : null };
   if (first === 'stop') return { kind: 'stop' };
   if (first === 'describe') {
-    if (rest.length !== 1) {
-      return usageError('Write it as: npm run drive -- describe <feature id>. List the ids with: npm run drive -- features.');
+    if (rest.length === 0) {
+      return usageError('Write it as: npm run drive -- describe <feature id or name>. List the features with: npm run drive -- features.');
     }
-    return { kind: 'describe', id: rest[0] };
+    return { kind: 'describe', query: rest.join(' ') };
   }
-  if (positionals.length === 0 && options.file === null) {
+  if (options.files.includes('-') && options.files.length > 1) {
+    return usageError('Only one steps file can come from stdin (--file -), and it cannot be mixed with other --file flags.');
+  }
+  if (positionals.length === 0 && options.files.length === 0) {
     return usageError('Nothing to run. Give steps, such as: npm run drive -- open spending snapshot, or a steps file with --file.');
   }
   return { kind: 'run', options, args: positionals };
@@ -146,5 +161,7 @@ function exampleFor(flag: ValueFlag): string {
       return 'steps.txt';
     case '--timeout':
       return '20';
+    case '--claim':
+      return '"Saving twice stores one row"';
   }
 }

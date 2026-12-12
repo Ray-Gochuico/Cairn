@@ -2,6 +2,11 @@ import type { Profile } from './args';
 
 export type SidebarGroup = 'Overview' | 'Money' | 'Planning' | 'System';
 
+export interface GeneratedFile {
+  name: string;
+  bytes: () => Uint8Array;
+}
+
 export interface Feature {
   id: string;
   name: string;
@@ -12,6 +17,8 @@ export interface Feature {
   checks: readonly string[];
   sources: readonly string[];
   aliases?: readonly string[];
+  formerIds?: readonly string[];
+  files?: readonly GeneratedFile[];
 }
 
 const DASHBOARD = ['open /net-worth', 'click Dashboard'] as const;

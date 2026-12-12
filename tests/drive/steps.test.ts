@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { STEP_GUIDE, groupStepArgs, parseStep, parseStepFile, type Step } from '../../scripts/drive/steps';
+import {
+  EXPECTATION_STEPS,
+  STEP_GUIDE,
+  groupStepArgs,
+  isExpectation,
+  misspeltStep,
+  misspeltWordsIn,
+  parseStep,
+  parseStepFile,
+  type Step,
+} from '../../scripts/drive/steps';
 
 const step = (line: string): Step => {
   const parsed = parseStep(line);
@@ -17,8 +27,8 @@ describe('parseStep', () => {
   it('reads open with a feature id or a route', () => {
     expect(step('open spending')).toEqual({ kind: 'open', target: 'spending' });
     expect(step('open /investments?manage=accounts')).toEqual({ kind: 'open', target: '/investments?manage=accounts' });
-    expect(error('open')).toMatch(/open <feature id or \/route>/);
-    expect(error('open Spending Page')).toMatch(/feature id/);
+    expect(error('open')).toMatch(/open <feature or \/route>/);
+    expect(step('open Monthly check-in')).toEqual({ kind: 'open', target: 'Monthly check-in' });
   });
 
   it('takes the rest of the line as the name or text, with or without quotes', () => {
@@ -62,7 +72,7 @@ describe('parseStep', () => {
       label: 'Transactions PDF or CSV',
       files: ['a.csv', 'my statement.pdf'],
     });
-    expect(error('drop Import')).toMatch(/drop <label> \[#n\] <file\.\.\.>/);
+    expect(error('drop Import')).toMatch(/drop \[--drag\] <label> \[#n\] <file\.\.\.>/);
     expect(step('drop Import #2 a.csv')).toEqual({ kind: 'drop', label: 'Import', nth: 2, files: ['a.csv'] });
   });
 
@@ -81,7 +91,7 @@ describe('parseStep', () => {
     expect(step('theme dark')).toEqual({ kind: 'theme', scheme: 'dark' });
     expect(step('console')).toEqual({ kind: 'console' });
     expect(step('reload')).toEqual({ kind: 'reload' });
-    expect(error('snapshot everything')).toMatch(/snapshot \[full\]/);
+    expect(error('snapshot everything')).toMatch(/snapshot, snapshot full or snapshot in/);
     expect(error('screenshot spending.gif')).toMatch(/\.png/);
     expect(error('resize big')).toMatch(/390x844/);
     expect(error('resize 10x10')).toMatch(/between/);
@@ -103,8 +113,8 @@ describe('parseStep', () => {
   });
 
   it('names an unknown step, suggests the closest one, and points at help', () => {
-    expect(error('clik Save')).toMatch(/Unknown step "clik"[\s\S]*click[\s\S]*help/);
-    expect(error('evaluate document.title')).toMatch(/Unknown step "evaluate"/);
+    expect(error('clik Save')).toMatch(/^clik is not a step\. Did you mean click\?[\s\S]*help/);
+    expect(error('evaluate document.title')).toMatch(/^evaluate is not a step\./);
     expect(error('   ')).toMatch(/empty/);
   });
 
@@ -125,6 +135,135 @@ describe('parseStep', () => {
       expect(guide.does).toMatch(/\.$/);
       expect(guide.does).not.toMatch(/!/);
     }
+  });
+});
+
+describe('parseStep, the steps added in round 2', () => {
+  it('reads type and clear like fill', () => {
+    expect(step('type "balance for Partner Savings" 2000')).toEqual({ kind: 'type', label: 'balance for Partner Savings', text: '2000' });
+    expect(step('type Note #2 hello there')).toEqual({ kind: 'type', label: 'Note', nth: 2, text: 'hello there' });
+    expect(step('clear "balance for Joint Checking"')).toEqual({ kind: 'clear', label: 'balance for Joint Checking' });
+    expect(step('clear Amount #3')).toEqual({ kind: 'clear', label: 'Amount', nth: 3 });
+    expect(error('type Note')).toMatch(/type <label> \[#n\] <text>/);
+    expect(error('clear')).toMatch(/clear <label> \[#n\]/);
+  });
+
+  it('reads the state checks with a name or a label', () => {
+    expect(step('expect-checked Flip signs')).toEqual({ kind: 'expect-checked', name: 'Flip signs' });
+    expect(step('expect-unchecked "Include LAKESIDE BOOKS" #1')).toEqual({ kind: 'expect-unchecked', name: 'Include LAKESIDE BOOKS', nth: 1 });
+    expect(step('expect-disabled Commit (0 rows)')).toEqual({ kind: 'expect-disabled', name: 'Commit (0 rows)' });
+    expect(step('expect-enabled Save')).toEqual({ kind: 'expect-enabled', name: 'Save' });
+    expect(step('expect-value "balance for Partner Savings" 12000')).toEqual({
+      kind: 'expect-value',
+      label: 'balance for Partner Savings',
+      value: '12000',
+    });
+    expect(step('expect-value Note ""')).toEqual({ kind: 'expect-value', label: 'Note', value: '' });
+    expect(step('expect-empty "value for Sample Home"')).toEqual({ kind: 'expect-empty', label: 'value for Sample Home' });
+    expect(error('expect-checked')).toMatch(/expect-checked <name> \[#n\]/);
+    expect(error('expect-value Note')).toMatch(/expect-value <label> \[#n\] <value>/);
+  });
+
+  it('reads expect-contrast with an optional ratio from 1 to 21', () => {
+    expect(step('expect-contrast "Enter a number"')).toEqual({ kind: 'expect-contrast', text: 'Enter a number' });
+    expect(step('expect-contrast "Enter a number" 7')).toEqual({ kind: 'expect-contrast', text: 'Enter a number', ratio: 7 });
+    expect(step('expect-contrast Saved 4.5:1')).toEqual({ kind: 'expect-contrast', text: 'Saved', ratio: 4.5 });
+    expect(step('expect-contrast "Step 3"')).toEqual({ kind: 'expect-contrast', text: 'Step 3' });
+    expect(step('expect-contrast 2026')).toEqual({ kind: 'expect-contrast', text: '2026' });
+    expect(error('expect-contrast Total 2026')).toMatch(/between 1 and 21[\s\S]*quote the text/);
+    expect(error('expect-contrast')).toMatch(/expect-contrast <text> \[ratio\]/);
+  });
+
+  it('reads expect-no-sideways-scroll with nothing after it', () => {
+    expect(step('expect-no-sideways-scroll')).toEqual({ kind: 'expect-no-sideways-scroll' });
+    expect(error('expect-no-sideways-scroll main')).toMatch(/no arguments/);
+  });
+
+  it('reads x2 after a click name as two fast clicks, and refuses other counts', () => {
+    expect(step('click Save x2')).toEqual({ kind: 'click', name: 'Save', times: 2 });
+    expect(step('click "View schedule" #2 x3')).toEqual({ kind: 'click', name: 'View schedule', nth: 2, times: 3 });
+    expect(step('click "Multiply x2"')).toEqual({ kind: 'click', name: 'Multiply x2' });
+    expect(error('click Save x1')).toMatch(/2 to 5 times/);
+    expect(error('click Save x9')).toMatch(/2 to 5 times/);
+  });
+
+  it('reads drop --drag as real drag-and-drop on the named area', () => {
+    expect(step('drop --drag "Import transactions" a.pdf')).toEqual({ kind: 'drop', label: 'Import transactions', files: ['a.pdf'], drag: true });
+    expect(step('drop --drag Import #2 a.csv b.csv')).toEqual({ kind: 'drop', label: 'Import', nth: 2, files: ['a.csv', 'b.csv'], drag: true });
+    expect(error('drop --drag Import')).toMatch(/at least one file/);
+  });
+
+  it('ends any step that points at something with in and a quoted region', () => {
+    expect(step('expect-text "Enter a number" in "Joint Checking"')).toEqual({ kind: 'expect-text', text: 'Enter a number', region: 'Joint Checking' });
+    expect(step("click Save in 'Sample Home'")).toEqual({ kind: 'click', name: 'Save', region: 'Sample Home' });
+    expect(step('click Save #2 x2 in "Sample Home"')).toEqual({ kind: 'click', name: 'Save', nth: 2, times: 2, region: 'Sample Home' });
+    expect(step('snapshot in "Partner Savings"')).toEqual({ kind: 'snapshot', scope: 'focus', region: 'Partner Savings' });
+    expect(step('fill "balance for X" 5 in "X"')).toEqual({ kind: 'fill', label: 'balance for X', value: '5', region: 'X' });
+    expect(step('expect-checked "Flip signs" in "File 2 of 2"')).toEqual({ kind: 'expect-checked', name: 'Flip signs', region: 'File 2 of 2' });
+    expect(step('expect-contrast "Enter a number" 3 in "Joint Checking"')).toEqual({
+      kind: 'expect-contrast',
+      text: 'Enter a number',
+      ratio: 3,
+      region: 'Joint Checking',
+    });
+    expect(step('drop --drag Import a.pdf in "Spending"')).toEqual({ kind: 'drop', label: 'Import', files: ['a.pdf'], drag: true, region: 'Spending' });
+    expect(error('expect-text Saved in ""')).toMatch(/region after in is empty/);
+    expect(error('snapshot full in "X"')).toMatch(/snapshot in/);
+  });
+
+  it('keeps text that holds the word in when the region is not quoted, or the text is', () => {
+    expect(step('expect-text Sign in')).toEqual({ kind: 'expect-text', text: 'Sign in' });
+    expect(step('expect-text Log in to Cairn')).toEqual({ kind: 'expect-text', text: 'Log in to Cairn' });
+    expect(step('expect-text "Signed in"')).toEqual({ kind: 'expect-text', text: 'Signed in' });
+    expect(step('click Save in Sample')).toEqual({ kind: 'click', name: 'Save in Sample' });
+  });
+
+  it('gives db, open and screenshot no region, so the word in stays in their text', () => {
+    expect(step(`db "SELECT name FROM accounts WHERE id IN (1, 2)"`)).toEqual({ kind: 'db', sql: 'SELECT name FROM accounts WHERE id IN (1, 2)' });
+    expect(step('open "Sign in"')).toEqual({ kind: 'open', target: 'Sign in' });
+  });
+
+  it('marks the expectation steps, the only ones --keep-going lets the run pass over', () => {
+    expect([...EXPECTATION_STEPS].sort()).toEqual(
+      [
+        'expect-checked',
+        'expect-contrast',
+        'expect-disabled',
+        'expect-empty',
+        'expect-enabled',
+        'expect-no-sideways-scroll',
+        'expect-no-text',
+        'expect-text',
+        'expect-unchecked',
+        'expect-url',
+        'expect-value',
+      ].sort(),
+    );
+    expect(isExpectation(step('expect-text Saved'))).toBe(true);
+    for (const line of ['click Save', 'fill A 1', 'type A 1', 'select A B', 'drop A a.csv', 'open spending', 'wait-text Saved', 'snapshot']) {
+      expect(isExpectation(step(line)), line).toBe(false);
+    }
+  });
+});
+
+describe('misspeltStep', () => {
+  it('names the step one dropped, added or swapped letter away', () => {
+    expect(misspeltStep('clik')).toBe('click');
+    expect(misspeltStep('snapshto')).toBe('snapshot');
+    expect(misspeltStep('expect-txt')).toBe('expect-text');
+    expect(misspeltStep('screnshot')).toBe('screenshot');
+    expect(misspeltStep('relaod')).toBe('reload');
+  });
+
+  it('leaves ordinary words, step words and endings alone', () => {
+    for (const word of ['file', 'clock', 'full', 'dark', 'light', 'in', 'clicks', 'opened', 'types', 'selected', 'Save', 'Open', 'spending', 'x2', '#2', 'a.csv', '--drag']) {
+      expect(misspeltStep(word), word).toBe(null);
+    }
+  });
+
+  it('finds misspelt step words inside a line', () => {
+    expect(misspeltWordsIn('spending clik Save')).toEqual(['clik is not a step. Did you mean click?']);
+    expect(misspeltWordsIn('"spending clik" Save')).toEqual([]);
   });
 });
 
@@ -154,6 +293,32 @@ describe('groupStepArgs', () => {
       { kind: 'fill', label: 'Monthly budget', value: '500' },
       { kind: 'db', sql: "SELECT * FROM t WHERE a = 'x'" },
     ]);
+  });
+
+  it('reports a misspelt step word as itself instead of folding it into the step before it', () => {
+    const grouped = groupStepArgs(['open', 'spending', 'clik', 'Save']);
+    expect(grouped.ok).toBe(false);
+    if (grouped.ok) return;
+    expect(grouped.error).toMatch(/^clik is not a step\. Did you mean click\?/);
+    expect(grouped.error).toMatch(/"open spending clik"/);
+    const first = groupStepArgs(['clik', 'Save']);
+    expect(!first.ok && first.error).toMatch(/^clik is not a step\. Did you mean click\?/);
+  });
+
+  it('takes a separate in and the argument after it as the region, quoted', () => {
+    expect(groupStepArgs(['expect-text', 'Enter a number', 'in', 'Joint Checking', 'click', 'Save', 'in', 'Spending'])).toEqual({
+      ok: true,
+      lines: ['expect-text "Enter a number" in "Joint Checking"', 'click Save in "Spending"'],
+    });
+    expect(groupStepArgs(['expect-text', 'Sign', 'in', 'snapshot'])).toEqual({ ok: true, lines: ['expect-text Sign in', 'snapshot'] });
+    expect(groupStepArgs(['db', 'SELECT', '1', 'in', 'x'])).toEqual({ ok: true, lines: ['db SELECT 1 in x'] });
+  });
+
+  it('keeps --drag and x2 as words of their step', () => {
+    expect(groupStepArgs(['drop', '--drag', 'Import transactions', 'a.pdf', 'click', 'Save', 'x2'])).toEqual({
+      ok: true,
+      lines: ['drop --drag "Import transactions" a.pdf', 'click Save x2'],
+    });
   });
 
   it('refuses words that come before any step name', () => {

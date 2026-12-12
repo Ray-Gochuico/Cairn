@@ -4,7 +4,7 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SECTIONS } from '../../src/components/layout/Sidebar';
 import { FEATURES, FEATURE_BY_ID } from '../../scripts/drive/feature-map';
-import { describeById, featureList } from '../../scripts/drive/feature-format';
+import { describeByQuery, featureList } from '../../scripts/drive/feature-format';
 import { parseStep, type Step } from '../../scripts/drive/steps';
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -173,7 +173,11 @@ describe('feature map entries', () => {
       for (const line of feature.reach) {
         const step = parsed(line);
         expect(step.kind === 'open' && !step.target.startsWith('/'), `${feature.id} reaches through another feature`).toBe(false);
-        if (step.kind === 'drop') for (const file of step.files) expect(existsSync(path.join(ROOT, file)), file).toBe(true);
+        if (step.kind !== 'drop') continue;
+        for (const file of step.files) {
+          const made = feature.files?.some((f) => f.name === file) ?? false;
+          expect(made || existsSync(path.join(ROOT, file)), `${feature.id}: ${file}`).toBe(true);
+        }
       }
     }
   });
@@ -183,7 +187,7 @@ describe('feature map entries', () => {
       expect(feature.checks.length, feature.id).toBeGreaterThanOrEqual(1);
       expect(feature.checks.length, feature.id).toBeLessThanOrEqual(2);
       for (const line of feature.checks) {
-        expect(['expect-text', 'expect-no-text', 'expect-url', 'wait-text'], `${feature.id}: ${line}`).toContain(parsed(line).kind);
+        expect(parsed(line).kind.startsWith('expect-') || parsed(line).kind === 'wait-text', `${feature.id}: ${line}`).toBe(true);
       }
     }
   });
@@ -199,11 +203,11 @@ describe('feature map entries', () => {
     const list = featureList();
     for (const feature of FEATURES) {
       expect(list).toContain(feature.id);
-      const described = describeById(feature.id);
+      const described = describeByQuery(feature.id);
       expect(described.ok && described.text).toContain(feature.name);
     }
-    const missing = describeById('monthly-checkin');
+    const missing = describeByQuery('monthly-checkin');
     expect(missing.ok).toBe(false);
-    if (!missing.ok) expect(missing.error).toMatch(/monthly-check-in[\s\S]*features/);
+    if (!missing.ok) expect(missing.error).toMatch(/monthly-check-in[\s\S]*features <word>/);
   });
 });

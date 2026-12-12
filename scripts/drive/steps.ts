@@ -3,15 +3,21 @@ import { checkSelectOnly } from './select-guard';
 export const STEP_GUIDE = [
   {
     name: 'open',
-    usage: 'open <feature id or /route>',
-    does: 'Start a feature from the map on a clean app and check it looks right, or move to a route inside the running app.',
+    usage: 'open <feature or /route>',
+    does: 'Start a feature from the map on a clean app and check it looks right (by id, name or sidebar label), or move to a route inside the running app.',
   },
   {
     name: 'click',
-    usage: 'click <name> [#n]',
-    does: 'Click the button, link, tab, checkbox, switch or menu item with that accessible name; #2 picks the second of several, in page order.',
+    usage: 'click <name> [#n] [x2]',
+    does: 'Click the button, link, tab, checkbox, switch, menu item or details row with that name; #2 picks the second of several; x2 sends two clicks with no wait between them.',
   },
   { name: 'fill', usage: 'fill <label> [#n] <value>', does: 'Replace what the field with that label holds with the value.' },
+  {
+    name: 'type',
+    usage: 'type <label> [#n] <text>',
+    does: 'Type the text into the field with real keystrokes, after what it already holds.',
+  },
+  { name: 'clear', usage: 'clear <label> [#n]', does: 'Empty the field with real keystrokes: select everything in it, then Backspace.' },
   { name: 'press', usage: 'press <key>', does: 'Press one key or chord, such as Enter, Escape, Tab or Shift+Tab.' },
   {
     name: 'select',
@@ -20,33 +26,53 @@ export const STEP_GUIDE = [
   },
   {
     name: 'drop',
-    usage: 'drop <label> [#n] <file...>',
-    does: 'Hand files to the file input, drop area or browse button with that label.',
+    usage: 'drop [--drag] <label> [#n] <file...>',
+    does: 'Hand files to the file input, drop area or browse button with that label; with --drag, fire drag-and-drop events on the drop area so its own drop handler runs.',
   },
   {
     name: 'wait-text',
     usage: 'wait-text <text>',
-    does: 'Wait until the text is on the page, as visible text or an accessible label, up to --timeout.',
+    does: 'Wait until the text is shown, up to --timeout.',
   },
   {
     name: 'expect-text',
     usage: 'expect-text <text>',
-    does: 'Check that the text is on the page, as visible text or an accessible label, within 5 seconds.',
+    does: 'Check that the text is shown, as visible text, an accessible label or within one line snapshot prints, within 5 seconds.',
   },
   {
     name: 'expect-no-text',
     usage: 'expect-no-text <text>',
-    does: 'Check that the text is not on the page, allowing 5 seconds for it to go.',
+    does: 'Check that the text is not shown in any of those ways, allowing 5 seconds for it to go.',
   },
   {
     name: 'expect-url',
     usage: 'expect-url <path>',
     does: 'Check the address the app shows, such as /monthly or /investments?manage=accounts.',
   },
+  { name: 'expect-checked', usage: 'expect-checked <name> [#n]', does: 'Check that the checkbox, radio button or switch is ticked.' },
+  { name: 'expect-unchecked', usage: 'expect-unchecked <name> [#n]', does: 'Check that the checkbox, radio button or switch is not ticked.' },
+  {
+    name: 'expect-value',
+    usage: 'expect-value <label> [#n] <value>',
+    does: 'Check exactly what the field holds, or the option the choice box shows.',
+  },
+  { name: 'expect-empty', usage: 'expect-empty <label> [#n]', does: 'Check that the field holds nothing.' },
+  { name: 'expect-disabled', usage: 'expect-disabled <name> [#n]', does: 'Check that the control cannot be used right now.' },
+  { name: 'expect-enabled', usage: 'expect-enabled <name> [#n]', does: 'Check that the control can be used.' },
+  {
+    name: 'expect-contrast',
+    usage: 'expect-contrast <text> [ratio]',
+    does: 'Measure the contrast of the text against the colour drawn behind it; it fails below the ratio (4.5, or 3 for large text, unless given).',
+  },
+  {
+    name: 'expect-no-sideways-scroll',
+    usage: 'expect-no-sideways-scroll',
+    does: 'Check that the page, the main area and an open dialog cannot scroll sideways, and nothing shown is cut off at the right edge of the window.',
+  },
   {
     name: 'snapshot',
     usage: 'snapshot [full]',
-    does: 'Print the open dialog or the main area as text (headings, labels, values, buttons and their state), or the whole page with full.',
+    does: 'Print the open dialog, the main area, a region or with full the whole page as text: headings, labels, values, buttons and their state.',
   },
   {
     name: 'db',
@@ -56,32 +82,43 @@ export const STEP_GUIDE = [
   {
     name: 'screenshot',
     usage: 'screenshot <file.png> [full]',
-    does: 'Save a screenshot into the evidence folder, or of the whole scrolling page with full.',
+    does: 'Save a screenshot of the window, or with full of the whole page with everything the main area scrolls; the result gives its real size in pixels.',
   },
   { name: 'resize', usage: 'resize <width>x<height>', does: 'Change the window size, such as 390x844 or 1440x900.' },
   { name: 'theme', usage: 'theme light|dark', does: 'Switch the system color scheme the app follows.' },
   {
     name: 'console',
     usage: 'console',
-    does: 'Print the app console errors and warnings so far, leaving out the known browser-shim noise.',
+    does: 'Print the app console errors and warnings so far, identical lines once with a count, leaving out the known browser-shim noise.',
   },
   { name: 'reload', usage: 'reload', does: 'Let pending saves reach the database, then reload the page.' },
 ] as const;
 
 export type StepName = (typeof STEP_GUIDE)[number]['name'];
 
+type Pointed = { nth?: number; region?: string };
+
+export type StateCheck = 'expect-checked' | 'expect-unchecked' | 'expect-disabled' | 'expect-enabled';
+
 export type Step =
   | { kind: 'open'; target: string }
-  | { kind: 'click'; name: string; nth?: number }
-  | { kind: 'fill'; label: string; nth?: number; value: string }
+  | ({ kind: 'click'; name: string; times?: number } & Pointed)
+  | ({ kind: 'fill'; label: string; value: string } & Pointed)
+  | ({ kind: 'type'; label: string; text: string } & Pointed)
+  | ({ kind: 'clear'; label: string } & Pointed)
   | { kind: 'press'; key: string }
-  | { kind: 'select'; label: string; nth?: number; option: string }
-  | { kind: 'drop'; label: string; nth?: number; files: string[] }
-  | { kind: 'wait-text'; text: string }
-  | { kind: 'expect-text'; text: string }
-  | { kind: 'expect-no-text'; text: string }
+  | ({ kind: 'select'; label: string; option: string } & Pointed)
+  | ({ kind: 'drop'; label: string; files: string[]; drag?: true } & Pointed)
+  | { kind: 'wait-text'; text: string; region?: string }
+  | { kind: 'expect-text'; text: string; region?: string }
+  | { kind: 'expect-no-text'; text: string; region?: string }
   | { kind: 'expect-url'; path: string }
-  | { kind: 'snapshot'; scope: 'focus' | 'full' }
+  | ({ kind: StateCheck; name: string } & Pointed)
+  | ({ kind: 'expect-value'; label: string; value: string } & Pointed)
+  | ({ kind: 'expect-empty'; label: string } & Pointed)
+  | { kind: 'expect-contrast'; text: string; ratio?: number; region?: string }
+  | { kind: 'expect-no-sideways-scroll' }
+  | { kind: 'snapshot'; scope: 'focus' | 'full'; region?: string }
   | { kind: 'db'; sql: string }
   | { kind: 'screenshot'; file: string; full: boolean }
   | { kind: 'resize'; width: number; height: number }
@@ -93,50 +130,106 @@ export type ParsedStep = { ok: true; step: Step } | { ok: false; error: string }
 
 export const STEP_NAMES: ReadonlySet<string> = new Set(STEP_GUIDE.map((g) => g.name));
 
+export const SCOPED_STEPS: ReadonlySet<string> = new Set([
+  'click',
+  'fill',
+  'type',
+  'clear',
+  'select',
+  'drop',
+  'wait-text',
+  'expect-text',
+  'expect-no-text',
+  'expect-checked',
+  'expect-unchecked',
+  'expect-value',
+  'expect-empty',
+  'expect-disabled',
+  'expect-enabled',
+  'expect-contrast',
+  'snapshot',
+]);
+
+export const EXPECTATION_STEPS: ReadonlySet<string> = new Set([
+  'expect-text',
+  'expect-no-text',
+  'expect-url',
+  'expect-checked',
+  'expect-unchecked',
+  'expect-value',
+  'expect-empty',
+  'expect-disabled',
+  'expect-enabled',
+  'expect-contrast',
+  'expect-no-sideways-scroll',
+]);
+
+export const isExpectation = (step: Step): boolean => EXPECTATION_STEPS.has(step.kind);
+
+export const STEP_FLAGS: readonly string[] = ['--drag'];
+
 export const MIN_SIZE = 200;
 export const MAX_SIZE = 5000;
+export const MAX_REPEAT = 5;
+export const MIN_RATIO = 1;
+export const MAX_RATIO = 21;
 
-const FEATURE_ID = /^[a-z0-9][a-z0-9-]*$/;
+interface Token {
+  value: string;
+  quoted: boolean;
+  start: number;
+  end: number;
+}
 
-type Token = { value: string; rest: string };
-type TokenRead = { ok: true; token: Token | null } | { ok: false; error: string };
+type Tokens = { ok: true; tokens: Token[] } | { ok: false; error: string };
 
-function readToken(text: string): TokenRead {
-  const trimmed = text.replace(/^\s+/, '');
-  if (trimmed === '') return { ok: true, token: null };
-  const quote = trimmed[0];
-  if (quote === '"' || quote === "'") {
-    let value = '';
-    let i = 1;
-    while (i < trimmed.length) {
-      const ch = trimmed[i];
-      if (ch === '\\' && i + 1 < trimmed.length) {
-        value += trimmed[i + 1];
-        i += 2;
-        continue;
-      }
-      if (ch === quote) return { ok: true, token: { value, rest: trimmed.slice(i + 1) } };
-      value += ch;
+function tokenize(text: string): Tokens {
+  const tokens: Token[] = [];
+  let i = 0;
+  while (i < text.length) {
+    while (i < text.length && /\s/.test(text[i])) i += 1;
+    if (i >= text.length) break;
+    const start = i;
+    const quote = text[i];
+    if (quote === '"' || quote === "'") {
+      let value = '';
       i += 1;
+      let closed = false;
+      while (i < text.length) {
+        const ch = text[i];
+        if (ch === '\\' && i + 1 < text.length) {
+          value += text[i + 1];
+          i += 2;
+          continue;
+        }
+        if (ch === quote) {
+          closed = true;
+          i += 1;
+          break;
+        }
+        value += ch;
+        i += 1;
+      }
+      if (!closed) {
+        return {
+          ok: false,
+          error: `A ${quote === '"' ? 'double' : 'single'} quote is not closed in: ${text.slice(start)}. Close the quote, or leave the quotes out.`,
+        };
+      }
+      tokens.push({ value, quoted: true, start, end: i });
+      continue;
     }
-    return {
-      ok: false,
-      error: `A ${quote === '"' ? 'double' : 'single'} quote is not closed in: ${trimmed}. Close the quote, or leave the quotes out.`,
-    };
+    while (i < text.length && !/\s/.test(text[i])) i += 1;
+    tokens.push({ value: text.slice(start, i), quoted: false, start, end: i });
   }
-  const end = trimmed.search(/\s/);
-  return end === -1
-    ? { ok: true, token: { value: trimmed, rest: '' } }
-    : { ok: true, token: { value: trimmed.slice(0, end), rest: trimmed.slice(end) } };
+  return { ok: true, tokens };
 }
 
 function restText(text: string): string {
   const trimmed = text.trim();
   if (trimmed === '') return '';
-  const read = readToken(trimmed);
-  if (read.ok && read.token !== null && read.token.rest.trim() === '' && (trimmed[0] === '"' || trimmed[0] === "'")) {
-    return read.token.value;
-  }
+  const read = tokenize(trimmed);
+  if (read.ok && read.tokens.length === 1 && read.tokens[0].quoted) return read.tokens[0].value;
   return trimmed;
 }
 
@@ -175,8 +268,56 @@ export function closestName(word: string, names: readonly string[]): string | nu
   return bestScore <= Math.max(2, Math.floor(word.length / 3)) ? best : null;
 }
 
+function oneSlipAway(word: string, name: string): boolean {
+  if (Math.abs(word.length - name.length) === 1) {
+    const [long, short] = word.length > name.length ? [word, name] : [name, word];
+    for (let i = 0; i < long.length; i++) {
+      if (long.slice(0, i) + long.slice(i + 1) === short) return true;
+    }
+    return false;
+  }
+  if (word.length !== name.length) return false;
+  for (let i = 0; i < word.length - 1; i++) {
+    if (word[i] !== name[i]) {
+      return word[i] === name[i + 1] && word[i + 1] === name[i] && word.slice(i + 2) === name.slice(i + 2);
+    }
+  }
+  return false;
+}
+
+const STEP_WORDS: ReadonlySet<string> = new Set(['full', 'in', 'light', 'dark']);
+const ENDINGS = /^(s|es|d|ed|ing)$/;
+
+export function misspeltStep(word: string): string | null {
+  if (!/^[a-z][a-z-]{2,}$/.test(word) || STEP_NAMES.has(word) || STEP_WORDS.has(word)) return null;
+  for (const name of STEP_NAMES) {
+    if (word.startsWith(name) && ENDINGS.test(word.slice(name.length))) return null;
+  }
+  for (const name of STEP_NAMES) {
+    if (oneSlipAway(word, name)) return name;
+  }
+  return null;
+}
+
+export function misspeltStepMessage(word: string, name: string): string {
+  return `${word} is not a step. Did you mean ${name}?`;
+}
+
+export function misspeltWordsIn(text: string): string[] {
+  const read = tokenize(text);
+  if (!read.ok) return [];
+  return read.tokens
+    .filter((t) => !t.quoted)
+    .flatMap((t) => {
+      const near = misspeltStep(t.value);
+      return near === null ? [] : [misspeltStepMessage(t.value, near)];
+    });
+}
+
 const ORDINAL_FIRST = /^#(\d+)(?:\s+|$)/;
 const ORDINAL_LAST = /^([\s\S]*\S)\s+#(\d+)$/;
+const REPEAT_LAST = /^([\s\S]*\S)\s+x(\d+)$/;
+const RATIO_LAST = /^([\s\S]*\S)\s+(\d+(?:\.\d+)?)(?::1)?$/;
 
 type Ordinal = { ok: true; nth?: number; rest: string } | { ok: false; error: string };
 
@@ -192,39 +333,150 @@ function leadingOrdinal(text: string): Ordinal {
   return match ? ordinal(match[1], trimmed.slice(match[0].length)) : { ok: true, rest: trimmed };
 }
 
-const withNth = <T extends object>(step: T, nth: number | undefined): T => (nth === undefined ? step : { ...step, nth });
+function trailingOrdinal(text: string): Ordinal {
+  const trimmed = text.trim();
+  const match = trimmed.match(ORDINAL_LAST);
+  return match ? ordinal(match[2], match[1]) : { ok: true, rest: trimmed };
+}
 
-function labelled(name: 'fill' | 'select', rest: string, build: (label: string, value: string) => Step): ParsedStep {
-  const read = readToken(rest);
+type Scoped = { ok: true; rest: string; region?: string } | { ok: false; error: string };
+
+function splitRegion(rest: string): Scoped {
+  const read = tokenize(rest);
+  if (!read.ok) return { ok: true, rest };
+  const { tokens } = read;
+  if (tokens.length < 2) return { ok: true, rest };
+  const last = tokens[tokens.length - 1];
+  const keyword = tokens[tokens.length - 2];
+  if (!last.quoted || keyword.quoted || keyword.value !== 'in') return { ok: true, rest };
+  if (last.value.trim() === '') {
+    return { ok: false, error: 'The region after in is empty. Name a card, row, list item or dialog, such as: in "Joint Checking".' };
+  }
+  return { ok: true, rest: rest.slice(0, keyword.start), region: last.value.trim() };
+}
+
+const withExtras = <T extends object>(step: T, extras: { nth?: number; region?: string; times?: number; drag?: true; ratio?: number }): T => {
+  const out: Record<string, unknown> = { ...(step as Record<string, unknown>) };
+  for (const [key, value] of Object.entries(extras)) if (value !== undefined) out[key] = value;
+  return out as T;
+};
+
+type LabelledName = 'fill' | 'select' | 'type' | 'expect-value';
+
+function labelled(name: LabelledName, rest: string, region: string | undefined, build: (label: string, value: string) => Step): ParsedStep {
+  const read = tokenize(rest);
   if (!read.ok) return { ok: false, error: read.error };
-  const what = name === 'fill' ? 'a label and a value' : 'a label and an option';
-  if (read.token === null) return needs(name, what);
-  const counted = leadingOrdinal(read.token.rest);
+  const what = name === 'select' ? 'a label and an option' : name === 'type' ? 'a label and the text to type' : 'a label and a value';
+  const [first] = read.tokens;
+  if (first === undefined) return needs(name, what);
+  const counted = leadingOrdinal(rest.slice(first.end));
   if (!counted.ok) return { ok: false, error: counted.error };
   if (counted.rest === '') return needs(name, what);
-  const value = readToken(counted.rest);
-  if (!value.ok) return { ok: false, error: value.error };
-  return { ok: true, step: withNth(build(read.token.value, restText(counted.rest)), counted.nth) };
+  return { ok: true, step: withExtras(build(first.value, restText(counted.rest)), { nth: counted.nth, region }) };
 }
 
-function textStep(name: 'click' | 'wait-text' | 'expect-text' | 'expect-no-text', rest: string): ParsedStep {
-  if (name === 'click') {
-    const trimmed = rest.trim();
-    const match = trimmed.match(ORDINAL_LAST);
-    const counted = match ? ordinal(match[2], match[1]) : { ok: true as const, rest: trimmed };
-    if (!counted.ok) return { ok: false, error: counted.error };
-    const target = restText(counted.rest);
-    if (target === '') return needs('click', 'a name');
-    return { ok: true, step: withNth({ kind: 'click' as const, name: target }, counted.nth) };
+function labelOnly(name: 'clear' | 'expect-empty', rest: string, region: string | undefined): ParsedStep {
+  const counted = trailingOrdinal(rest);
+  if (!counted.ok) return { ok: false, error: counted.error };
+  const label = restText(counted.rest);
+  if (label === '') return needs(name, 'a label');
+  return { ok: true, step: withExtras({ kind: name, label } as Step, { nth: counted.nth, region }) };
+}
+
+function named(name: StateCheck, rest: string, region: string | undefined): ParsedStep {
+  const counted = trailingOrdinal(rest);
+  if (!counted.ok) return { ok: false, error: counted.error };
+  const target = restText(counted.rest);
+  if (target === '') return needs(name, 'a name');
+  return { ok: true, step: withExtras({ kind: name, name: target } as Step, { nth: counted.nth, region }) };
+}
+
+function clickStep(rest: string, region: string | undefined): ParsedStep {
+  let remaining = rest.trim();
+  let times: number | undefined;
+  const repeat = remaining.match(REPEAT_LAST);
+  if (repeat) {
+    const count = Number(repeat[2]);
+    if (count < 2 || count > MAX_REPEAT) {
+      return { ok: false, error: `click repeats 2 to ${MAX_REPEAT} times (got x${repeat[2]}). Write it as: click Save x2` };
+    }
+    times = count;
+    remaining = repeat[1];
   }
+  const counted = trailingOrdinal(remaining);
+  if (!counted.ok) return { ok: false, error: counted.error };
+  const target = restText(counted.rest);
+  if (target === '') return needs('click', 'a name');
+  return { ok: true, step: withExtras({ kind: 'click' as const, name: target }, { nth: counted.nth, region, times }) };
+}
+
+function textStep(name: 'wait-text' | 'expect-text' | 'expect-no-text', rest: string, region: string | undefined): ParsedStep {
   const text = restText(rest);
   if (text === '') return needs(name, 'some text');
-  return { ok: true, step: { kind: name, text } };
+  return { ok: true, step: withExtras({ kind: name, text }, { region }) };
 }
 
-function noArguments(name: 'console' | 'reload', rest: string): ParsedStep {
+function contrastStep(rest: string, region: string | undefined): ParsedStep {
+  const trimmed = rest.trim();
+  const read = tokenize(trimmed);
+  if (!read.ok) return { ok: false, error: read.error };
+  const last = read.tokens[read.tokens.length - 1];
+  let text = trimmed;
+  let ratio: number | undefined;
+  const match = trimmed.match(RATIO_LAST);
+  if (match && last !== undefined && !last.quoted && read.tokens.length > 1) {
+    ratio = Number(match[2]);
+    if (ratio < MIN_RATIO || ratio > MAX_RATIO) {
+      return {
+        ok: false,
+        error: `A contrast ratio is between ${MIN_RATIO} and ${MAX_RATIO} (got ${match[2]}). To check text that ends in a number, quote the text: expect-contrast "Step 3"`,
+      };
+    }
+    text = match[1];
+  }
+  const target = restText(text);
+  if (target === '') return needs('expect-contrast', 'the text to measure');
+  return { ok: true, step: withExtras({ kind: 'expect-contrast' as const, text: target }, { region, ...(ratio === undefined ? {} : { ratio }) }) };
+}
+
+function dropStep(rest: string, region: string | undefined): ParsedStep {
+  const read = tokenize(rest);
+  if (!read.ok) return { ok: false, error: read.error };
+  let tokens = read.tokens;
+  let drag: true | undefined;
+  if (tokens[0] !== undefined && !tokens[0].quoted && tokens[0].value === '--drag') {
+    drag = true;
+    tokens = tokens.slice(1);
+  }
+  const [label, ...others] = tokens;
+  if (label === undefined) return needs('drop', 'a label and at least one file');
+  let nth: number | undefined;
+  let files = others;
+  const first = files[0];
+  if (first !== undefined && !first.quoted && /^#\d+$/.test(first.value)) {
+    const counted = ordinal(first.value.slice(1), '');
+    if (!counted.ok) return { ok: false, error: counted.error };
+    nth = counted.nth;
+    files = files.slice(1);
+  }
+  if (files.length === 0) return needs('drop', 'a label and at least one file');
+  return {
+    ok: true,
+    step: withExtras({ kind: 'drop' as const, label: label.value, files: files.map((f) => f.value) }, { nth, region, drag }),
+  };
+}
+
+function noArguments(name: 'console' | 'reload' | 'expect-no-sideways-scroll', rest: string): ParsedStep {
   if (rest.trim() !== '') return { ok: false, error: `${name} takes no arguments. Write it as: ${name}` };
   return { ok: true, step: { kind: name } };
+}
+
+function unknownStep(head: string): ParsedStep {
+  const near = closestName(head, [...STEP_NAMES]);
+  return {
+    ok: false,
+    error: `${near ? misspeltStepMessage(head, near) : `${head} is not a step.`} The steps are ${[...STEP_NAMES].join(', ')}. See them explained with: npm run drive -- help`,
+  };
 }
 
 export function parseStep(line: string): ParsedStep {
@@ -233,33 +485,46 @@ export function parseStep(line: string): ParsedStep {
     return { ok: false, error: 'This step is empty. Start each step with its name, such as open, click or snapshot.' };
   }
   const head = source.split(/\s/, 1)[0];
-  const rest = source.slice(head.length);
-  switch (head) {
+  if (!STEP_NAMES.has(head)) return unknownStep(head);
+  const name = head as StepName;
+  const scoped = SCOPED_STEPS.has(name) ? splitRegion(source.slice(head.length)) : { ok: true as const, rest: source.slice(head.length) };
+  if (!scoped.ok) return { ok: false, error: scoped.error };
+  const { rest, region } = scoped;
+  switch (name) {
     case 'open': {
       const target = restText(rest);
-      if (target === '') return needs('open', 'a feature id or a route');
-      if (!target.startsWith('/') && !FEATURE_ID.test(target)) {
-        return {
-          ok: false,
-          error: `"${target}" is neither a route nor a feature id. Routes start with /, and feature ids look like monthly-check-in. List the ids with: npm run drive -- features`,
-        };
-      }
+      if (target === '') return needs('open', 'a feature or a route');
       return { ok: true, step: { kind: 'open', target } };
     }
     case 'click':
+      return clickStep(rest, region);
     case 'wait-text':
     case 'expect-text':
     case 'expect-no-text':
-      return textStep(head, rest);
+      return textStep(name, rest, region);
     case 'expect-url': {
       const path = restText(rest);
       if (!path.startsWith('/')) return needs('expect-url', 'a path that starts with /');
       return { ok: true, step: { kind: 'expect-url', path } };
     }
     case 'fill':
-      return labelled('fill', rest, (label, value) => ({ kind: 'fill', label, value }));
+      return labelled('fill', rest, region, (label, value) => ({ kind: 'fill', label, value }));
+    case 'type':
+      return labelled('type', rest, region, (label, text) => ({ kind: 'type', label, text }));
     case 'select':
-      return labelled('select', rest, (label, option) => ({ kind: 'select', label, option }));
+      return labelled('select', rest, region, (label, option) => ({ kind: 'select', label, option }));
+    case 'expect-value':
+      return labelled('expect-value', rest, region, (label, value) => ({ kind: 'expect-value', label, value }));
+    case 'clear':
+    case 'expect-empty':
+      return labelOnly(name, rest, region);
+    case 'expect-checked':
+    case 'expect-unchecked':
+    case 'expect-disabled':
+    case 'expect-enabled':
+      return named(name, rest, region);
+    case 'expect-contrast':
+      return contrastStep(rest, region);
     case 'press': {
       const key = restText(rest);
       if (key === '') return needs('press', 'a key');
@@ -268,29 +533,13 @@ export function parseStep(line: string): ParsedStep {
       }
       return { ok: true, step: { kind: 'press', key } };
     }
-    case 'drop': {
-      const label = readToken(rest);
-      if (!label.ok) return { ok: false, error: label.error };
-      if (label.token === null) return needs('drop', 'a label and at least one file');
-      const counted = leadingOrdinal(label.token.rest);
-      if (!counted.ok) return { ok: false, error: counted.error };
-      const files: string[] = [];
-      let remaining = counted.rest;
-      for (;;) {
-        const file = readToken(remaining);
-        if (!file.ok) return { ok: false, error: file.error };
-        if (file.token === null) break;
-        files.push(file.token.value);
-        remaining = file.token.rest;
-      }
-      if (files.length === 0) return needs('drop', 'a label and at least one file');
-      return { ok: true, step: withNth({ kind: 'drop' as const, label: label.token.value, files }, counted.nth) };
-    }
+    case 'drop':
+      return dropStep(rest, region);
     case 'snapshot': {
       const scope = rest.trim();
-      if (scope === '') return { ok: true, step: { kind: 'snapshot', scope: 'focus' } };
-      if (scope === 'full') return { ok: true, step: { kind: 'snapshot', scope: 'full' } };
-      return { ok: false, error: `snapshot takes nothing or the word full. Write it as: ${usageOf('snapshot')}` };
+      if (scope === '') return { ok: true, step: withExtras({ kind: 'snapshot' as const, scope: 'focus' as const }, { region }) };
+      if (scope === 'full' && region === undefined) return { ok: true, step: { kind: 'snapshot', scope: 'full' } };
+      return { ok: false, error: `snapshot takes nothing, the word full, or in "<region>". Write it as: snapshot, snapshot full or snapshot in "Joint Checking"` };
     }
     case 'db': {
       const check = checkSelectOnly(restText(rest));
@@ -298,17 +547,17 @@ export function parseStep(line: string): ParsedStep {
       return { ok: true, step: { kind: 'db', sql: check.sql } };
     }
     case 'screenshot': {
-      const file = readToken(rest);
-      if (!file.ok) return { ok: false, error: file.error };
-      if (file.token === null) return needs('screenshot', 'a file name');
-      if (!/\.(png|jpe?g)$/i.test(file.token.value)) {
-        return { ok: false, error: `Screenshot files end in .png or .jpg (got "${file.token.value}"). Write it as: ${usageOf('screenshot')}` };
+      const read = tokenize(rest);
+      if (!read.ok) return { ok: false, error: read.error };
+      const [file, flag, extra] = read.tokens;
+      if (file === undefined) return needs('screenshot', 'a file name');
+      if (!/\.(png|jpe?g)$/i.test(file.value)) {
+        return { ok: false, error: `Screenshot files end in .png or .jpg (got "${file.value}"). Write it as: ${usageOf('screenshot')}` };
       }
-      const flag = file.token.rest.trim();
-      if (flag !== '' && flag !== 'full') {
+      if (extra !== undefined || (flag !== undefined && flag.value !== 'full')) {
         return { ok: false, error: `screenshot takes a file name and, optionally, the word full. Write it as: ${usageOf('screenshot')}` };
       }
-      return { ok: true, step: { kind: 'screenshot', file: file.token.value, full: flag === 'full' } };
+      return { ok: true, step: { kind: 'screenshot', file: file.value, full: flag !== undefined } };
     }
     case 'resize': {
       const size = rest.trim().match(/^(\d+)x(\d+)$/i);
@@ -329,36 +578,50 @@ export function parseStep(line: string): ParsedStep {
     }
     case 'console':
     case 'reload':
-      return noArguments(head, rest);
-    default: {
-      const near = closestName(head, [...STEP_NAMES]);
-      return {
-        ok: false,
-        error: `Unknown step "${head}".${near ? ` Did you mean ${near}?` : ''} The steps are ${[...STEP_NAMES].join(', ')}. See them explained with: npm run drive -- help`,
-      };
-    }
+    case 'expect-no-sideways-scroll':
+      return noArguments(name, rest);
   }
 }
 
-function quoteArg(arg: string): string {
+export function quoteArg(arg: string): string {
   return arg === '' || /[\s"'\\]/.test(arg) ? `"${arg.replace(/["\\]/g, '\\$&')}"` : arg;
 }
+
+const forceQuote = (arg: string): string => `"${arg.replace(/["\\]/g, '\\$&')}"`;
 
 export type GroupedSteps = { ok: true; lines: string[] } | { ok: false; error: string };
 
 export function groupStepArgs(args: readonly string[]): GroupedSteps {
   const lines: string[] = [];
-  for (const arg of args) {
-    const head = arg.trim().split(/\s/, 1)[0];
-    if (STEP_NAMES.has(head)) {
+  let head = '';
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const first = arg.trim().split(/\s/, 1)[0];
+    if (STEP_NAMES.has(first)) {
       lines.push(arg.trim());
+      head = first;
       continue;
     }
     if (lines.length === 0) {
+      const near = misspeltStep(first) ?? closestName(first, [...STEP_NAMES]);
       return {
         ok: false,
-        error: `"${arg}" comes before any step name. Start each step with a step name, such as: npm run drive -- open spending snapshot`,
+        error: near
+          ? `${misspeltStepMessage(first, near)} Start each step with a step name, such as: npm run drive -- open spending snapshot`
+          : `"${arg}" comes before any step name. Start each step with a step name, such as: npm run drive -- open spending snapshot`,
       };
+    }
+    const near = /\s/.test(arg) ? null : misspeltStep(arg);
+    if (near !== null) {
+      return {
+        ok: false,
+        error: `${misspeltStepMessage(arg, near)} If "${arg}" belongs to the step before it, put that whole step in quotes, such as: "${lines[lines.length - 1]} ${arg}"`,
+      };
+    }
+    if (arg === 'in' && SCOPED_STEPS.has(head) && i + 1 < args.length && !STEP_NAMES.has(args[i + 1].trim().split(/\s/, 1)[0])) {
+      lines[lines.length - 1] = `${lines[lines.length - 1]} in ${forceQuote(args[i + 1])}`;
+      i += 1;
+      continue;
     }
     lines[lines.length - 1] = `${lines[lines.length - 1]} ${quoteArg(arg)}`;
   }
