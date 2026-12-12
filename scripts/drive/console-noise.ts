@@ -24,5 +24,10 @@ export function appConsole(entries: readonly ConsoleEntry[]): ConsoleEntry[] {
 }
 
 export function formatConsole(entries: readonly ConsoleEntry[]): string[] {
-  return entries.map((entry) => `${entry.level}: ${entry.text}`);
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    const line = `${entry.level}: ${entry.text}`;
+    counts.set(line, (counts.get(line) ?? 0) + 1);
+  }
+  return [...counts].map(([line, count]) => (count === 1 ? line : line.replace(/^(\w+):/, `$1 (${count} times):`)));
 }

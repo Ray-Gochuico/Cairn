@@ -53,4 +53,17 @@ describe('appConsole and formatConsole', () => {
     expect(left.map((e) => e.text)).toEqual(['first problem', 'second problem']);
     expect(formatConsole(left)).toEqual(['error: first problem', 'pageerror: second problem']);
   });
+
+  it('prints identical lines once, in first-seen order, with how many times they came', () => {
+    const recharts = 'The width(-1) and height(-1) of chart should be greater than 0';
+    const lines = formatConsole([
+      entry({ level: 'warning', text: recharts }),
+      entry({ text: 'one problem' }),
+      entry({ level: 'warning', text: recharts }),
+      entry({ level: 'warning', text: recharts }),
+      entry({ level: 'warning', text: recharts }),
+      entry({ level: 'error', text: recharts }),
+    ]);
+    expect(lines).toEqual([`warning (4 times): ${recharts}`, 'error: one problem', `error: ${recharts}`]);
+  });
 });
