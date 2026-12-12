@@ -45,6 +45,15 @@ export const FIELD_ROLES: readonly AriaRole[] = ['textbox', 'spinbutton', 'searc
 
 export const CHOICE_ROLES: readonly AriaRole[] = ['combobox', 'listbox', 'radiogroup', 'tablist'];
 
+export const NAMED_ROLES: ReadonlySet<string> = new Set([...CLICKABLE_ROLES, ...CHECKABLE_ROLES, ...FIELD_ROLES, ...CHOICE_ROLES, 'slider']);
+
+export function controlLines(snapshot: string): string[] {
+  return snapshot
+    .split('\n')
+    .map((line) => line.trim().replace(/^- /, '').replace(/:$/, ''))
+    .filter((line) => NAMED_ROLES.has(line.split(/[\s:]/, 1)[0]));
+}
+
 const POLL_MS = 200;
 
 export function escapeRegex(text: string): string {

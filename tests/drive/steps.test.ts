@@ -359,6 +359,16 @@ describe('parseStep, expect-whole-values', () => {
   });
 });
 
+describe('parseStep, names', () => {
+  it('takes nothing, full, or a region, and is not an expectation', () => {
+    expect(step('names')).toEqual({ kind: 'names', scope: 'focus' });
+    expect(step('names full')).toEqual({ kind: 'names', scope: 'full' });
+    expect(step('names in "Review transactions"')).toEqual({ kind: 'names', scope: 'focus', region: 'Review transactions' });
+    expect(error('names buttons')).toMatch(/names takes nothing, the word full, or in "<region>"/);
+    expect(isExpectation(step('names'))).toBe(false);
+  });
+});
+
 describe('parseStep, delay-writes', () => {
   it('reads a delay in milliseconds, 0 to end it, within the cap', () => {
     expect(step('delay-writes 1500')).toEqual({ kind: 'delay-writes', ms: 1500 });

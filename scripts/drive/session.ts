@@ -14,6 +14,7 @@ import {
   accessibleName,
   byRoles,
   clickables,
+  controlLines,
   findOne,
   namesNear,
   partialCandidates,
@@ -695,6 +696,8 @@ export class Session {
         return this.expectWholeValues(step.region);
       case 'snapshot':
         return this.snapshotStep(step.scope, index, step.region, step.name);
+      case 'names':
+        return this.names(step.scope, step.region);
       case 'db':
         return this.db(step.sql, index, step.name);
       case 'expect-db':
@@ -1579,6 +1582,16 @@ export class Session {
     writeFileSync(file, `${text}\n`);
     const lines = text.split('\n');
     return pass(`${where} at ${this.where()}${scoped.note}, ${lines.length} lines, saved ${shown(file)}`, lines, [file]);
+  }
+
+  private async names(scope: 'focus' | 'full', region: string | undefined): Promise<StepOutcome> {
+    await this.quiet(QUIET_CAP_MS);
+    const scoped = await this.scoping(region, this.options.timeoutMs);
+    if (!scoped.ok) return scoped.outcome;
+    const { where, text } = await this.snapshotText(scope, scoped.scopes?.[0]);
+    const lines = controlLines(text);
+    if (lines.length === 0) return pass(`no buttons, links, fields, checkboxes or choices in ${where}${scoped.note}`);
+    return pass(`${plural(lines.length, 'control')} in ${where}${scoped.note}, named the way expect- steps take them`, lines);
   }
 
   private async queryRows(sql: string): Promise<{ ok: true; columns: string[]; rows: Row[]; marks: SaveMarks } | { ok: false; outcome: StepOutcome }> {

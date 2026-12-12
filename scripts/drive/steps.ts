@@ -100,6 +100,11 @@ export const STEP_GUIDE = [
     does: 'Print the open dialog, the main area, a region or with full the whole page as text: headings, labels, values, buttons and their state.',
   },
   {
+    name: 'names',
+    usage: 'names [full]',
+    does: 'Print each button, link, field, checkbox and choice in the open dialog, the main area, a region or with full the whole page, by the whole name expect- steps take, with its state.',
+  },
+  {
     name: 'db',
     usage: 'db [as <name>] <SELECT ...>',
     does: 'Run one read-only SELECT against the saved copy of the app database, once every write the app made has reached it, and print the rows as JSON.',
@@ -153,6 +158,7 @@ export type Step =
   | { kind: 'expect-no-sideways-scroll' }
   | { kind: 'expect-whole-values'; region?: string }
   | { kind: 'snapshot'; scope: 'focus' | 'full'; region?: string; name?: string }
+  | { kind: 'names'; scope: 'focus' | 'full'; region?: string }
   | { kind: 'db'; sql: string; name?: string }
   | { kind: 'expect-db'; expected: string | null; sql: string }
   | { kind: 'expect-rows'; count: number; sql: string }
@@ -190,6 +196,7 @@ export const SCOPED_STEPS: ReadonlySet<string> = new Set([
   'expect-contrast',
   'expect-whole-values',
   'snapshot',
+  'names',
 ]);
 
 export const EXPECTATION_STEPS: ReadonlySet<string> = new Set([
@@ -726,6 +733,12 @@ export function parseStep(line: string): ParsedStep {
       const check = checkSelectOnly(sqlText(named.rest));
       if (!check.ok) return { ok: false, error: check.reason };
       return { ok: true, step: withNamed({ kind: 'db' as const, sql: check.sql }, { name: named.name }) };
+    }
+    case 'names': {
+      const scope = rest.trim();
+      if (scope === '') return { ok: true, step: withNamed({ kind: 'names' as const, scope: 'focus' as const }, { region }) };
+      if (scope === 'full' && region === undefined) return { ok: true, step: { kind: 'names', scope: 'full' } };
+      return { ok: false, error: 'names takes nothing, the word full, or in "<region>". Write it as: names, names full or names in "Review transactions"' };
     }
     case 'expect-whole-values':
       if (rest.trim() !== '') return { ok: false, error: 'expect-whole-values takes nothing, or in "<region>". Write it as: expect-whole-values or expect-whole-values in "Review transactions"' };

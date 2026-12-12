@@ -1167,6 +1167,25 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+
+  describe('names', () => {
+    it('lists each control with the whole name expect- steps take, and its state', async () => {
+      const session = await open(
+        appShell(`<h1>Import</h1><p>Some text that is not a control</p><button>Save</button> <button disabled>Commit (0 rows)</button>
+          <label><input type="checkbox" checked> Flip signs (treat negatives as spending)</label>
+          <label>Merchant name for row 2 <input value="LAKESIDE BOOKS"></label>`),
+      );
+      const outcome = await step(session, 'names');
+      expect(passed(outcome)).toMatch(/^4 controls in the main area, named the way expect- steps take them/);
+      expect(outcome.ok && outcome.details).toEqual([
+        'button "Save"',
+        'button "Commit (0 rows)" [disabled]',
+        'checkbox "Flip signs (treat negatives as spending)" [checked]',
+        'textbox "Merchant name for row 2": LAKESIDE BOOKS',
+      ]);
+    });
+  });
+
   describe('details rows and snapshots', () => {
     it('opens a details row by its summary text', async () => {
       const session = await open(shell(`<details><summary>Balance history (2)</summary><p>MANUAL 22,000</p></details>`));
