@@ -67,7 +67,7 @@ export const STEP_GUIDE = [
   {
     name: 'expect-contrast',
     usage: 'expect-contrast <text> [ratio:1]',
-    does: 'Measure the text against the colour drawn behind it at both ends and the middle of every line it covers, blending through faded boxes; it fails when the worst point is below the ratio (4.5:1, or 3:1 for large text, unless given as 7:1).',
+    does: 'Measure the text against the colour drawn behind it on every line it covers (where on each line: see Limits), blending through faded boxes; it fails when the worst point is below the ratio (4.5:1, or 3:1 for large text, unless given as 7:1).',
   },
   {
     name: 'expect-no-sideways-scroll',
