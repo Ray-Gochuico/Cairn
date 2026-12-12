@@ -104,7 +104,7 @@ async function waitForStamp(server: E2eServer, child: ChildProcess, nonce: strin
   );
 }
 
-export async function ensureServer(server: E2eServer, base: number, keep: boolean): Promise<ServerHandle> {
+export async function ensureServer(server: E2eServer, base: number, keep: boolean, onSpawn?: (leader: number) => void): Promise<ServerHandle> {
   const decision = decideServer(await probe(server), server, DRIVE_TREE);
   const logFile = logFileFor(server);
   if (decision.action === 'refuse') throw new DriveEnvironmentError(decision.message);
@@ -113,6 +113,7 @@ export async function ensureServer(server: E2eServer, base: number, keep: boolea
   }
   const nonce = driveNonce();
   const child = spawnServer(server, base, nonce, logFile);
+  if (child.pid !== undefined) onSpawn?.(child.pid);
   try {
     const stamp = await waitForStamp(server, child, nonce, logFile);
     const owner = { pid: process.pid, keep };

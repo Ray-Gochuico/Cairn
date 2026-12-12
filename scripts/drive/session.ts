@@ -424,6 +424,7 @@ export class Session {
   private warnings: string[] = [];
   private depth = 0;
   private readonly blockedUrls = new Set<string>();
+  private closing: Promise<string | null> | null = null;
 
   constructor(options: SessionOptions) {
     this.options = options;
@@ -538,7 +539,12 @@ export class Session {
     if (!this.loaded) await this.navigate('/');
   }
 
-  async close(): Promise<string | null> {
+  close(): Promise<string | null> {
+    this.closing ??= this.shut();
+    return this.closing;
+  }
+
+  private async shut(): Promise<string | null> {
     const video = this.page?.video() ?? null;
     const { context, browser } = this;
     this.page = null;

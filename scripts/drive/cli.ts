@@ -45,11 +45,21 @@ async function main(argv: readonly string[]): Promise<number> {
   }
 }
 
+let settled = false;
+process.exitCode = EXIT.environment;
+process.on('exit', (code) => {
+  if (!settled && code !== EXIT.interrupted) {
+    process.stderr.write(`The driver ended before its run finished, so it exits ${code}; drive-run.json may still say running. Run it again; if this repeats, the driver itself needs a fix in scripts/drive.\n`);
+  }
+});
+
 main(process.argv.slice(2)).then(
   (code) => {
+    settled = true;
     process.exitCode = code;
   },
   (error: unknown) => {
+    settled = true;
     const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
     process.stderr.write(`The driver stopped on an unexpected problem:\n${message}\nRun it again; if this repeats, the driver itself needs a fix in scripts/drive.\n`);
     process.exitCode = EXIT.environment;

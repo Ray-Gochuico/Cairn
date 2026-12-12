@@ -1,5 +1,6 @@
 import { accessSync, constants, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { loadPolicy, readLoad } from '../../e2e/load-guard';
 import type { RunOptions } from './args';
 import { parseLocalClock } from './clock';
@@ -48,6 +49,15 @@ interface PlannedStep extends StepSource {
 const STATUS_WIDTH = 7;
 const ENDING_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 export const SIGNAL_ECHO_MS = 1000;
+const INTERRUPTED_CLOSE_WAIT_MS = 5000;
+let outputGuarded = false;
+
+function outputMayClose(): void {
+  if (outputGuarded) return;
+  outputGuarded = true;
+  process.stdout.on('error', () => undefined);
+  process.stderr.on('error', () => undefined);
+}
 
 export function signalText(signal: NodeJS.Signals): string {
   if (signal === 'SIGINT') return 'with Ctrl-C';
@@ -314,6 +324,8 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
   let interruption: number | null = null;
   let endedBy: NodeJS.Signals | null = null;
   let endedAt = 0;
+  let browserReady = false;
+  let startingLeader: number | null = null;
   const how = () => signalText(endedBy ?? 'SIGINT');
   const interrupted = (signal: NodeJS.Signals) => {
     if (endedBy !== null) {
@@ -323,21 +335,28 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
     endedBy = signal;
     endedAt = Date.now();
     interruption = reached ?? 1;
-    if (signal === 'SIGHUP') {
-      process.stdout.on('error', () => undefined);
-      process.stderr.on('error', () => undefined);
+    if (handle === null) {
+      const leader = startingLeader;
+      process.stderr.write(
+        `\nInterrupted ${how()} before the dev server was ready. Nothing was recorded: the evidence folder was left as it was, so a record already in it is from an earlier run.${leader !== null ? ' Stopping the dev server this run was starting, then leaving.' : ''}\n`,
+      );
+      void (async () => {
+        await leaveServer().catch(() => '');
+        if (leader === null) return;
+        const stopped = await stopGroup(leader, server).catch(() => false);
+        forgetOwner(server);
+        if (!stopped) process.stderr.write(`The dev server this run was starting could not be signalled; if it is up, end it with: ${stopCommand}\n`);
+      })()
+        .catch(() => undefined)
+        .then(() => process.exit(EXIT.interrupted));
+      return;
     }
     process.stderr.write(
       `\nInterrupted ${how()}${reached !== null ? ` at step ${reached}` : ' before the first step'}. Closing the browser, writing the record and the evidence page, and leaving or stopping the server as at any other end. Press Ctrl-C again, a second or more from now, to leave at once without them.\n`,
     );
-    if (session === null) {
-      void leaveServer()
-        .catch(() => '')
-        .then(() => process.exit(EXIT.interrupted));
-      return;
-    }
-    void session.close().catch(() => null);
+    if (browserReady && session !== null) void session.close().catch(() => null);
   };
+  outputMayClose();
   for (const signal of ENDING_SIGNALS) process.on(signal, interrupted);
 
   const writeRecords = (): void => {
@@ -356,7 +375,9 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
 
   const started = Date.now();
   try {
-    handle = await ensureServer(server, servers.base, options.keep);
+    handle = await ensureServer(server, servers.base, options.keep, (leader) => {
+      startingLeader = leader;
+    });
     const ready = prepareOut(out, reads);
     if (!ready.ok) throw new DriveEnvironmentError(ready.error);
     prepared = true;
@@ -385,6 +406,7 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       allowNetwork: options.allowNetwork,
     });
     await session.start();
+    browserReady = true;
     let passedCount = 0;
     let serverGone = false;
     const indexWidth = String(planned.length).length;
@@ -505,7 +527,8 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       record.network = session.networkSummary();
       say(`${'network'.padEnd(STATUS_WIDTH)} ${networkLine(record.network)}`);
     }
-    const video = session !== null ? await session.close().catch(() => null) : null;
+    const closing = session !== null ? session.close().catch(() => null) : Promise.resolve(null);
+    const video = endedBy !== null ? await Promise.race([closing, sleep(INTERRUPTED_CLOSE_WAIT_MS).then(() => null)]) : await closing;
     const serverNote = await leaveServer().catch((problem: unknown) => ` The server could not be stopped: ${problem instanceof Error ? problem.message : String(problem)}`);
     if (interruption !== null && exitCode !== EXIT.interrupted && crash === null) {
       const last = records.filter((r) => r.result !== 'not run').at(-1)?.index ?? planned.length;
@@ -524,7 +547,7 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       writeRecords();
       if (comparison !== null && comparison.ok) writeFileSync(path.join(out, COMPARE_FILE), compareHtml(record, comparison.record, comparison.relative));
     }
-    for (const signal of ENDING_SIGNALS) process.removeListener(signal, interrupted);
+    if (endedBy === null) for (const signal of ENDING_SIGNALS) process.removeListener(signal, interrupted);
   }
   return exitCode;
 }
