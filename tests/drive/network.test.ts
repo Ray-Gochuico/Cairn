@@ -36,28 +36,31 @@ describe('outsideSocket', () => {
 describe('networkLine', () => {
   it('says what was blocked and that only the dev server was reachable', () => {
     expect(networkLine({ mode: 'blocked', origin: 'http://localhost:1822', outside: [{ host: 'query1.finance.yahoo.com', count: 6 }, { host: 'fonts.example.com', count: 1 }] })).toBe(
-      'blocked 7 requests to 2 outside hosts (query1.finance.yahoo.com 6; fonts.example.com 1); only http, https and WebSocket connections to http://localhost:1822 were let through. Let them through with --allow-network.',
+      'blocked 7 requests to 2 outside hosts (query1.finance.yahoo.com 6; fonts.example.com 1); only http, https and WebSocket connections to http://localhost:1822 were let through from the page, its frames and their dedicated workers. Let them through with --allow-network.',
     );
     expect(networkLine({ mode: 'blocked', origin: 'http://localhost:1822', outside: [] })).toBe(
-      'no request or WebSocket went to an outside host; only http, https and WebSocket connections to http://localhost:1822 were let through',
+      'no request or WebSocket went to an outside host; only http, https and WebSocket connections to http://localhost:1822 were let through from the page, its frames and their dedicated workers',
     );
     expect(networkLine({ mode: 'blocked', origin: 'http://localhost:1822', outside: [{ host: 'chat.example.com', count: 3, sockets: 2 }] })).toBe(
-      'blocked 3 requests to 1 outside host (chat.example.com 3, 2 of them WebSockets); only http, https and WebSocket connections to http://localhost:1822 were let through. Let them through with --allow-network.',
+      'blocked 3 requests to 1 outside host (chat.example.com 3, 2 of them WebSockets); only http, https and WebSocket connections to http://localhost:1822 were let through from the page, its frames and their dedicated workers. Let them through with --allow-network.',
     );
   });
 
   it('names WebSockets the driver could not block instead of saying only the dev server was reached', () => {
     expect(networkLine({ mode: 'blocked', origin: 'http://localhost:1822', outside: [], unblocked: [{ host: '127.0.0.1:47611', count: 2, sockets: 2 }] })).toBe(
-      'nothing to an outside host was blocked; apart from 2 WebSockets the driver could not block (127.0.0.1:47611 2; a WebSocket a worker opens is out of its reach), only http, https and WebSocket connections to http://localhost:1822 were let through',
+      'nothing to an outside host was blocked; apart from 2 WebSockets the driver could not block (127.0.0.1:47611 2; a WebSocket a dedicated worker opens is out of its reach), only http, https and WebSocket connections to http://localhost:1822 were let through from the page, its frames and their dedicated workers',
     );
     expect(networkLine({ mode: 'blocked', origin: 'http://localhost:1822', outside: [{ host: 'chat.example.com', count: 1, sockets: 1 }], unblocked: [{ host: 'chat.example.com', count: 1, sockets: 1 }] })).toBe(
-      'blocked 1 request to 1 outside host (chat.example.com 1, a WebSocket); apart from 1 WebSocket the driver could not block (chat.example.com 1; a WebSocket a worker opens is out of its reach), only http, https and WebSocket connections to http://localhost:1822 were let through. Let them through with --allow-network.',
+      'blocked 1 request to 1 outside host (chat.example.com 1, a WebSocket); apart from 1 WebSocket the driver could not block (chat.example.com 1; a WebSocket a dedicated worker opens is out of its reach), only http, https and WebSocket connections to http://localhost:1822 were let through from the page, its frames and their dedicated workers. Let them through with --allow-network.',
     );
   });
 
   it('says what was let through with --allow-network', () => {
+    expect(networkLine({ mode: 'allowed', origin: 'http://localhost:1822', outside: [] })).toBe(
+      'no request or WebSocket went to an outside host from the page, its frames or their dedicated workers, though --allow-network would have let them through',
+    );
     expect(networkLine({ mode: 'allowed', origin: 'http://localhost:1822', outside: [{ host: 'query1.finance.yahoo.com', count: 2 }] })).toBe(
-      'let 2 requests to 1 outside host through (query1.finance.yahoo.com 2), because of --allow-network',
+      'let 2 requests from the page, its frames and their dedicated workers to 1 outside host through (query1.finance.yahoo.com 2), because of --allow-network',
     );
   });
 });

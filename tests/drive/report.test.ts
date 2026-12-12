@@ -153,7 +153,7 @@ describe('reportHtml', () => {
   });
 
   it('says which outside hosts were blocked, and says so for an older record that has no network line', () => {
-    expect(html).toContain('<dt>Network</dt><dd>blocked 3 requests to 1 outside host (query1.finance.yahoo.com 3); only http, https and WebSocket connections to http://localhost:1822 were let through.');
+    expect(html).toContain('<dt>Network</dt><dd>blocked 3 requests to 1 outside host (query1.finance.yahoo.com 3); only http, https and WebSocket connections to http://localhost:1822 were let through from the page, its frames and their dedicated workers.');
     expect(reportHtml({ ...base, network: undefined as unknown as null })).toContain('<dt>Network</dt><dd>not recorded</dd>');
   });
 });

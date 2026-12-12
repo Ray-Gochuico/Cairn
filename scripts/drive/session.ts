@@ -1,4 +1,4 @@
-import { chromium, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test';
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Locator, type Page } from '@playwright/test';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Profile } from './args';
@@ -413,6 +413,15 @@ function mergePieces(pieces: readonly ContrastPiece[]): ContrastPiece[] {
 
 const POPUP_SELECTOR = `[${LAYER_ATTR}="popup"]`;
 
+export function contextOptionsFor(options: Pick<SessionOptions, 'video' | 'out'>): BrowserContextOptions {
+  return {
+    viewport: { ...DEFAULT_VIEWPORT },
+    colorScheme: 'light',
+    serviceWorkers: 'block',
+    ...(options.video ? { recordVideo: { dir: path.join(options.out, '.video'), size: { ...DEFAULT_VIEWPORT } } } : {}),
+  };
+}
+
 export class Session {
   readonly options: SessionOptions;
   private browser: Browser | null = null;
@@ -535,11 +544,7 @@ export class Session {
       );
     }
     this.browser = browser;
-    const context = await browser.newContext({
-      viewport: { ...DEFAULT_VIEWPORT },
-      colorScheme: 'light',
-      ...(this.options.video ? { recordVideo: { dir: path.join(this.options.out, '.video'), size: { ...DEFAULT_VIEWPORT } } } : {}),
-    });
+    const context = await browser.newContext(contextOptionsFor(this.options));
     this.context = context;
     await this.guardNetwork(context);
     if (this.options.clock !== null) await context.clock.install({ time: this.options.clock });

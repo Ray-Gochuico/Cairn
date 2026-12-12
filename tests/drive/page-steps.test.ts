@@ -9,7 +9,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { imageSize } from '../../scripts/drive/image-size';
 import { networkLine } from '../../scripts/drive/network';
-import { Session, type SessionOptions, type StepOutcome } from '../../scripts/drive/session';
+import { Session, contextOptionsFor, type SessionOptions, type StepOutcome } from '../../scripts/drive/session';
 import { parseStep } from '../../scripts/drive/steps';
 import { MARKS_KEY, MARKS_VERSION, afterHold, installShimMarks, written } from '../../scripts/drive/shim-hooks/marks';
 import { readSavedDatabase } from '../../scripts/drive/shim-db';
@@ -1347,16 +1347,20 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       server: Server;
       port: number;
       upgrades: () => number;
+      requests: () => number;
       sockets: Duplex[];
     }
 
-    const listen = (page: (port: number) => string): Promise<Listener> =>
+    const listen = (page: (port: number, url: string) => string): Promise<Listener> =>
       new Promise((resolve) => {
         let upgrades = 0;
+        let requests = 0;
         const sockets: Duplex[] = [];
-        const server = createHttpServer((_request, response) => {
-          response.writeHead(200, { 'content-type': 'text/html' });
-          response.end(page(port));
+        const server = createHttpServer((request, response) => {
+          requests += 1;
+          const url = request.url ?? '/';
+          response.writeHead(200, { 'content-type': url.endsWith('.js') ? 'text/javascript' : 'text/html' });
+          response.end(page(port, url));
         });
         let port = 0;
         server.on('upgrade', (request, socket) => {
@@ -1370,7 +1374,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         server.listen(0, '127.0.0.1', () => {
           const address = server.address();
           port = typeof address === 'object' && address !== null ? address.port : 0;
-          resolve({ server, port, upgrades: () => upgrades, sockets });
+          resolve({ server, port, upgrades: () => upgrades, requests: () => requests, sockets });
         });
       });
 
@@ -1425,7 +1429,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(run.session.networkSummary().outside).toEqual([{ host: run.otherHost, count: 1, sockets: 1 }]);
       expect(run.session.networkSummary().unblocked ?? []).toEqual([]);
       expect(networkLine(run.session.networkSummary())).toBe(
-        `blocked 1 request to 1 outside host (${run.otherHost} 1, a WebSocket); only http, https and WebSocket connections to ${new URL(run.session.options.baseUrl).origin} were let through. Let them through with --allow-network.`,
+        `blocked 1 request to 1 outside host (${run.otherHost} 1, a WebSocket); only http, https and WebSocket connections to ${new URL(run.session.options.baseUrl).origin} were let through from the page, its frames and their dedicated workers. Let them through with --allow-network.`,
       );
     });
 
@@ -1456,8 +1460,41 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         expect(summary.unblocked ?? []).toEqual(reached > 0 ? [{ host, count: reached, sockets: reached }] : []);
         expect(reached).toBeGreaterThan(0);
         const line = networkLine(summary);
-        expect(line).toContain(`apart from 1 WebSocket the driver could not block (${host} 1; a WebSocket a worker opens is out of its reach)`);
+        expect(line).toContain(`apart from 1 WebSocket the driver could not block (${host} 1; a WebSocket a dedicated worker opens is out of its reach)`);
         expect(line).not.toMatch(/^no request or WebSocket went to an outside host/);
+      } finally {
+        await closeListener(own);
+        await closeListener(other);
+      }
+    });
+
+    const serviceWorkerPage = (otherPort: number) => (_ownPort: number, url: string) =>
+      url === '/sw.js'
+        ? `fetch('http://127.0.0.1:${otherPort}/from-service-worker').catch(() => undefined); new WebSocket('ws://127.0.0.1:${otherPort}/');`
+        : shell(`<main>Service worker</main><script>
+            window.registered = navigator.serviceWorker === undefined
+              ? Promise.resolve('no service worker')
+              : navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(() => 'running', (error) => 'refused: ' + error.message);
+          </script>`);
+
+    it('keeps a service worker from starting, so it can open nothing the driver does not watch', async () => {
+      if (browser === null) throw new Error('no browser');
+      const other = await listen(() => shell('<main>Other</main>'));
+      const own = await listen(serviceWorkerPage(other.port));
+      try {
+        context = await browser.newContext(contextOptionsFor({ video: false, out }));
+        const opened = await context.newPage();
+        globalPage(opened);
+        const base = `http://127.0.0.1:${own.port}/`;
+        const session = Session.attach(opened, { baseUrl: base, out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000, allowNetwork: false });
+        await session.guardNetwork(context);
+        await opened.goto(base);
+        const registered = await opened.evaluate(() => Promise.race([(window as unknown as { registered: Promise<string> }).registered, new Promise<string>((r) => setTimeout(() => r('no answer'), 1500))]));
+        await opened.waitForTimeout(500);
+        expect(registered).not.toBe('running');
+        expect(other.upgrades()).toBe(0);
+        expect(other.requests()).toBe(0);
+        expect(networkLine(session.networkSummary())).toMatch(/^no request or WebSocket went to an outside host; /);
       } finally {
         await closeListener(own);
         await closeListener(other);
@@ -1471,7 +1508,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(run.otherUpgrades).toBe(1);
       expect(run.seenOther).toContain('message hello');
       expect(run.session.networkSummary().outside).toEqual([{ host: run.otherHost, count: 1, sockets: 1 }]);
-      expect(networkLine(run.session.networkSummary())).toBe(`let 1 request to 1 outside host through (${run.otherHost} 1, a WebSocket), because of --allow-network`);
+      expect(networkLine(run.session.networkSummary())).toBe(`let 1 request from the page, its frames and their dedicated workers to 1 outside host through (${run.otherHost} 1, a WebSocket), because of --allow-network`);
     });
   });
 
