@@ -541,6 +541,7 @@ export function contrastProbe(target: Element, args: { needle: string; ratio: nu
 export interface Extent {
   viewport: { width: number; height: number };
   documentHeight: number;
+  sideways: number;
   scrollers: Array<{ what: string; hidden: number; clientHeight: number; scrollHeight: number }>;
 }
 
@@ -565,7 +566,11 @@ export function extentProbe(): Extent {
     scrollers.push({ what: describe(el), hidden, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight });
   }
   const scrolling = document.scrollingElement ?? document.documentElement;
-  return { viewport: { width: window.innerWidth, height: window.innerHeight }, documentHeight: scrolling.scrollHeight, scrollers };
+  const sideways = Math.max(
+    scrolling.scrollWidth - scrolling.clientWidth,
+    ...Array.from(document.querySelectorAll('main, [role="main"]')).map((main) => main.scrollWidth - main.clientWidth),
+  );
+  return { viewport: { width: window.innerWidth, height: window.innerHeight }, documentHeight: scrolling.scrollHeight, sideways, scrollers };
 }
 
 export interface ClickRecord {
@@ -677,23 +682,23 @@ export function detailsState(target: Element): { isSummary: boolean; open: boole
   return { isSummary: true, open: (details as HTMLDetailsElement).open };
 }
 
-export function fieldValue(target: Element): { kind: 'select' | 'field' | 'other'; value: string; label: string } {
+export function fieldValue(target: Element): { kind: 'select' | 'field' | 'other'; value: string; label: string; unreadable: boolean } {
   const tag = target.tagName.toLowerCase();
   if (tag === 'select') {
     const select = target as HTMLSelectElement;
     const option = select.selectedOptions[0];
-    return { kind: 'select', value: select.value, label: (option?.textContent ?? '').replace(/\s+/g, ' ').trim() };
+    return { kind: 'select', value: select.value, label: (option?.textContent ?? '').replace(/\s+/g, ' ').trim(), unreadable: false };
   }
   if (tag === 'input' || tag === 'textarea') {
-    const value = (target as HTMLInputElement).value;
-    return { kind: 'field', value, label: value };
+    const field = target as HTMLInputElement;
+    return { kind: 'field', value: field.value, label: field.value, unreadable: field.validity?.badInput === true };
   }
   if ((target as HTMLElement).isContentEditable) {
     const value = (target as HTMLElement).innerText;
-    return { kind: 'field', value, label: value };
+    return { kind: 'field', value, label: value, unreadable: false };
   }
   const text = ((target as HTMLElement).innerText ?? '').replace(/\s+/g, ' ').trim();
-  return { kind: 'other', value: text, label: text };
+  return { kind: 'other', value: text, label: text, unreadable: false };
 }
 
 export function caretToEnd(target: Element): boolean {

@@ -646,7 +646,8 @@ export class Session {
     await field.locator.evaluate(selectAllIn);
     await this.p.keyboard.press('Backspace');
     await this.afterAction();
-    const now = await field.locator.inputValue().catch(() => null);
+    const read = await field.locator.evaluate(fieldValue).catch(() => null);
+    const now = read === null || read.unreadable ? null : read.value;
     if (now !== '') {
       return fail(
         `Selecting everything in ${quote(label)} and pressing Backspace left it holding ${quote(now ?? 'something the driver cannot read')}.`,
@@ -972,6 +973,9 @@ export class Session {
       now = await field.locator.evaluate(fieldValue);
     }
     const shownValue = now.kind === 'select' ? `${quote(now.label)} (option value ${quote(now.value)})` : quote(now.value);
+    if (now.unreadable) {
+      return fail(`${quote(label)} in ${field.where} shows something that is not a number, which the browser does not give as its value.`, 'Look at the failure screenshot to see what the box shows.');
+    }
     if (!matches(now)) {
       return fail(`${quote(label)} in ${field.where} holds ${shownValue}, not ${quote(value)}, after ${seconds(this.expectMs)}.`, 'If the app is right, change the step; if not, this is a real finding.');
     }
@@ -986,9 +990,12 @@ export class Session {
       return fail(`${quote(label)} in ${field.where} is not a text field or a native choice box, so the driver cannot tell whether it is empty.`, `Check what it shows with: expect-value ${quote(label)} <text>`);
     }
     const deadline = Date.now() + this.expectMs;
-    while (now.value !== '' && Date.now() < deadline) {
+    while ((now.value !== '' || now.unreadable) && Date.now() < deadline) {
       await this.p.waitForTimeout(POLL_MS);
       now = await field.locator.evaluate(fieldValue);
+    }
+    if (now.unreadable) {
+      return fail(`${quote(label)} in ${field.where} is not empty: it shows something that is not a number, which the browser does not give as its value.`, 'Look at the failure screenshot to see what the box shows.');
     }
     if (now.value !== '') {
       return fail(`${quote(label)} in ${field.where} holds ${quote(now.kind === 'select' ? now.label : now.value)}, not nothing, after ${seconds(this.expectMs)}.`, 'If the app is right, change the step; if not, this is a real finding.');
@@ -1144,7 +1151,8 @@ export class Session {
     }
     const grew = height !== original.height ? `; the window grew to ${original.width}x${height} for the shot and is back to ${original.width}x${original.height}` : '; nothing scrolls, so the window held it all';
     const scrolled = startHidden > 0 ? `, with the ${grouped(startHidden)} px the main area scrolls` : '';
-    return pass(`saved ${shown(target)} (${sizeOf()}): the whole page${scrolled}${grew}`, undefined, [target]);
+    const sideways = extent.sideways > 1 ? `; the page also scrolls ${grouped(extent.sideways)} px sideways, which the image does not show` : '';
+    return pass(`saved ${shown(target)} (${sizeOf()}): the whole page${scrolled}${grew}${sideways}`, undefined, [target]);
   }
 
   private async theme(scheme: 'light' | 'dark'): Promise<StepOutcome> {

@@ -113,6 +113,11 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(pageNow().viewportSize()).toEqual(VIEWPORT);
     });
 
+    it('says when the whole-page image cannot show what the page scrolls sideways', async () => {
+      const session = await open(appShell(`<div style="height:1200px;width:1400px">Tall and wide</div>`));
+      expect(passed(await step(session, 'screenshot wide.png full'))).toMatch(/the whole page[\s\S]*; the page also scrolls 557 px sideways, which the image does not show/);
+    });
+
     it('fails when the page is taller than one screenshot can hold', async () => {
       const session = await open(appShell(`<div style="height:20000px">Very tall</div>`));
       expect(failed(await step(session, 'screenshot huge.png full'))).toMatch(/taller than the 16,000 px one screenshot can hold/);
@@ -287,6 +292,13 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const session = await open(form);
       expect(passed(await step(session, 'expect-empty Note'))).toMatch(/"Note" is empty/);
       expect(failed(await step(session, 'expect-empty Amount'))).toMatch(/holds "12000", not nothing/);
+    });
+
+    it('never calls a number box empty, or a value matched, while it shows text that is not a number', async () => {
+      const session = await open(shell(`<label>Balance <input type="number"></label>`));
+      passed(await step(session, 'type Balance -'));
+      expect(failed(await step(session, 'expect-empty Balance'))).toMatch(/is not empty: it shows something that is not a number/);
+      expect(failed(await step(session, 'expect-value Balance ""'))).toMatch(/shows something that is not a number/);
     });
 
     it('expect-disabled and expect-enabled read native and aria-disabled controls', async () => {
