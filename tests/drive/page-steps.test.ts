@@ -621,6 +621,36 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(failed(await step(session, 'expect-no-text "Far down the list"'))).toMatch(/still shown in the main area/);
     });
 
+    it('leaves every box scrolled as it found it, so a list that draws only the rows near the window keeps the rows a person saw', async () => {
+      const rows = 'Array.from({length:40},function(_,i){return i})';
+      const session = await open(
+        appShell(`<div id="virtual" style="height:200px;overflow-y:auto"><div id="rows" style="position:relative;height:1600px"></div></div><div style="height:1500px"></div><p>Far footer</p>
+          <script>(function(){var box=document.getElementById('virtual');var holder=document.getElementById('rows');function draw(){holder.innerHTML=${rows}.filter(function(i){return i*40>=box.scrollTop-50&&i*40<box.scrollTop+400}).map(function(i){return '<div style="position:absolute;top:'+(i*40)+'px;height:40px">Row '+(i+1)+'</div>'}).join('')}box.addEventListener('scroll',draw);draw()})()</script>`),
+      );
+      expect(passed(await step(session, 'expect-text "Row 1"'))).toMatch(/found "Row 1"/);
+      expect(passed(await step(session, 'expect-text "Row 9"'))).toMatch(/found "Row 9"/);
+      expect(passed(await step(session, 'expect-text "Far footer"'))).toMatch(/found "Far footer"/);
+      await pageNow().waitForTimeout(100);
+      expect(await pageNow().evaluate(() => [(document.getElementById('virtual') as HTMLElement).scrollTop, (document.querySelector('main') as HTMLElement).scrollTop])).toEqual([0, 0]);
+      expect(passed(await step(session, 'expect-text "Row 1"'))).toMatch(/found "Row 1"/);
+    });
+
+    it('reads words under a sticky bar as shown once they are brought to the middle, and puts the scroll back', async () => {
+      const session = await open(
+        appShell(`<div style="position:sticky;top:0;height:40px;background:#fff;border-bottom:1px solid #ccc">286 of 286 tickers</div>${Array.from({ length: 80 }, (_, i) => `<p style="margin:0;height:24px">${i === 40 ? 'MVV' : `Ticker ${i + 1}`}</p>`).join('')}`),
+      );
+      const parked = await pageNow().evaluate(() => {
+        const main = document.querySelector('main') as HTMLElement;
+        const row = Array.from(main.querySelectorAll('p')).find((p) => p.textContent === 'MVV') as HTMLElement;
+        main.scrollTop = row.offsetTop - main.offsetTop - 10;
+        return main.scrollTop;
+      });
+      expect(parked).toBeGreaterThan(0);
+      expect(passed(await step(session, 'expect-text MVV'))).toMatch(/found "MVV" in the main area/);
+      expect(failed(await step(session, 'expect-no-text MVV'))).toMatch(/^"MVV" is still shown in the main area/);
+      expect(await pageNow().evaluate(() => (document.querySelector('main') as HTMLElement).scrollTop)).toBe(parked);
+    });
+
     it('looks only inside an open modal dialog, not at the page behind it', async () => {
       const session = await open(
         shell(
@@ -676,6 +706,18 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(passed(await step(session, 'expect-text "Saved for screen readers"'))).toMatch(/; it is screen-reader-only text, clipped to a box too small to draw it/);
       expect(passed(await step(session, 'expect-text "Hidden from assistive tech"'))).toMatch(/; it is drawn, but hidden from screen readers \(aria-hidden\)/);
       expect(passed(await step(session, 'expect-text "Delete row"'))).toMatch(/; it is the accessible name of button "Delete row", not text drawn on screen/);
+    });
+
+    it('passes the accessible name of a box too big to show whole, and of a control with an opaque part of its own, with the note', async () => {
+      const session = await open(
+        appShell(`<section aria-label="Tall named section" style="height:1400px"><p>Inside the tall section</p></section>
+          <div style="overflow-x:auto;width:300px"><table aria-label="Positions wide" style="width:900px"><tr><td>Wide cell</td></tr></table></div>
+          <button role="switch" aria-checked="false" aria-label="Toggle visibility of Learn" style="position:relative;width:40px;height:20px;padding:0;border:0;background:#ccc"><span style="position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff"></span></button>`),
+      );
+      expect(passed(await step(session, 'expect-text "Tall named section"'))).toMatch(/; it is the accessible name of <section> "Tall named section", not text drawn on screen/);
+      expect(passed(await step(session, 'expect-text "Positions wide"'))).toMatch(/; it is the accessible name of table "Positions wide", not text drawn on screen/);
+      expect(passed(await step(session, 'expect-text "Toggle visibility of Learn"'))).toMatch(/; it is the accessible name of switch "Toggle visibility of Learn", not text drawn on screen/);
+      expect(failed(await step(session, 'expect-no-text "Toggle visibility of Learn"'))).toMatch(/still shown[\s\S]*accessible name/);
     });
 
     it('passes expect-no-text on text no person can see, and fails it on text a person or a screen reader still gets', async () => {
@@ -759,6 +801,56 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       );
       expect(passed(await step(session, 'expect-text Harborview'))).toMatch(/found "Harborview"/);
       expect(passed(await step(session, 'expect-no-text Grocer'))).toMatch(/present but not visible: it is covered by <div>/);
+    });
+
+    it('counts the letters an ellipsis stands in for as cut off, also when the words would fit the box without it', async () => {
+      const session = await open(
+        appShell('<div id="kestrel" style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-right:12px;width:max-content">Kestrel Point Savings Certificate</div>'),
+      );
+      await pageNow().evaluate(() => {
+        const box = document.getElementById('kestrel') as HTMLElement;
+        const range = document.createRange();
+        range.setStart(box.firstChild as Text, 0);
+        range.setEnd(box.firstChild as Text, 'Kestrel Point Savings'.length);
+        box.style.width = `${Math.ceil(range.getBoundingClientRect().width) - 2}px`;
+      });
+      const shown = failed(await step(session, 'expect-text "Kestrel Point Savings"'));
+      expect(shown).toMatch(/^"Kestrel Point Savings" is only partly on show in the main area, /);
+      expect(shown).toMatch(/a person sees "Kestrel Point Sa[^"]*", and the rest is cut off with an ellipsis by <div>/);
+      expect(shown).not.toContain('a person sees "Kestrel Point Savings"');
+      expect(failed(await step(session, 'expect-no-text "Kestrel Point Savings"'))).toMatch(/^"Kestrel Point Savings" is still partly shown in the main area, /);
+      expect(passed(await step(session, 'expect-text "Kestrel Point"'))).toMatch(/found "Kestrel Point" in the main area/);
+    });
+
+    it('counts a letter that runs past where the ellipsis starts by less than a pixel as cut off, as the browser leaves it out', async () => {
+      const session = await open(appShell('<div id="osprey" style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;width:max-content">Osprey Lane Savings Certificate</div>'));
+      await pageNow().evaluate(() => {
+        const box = document.getElementById('osprey') as HTMLElement;
+        const range = document.createRange();
+        range.setStart(box.firstChild as Text, 0);
+        range.setEnd(box.firstChild as Text, 'Osprey Lane Savings'.length);
+        const pen = document.createElement('canvas').getContext('2d') as CanvasRenderingContext2D;
+        pen.font = getComputedStyle(box).font;
+        box.style.width = `${range.getBoundingClientRect().width + pen.measureText('…').width - 0.3}px`;
+      });
+      expect(failed(await step(session, 'expect-text "Osprey Lane Savings"'))).toMatch(/a person sees "Osprey Lane Saving", and the rest is cut off with an ellipsis by <div>/);
+      expect(passed(await step(session, 'expect-text "Osprey Lane"'))).toMatch(/found "Osprey Lane"/);
+    });
+
+    it('names only the letters a person sees when one element of a match is wholly covered beside one wholly on show', async () => {
+      const session = await open(
+        appShell('<div id="olive" style="position:relative;width:max-content"><span id="olive-a">Olive Court Shown Words</span><span id="olive-b"> Pine Ridge Covered Words</span><div id="olive-cover" style="position:absolute;top:0;bottom:0;background:#fff"></div></div>'),
+      );
+      await pageNow().evaluate(() => {
+        const a = (document.getElementById('olive-a') as HTMLElement).getBoundingClientRect();
+        const b = (document.getElementById('olive-b') as HTMLElement).getBoundingClientRect();
+        const host = (document.getElementById('olive') as HTMLElement).getBoundingClientRect();
+        const cover = document.getElementById('olive-cover') as HTMLElement;
+        cover.style.left = `${a.right - host.left + 3}px`;
+        cover.style.width = `${b.right - a.right}px`;
+      });
+      const shown = failed(await step(session, 'expect-text "Olive Court Shown Words Pine Ridge Covered Words"'));
+      expect(shown).toMatch(/a person sees "Olive Court Shown Words", and the rest is covered by <div>/);
     });
 
     it('fails both steps when one element of the match is at 0% opacity and the rest is drawn', async () => {

@@ -1053,6 +1053,13 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     const check = (el as Element & { checkVisibility?: (o: object) => boolean }).checkVisibility;
     return check ? check.call(el, { visibilityProperty: true, checkOpacity: opacity, opacityProperty: opacity }) : true;
   };
+  const CUT_WIDTH_PX = 1;
+  const LAYOUT_UNIT_PX = 1 / 64;
+  const ellipsisWidth = (style: CSSStyleDeclaration): number => {
+    if (ctx === null) return parseFloat(style.fontSize);
+    ctx.font = style.font || `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    return ctx.measureText('…').width;
+  };
   const inMain = (el: Element) => el.closest('main, [role="main"]') !== null;
   const inDialog = (el: Element) => el.closest('[role="dialog"], [role="alertdialog"], dialog') !== null;
   const isSidebar = (el: Element): boolean =>
@@ -1181,6 +1188,11 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     const scrollsX = style.overflowX === 'auto' || style.overflowX === 'scroll';
     const scrollsY = style.overflowY === 'auto' || style.overflowY === 'scroll';
     const reach = mode === 'reach';
+    const ellipsis = clipsX && !scrollsX && style.textOverflow === 'ellipsis' && el.scrollWidth - el.clientWidth > 0.5;
+    const ellipsisSpan = ellipsis ? ellipsisWidth(style) + CUT_WIDTH_PX - LAYOUT_UNIT_PX : 0;
+    const rtl = style.direction === 'rtl';
+    if (ellipsis && rtl) inner.left = r.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft) + ellipsisSpan;
+    if (ellipsis && !rtl) inner.right = r.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight) - ellipsisSpan;
     const area: Box = {
       left: clipsX ? (scrollsX && reach ? inner.left - el.scrollLeft : inner.left) : -Infinity,
       right: clipsX ? (scrollsX && reach ? inner.left - el.scrollLeft + el.scrollWidth : inner.right) : Infinity,
@@ -1253,10 +1265,10 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     return null;
   };
   type Cover = { state: 'clear' | 'hidden' | 'unsure'; by: Element | null };
-  const coverAt = (x: number, y: number, target: Element): Cover => {
+  const coverAt = (x: number, y: number, target: Element, asName: boolean): Cover => {
     const stack = document.elementsFromPoint(x, y);
     for (const el of stack) {
-      if (el === target || el.contains(target)) return { state: 'clear', by: null };
+      if (el === target || el.contains(target) || (asName && target.contains(el))) return { state: 'clear', by: null };
       const paint = paints(el);
       if (paint === 'none') continue;
       const faded = fadedBetween(el, target);
@@ -1271,6 +1283,13 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     force.textContent = '* { pointer-events: auto !important; }';
     document.head.appendChild(force);
     return force;
+  };
+  const keptScroll = new Map<Element, { left: number; top: number }>();
+  const keepScroll = (el: Element): void => {
+    for (let a: Element | null = el.parentElement; a !== null; a = a.parentElement) if (!keptScroll.has(a)) keptScroll.set(a, { left: a.scrollLeft, top: a.scrollTop });
+  };
+  const putScrollBack = (): void => {
+    for (const [box, { left, top }] of keptScroll) if (box.scrollLeft !== left || box.scrollTop !== top) box.scrollTo({ left, top, behavior: 'instant' });
   };
   const zeroOpacity = (el: Element): Element | null => {
     for (let a: Element | null = el; a !== null; a = a.parentElement) if (parseFloat(styleOf(a).opacity) === 0) return a;
@@ -1294,7 +1313,7 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     if (by === null) return 'cut off';
     return `cut off${styleOf(by).textOverflow === 'ellipsis' ? ' with an ellipsis' : ''} by ${describe(by)}`;
   };
-  const judgeBox = (el: Element, measure: () => Glyph[], textColorFrom: Element | null): Judged => {
+  const judgeBox = (el: Element, measure: () => Glyph[], textColorFrom: Element | null, asName = false): Judged => {
     const ownContent = textColorFrom !== null;
     const keys = measure().map((g) => g.key);
     if (!visibleNow(el, true)) {
@@ -1318,7 +1337,7 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
         const g = glyph.box;
         const p = reach.part;
         const slack = Math.max(1, 0.2 * (g.bottom - g.top));
-        const cut = g.right - g.left - (p.right - p.left) >= 1 || p.top - g.top > slack || g.bottom - p.bottom > slack;
+        const cut = g.right - g.left - (p.right - p.left) >= CUT_WIDTH_PX || p.top - g.top > slack || g.bottom - p.bottom > slack;
         if (cut && reach.cutBy instanceof Element && tiny(reach.cutBy)) return { glyph, reach: { ...reach, reader: true }, kind: 'gone', why: 'screen-reader-only text', now: null };
         const now = clipThrough(glyph.box, el, ownContent, 'now');
         const seenNow = now.box === null || empty(now.part) ? null : now.part;
@@ -1335,25 +1354,28 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
       if (first.by === 'page') return whole({ state: 'hidden', reason: 'it is placed outside the page' }, keys);
       return whole({ state: 'hidden', reason: `it is clipped away by ${first.by instanceof Element ? describe(first.by) : 'a box around it'}` }, keys);
     }
-    if (placed.some((p) => p.kind === 'away')) {
+    let centred = false;
+    const centre = () => {
+      centred = true;
+      keepScroll(el);
       el.scrollIntoView({ block: 'center', inline: 'nearest' });
       placed = place(sizedOf());
-    }
-    const glyphs = new Map<number, GlyphSeen>(keys.map((key) => [key, { seen: false, why: 'cut off' }]));
-    for (const p of placed) glyphs.set(p.glyph.key, { seen: p.kind === 'whole', why: p.why });
-    const drawn = placed.filter((p) => p.now !== null && p.kind !== 'gone');
-    const lines: Placed[][] = [];
-    for (const p of drawn) {
-      const line = lines.at(-1);
-      const last = line?.at(-1);
-      const box = p.now as Box;
-      const lastBox = last?.now ?? null;
-      if (line === undefined || lastBox === null || Math.abs((box.top + box.bottom) / 2 - (lastBox.top + lastBox.bottom) / 2) > (lastBox.bottom - lastBox.top) / 2 || box.left < lastBox.left - 1) lines.push([p]);
-      else line.push(p);
-    }
-    const covers: Array<Cover & { at: Placed }> = [];
-    const force = forcePointers();
-    try {
+    };
+    if (placed.some((p) => p.kind === 'away')) centre();
+    const linesOf = (from: Placed[]): Placed[][] => {
+      const lines: Placed[][] = [];
+      for (const p of from) {
+        const line = lines.at(-1);
+        const last = line?.at(-1);
+        const box = p.now as Box;
+        const lastBox = last?.now ?? null;
+        if (line === undefined || lastBox === null || Math.abs((box.top + box.bottom) / 2 - (lastBox.top + lastBox.bottom) / 2) > (lastBox.bottom - lastBox.top) / 2 || box.left < lastBox.left - 1) lines.push([p]);
+        else line.push(p);
+      }
+      return lines;
+    };
+    const coversOf = (lines: Placed[][]): Array<Cover & { at: Placed }> => {
+      const covers: Array<Cover & { at: Placed }> = [];
       for (const line of lines) {
         const boxes = line.map((p) => p.now as Box);
         const left = boxes[0].left;
@@ -1362,9 +1384,22 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
         const inset = Math.min(2, (right - left) / 4);
         for (const x of [left + inset, (left + right) / 2, right - inset]) {
           const at = line.find((p) => x <= (p.now as Box).right) ?? line[line.length - 1];
-          covers.push({ ...coverAt(x, y, el), at });
+          covers.push({ ...coverAt(x, y, el, asName), at });
         }
       }
+      return covers;
+    };
+    const force = forcePointers();
+    try {
+      let drawn = placed.filter((p) => p.now !== null && p.kind !== 'gone');
+      let covers = coversOf(linesOf(drawn));
+      if (!centred && covers.some((c) => c.state !== 'clear')) {
+        centre();
+        drawn = placed.filter((p) => p.now !== null && p.kind !== 'gone');
+        covers = coversOf(linesOf(drawn));
+      }
+      const glyphs = new Map<number, GlyphSeen>(keys.map((key) => [key, { seen: false, why: 'cut off' }]));
+      for (const p of placed) glyphs.set(p.glyph.key, { seen: p.kind === 'whole', why: p.why });
       const coverWhy = (cover: Cover) => (cover.state === 'hidden' ? `covered by ${describe(cover.by as Element)}` : `under something see-through (${describe(cover.by as Element)})`);
       for (const cover of covers) if (cover.state !== 'clear') glyphs.set(cover.at.glyph.key, { seen: false, why: coverWhy(cover) });
       const shown = covers.some((c) => c.state === 'clear');
@@ -1372,17 +1407,21 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
       const seeThrough = covers.find((c) => c.state === 'unsure');
       const notWhole = placed.some((p) => p.kind === 'cut' || p.kind === 'gone');
       const away = placed.find((p) => p.kind === 'away');
+      if (asName && shown) return { state: 'drawn', reason: '', partly: false, glyphs };
       if (shown && (hiddenAt !== undefined || notWhole)) {
         for (const p of drawn) {
           const mark = glyphs.get(p.glyph.key);
           if (mark === undefined || !mark.seen) continue;
           const box = p.now as Box;
-          const cover = coverAt((box.left + box.right) / 2, (box.top + box.bottom) / 2, el);
+          const cover = coverAt((box.left + box.right) / 2, (box.top + box.bottom) / 2, el, asName);
           if (cover.state !== 'clear') glyphs.set(p.glyph.key, { seen: false, why: coverWhy(cover) });
         }
         return { state: 'unsure', reason: '', partly: true, glyphs };
       }
-      if (!shown && hiddenAt !== undefined && seeThrough === undefined) return { state: 'hidden', reason: `it is covered by ${describe(hiddenAt.by as Element)}`, partly: false, glyphs };
+      if (!shown && hiddenAt !== undefined && seeThrough === undefined) {
+        const why = `covered by ${describe(hiddenAt.by as Element)}`;
+        return { state: 'hidden', reason: `it is ${why}`, partly: false, glyphs: new Map(keys.map((key) => [key, { seen: false, why }])) };
+      }
       if (seeThrough !== undefined) return { state: 'unsure', reason: `something see-through is drawn over it (${describe(seeThrough.by as Element)})`, partly: false, glyphs };
       if (!shown) return { state: 'unsure', reason: 'it could not be brought into the window to check what is drawn over it', partly: false, glyphs };
       if (away !== undefined) return { state: 'unsure', reason: 'part of it could not be brought into the window to check what is drawn over it', partly: false, glyphs };
@@ -1413,120 +1452,125 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
   const lowerFlat = flat.toLowerCase();
   const lowerNeedle = needle.toLowerCase();
   if (needle !== '') {
-    for (let at = lowerFlat.indexOf(lowerNeedle); at >= 0 && found.length < 30; at = lowerFlat.indexOf(lowerNeedle, at + 1)) {
-      const end = at + needle.length;
-      const covered = slots.slice(at, end);
-      const crosses = blockAt.slice(at, end - 1).some(Boolean);
-      const pieces = new Map<Node, { el: Element; from: number; to: number; field: boolean }>();
-      for (const slot of covered) {
-        if (slot.field !== null) {
-          if (!pieces.has(slot.field)) pieces.set(slot.field, { el: slot.field, from: 0, to: 0, field: true });
-        } else if (slot.node !== null && slot.node.parentElement !== null) {
-          const piece = pieces.get(slot.node);
-          if (piece === undefined) pieces.set(slot.node, { el: slot.node.parentElement, from: slot.offset, to: slot.offset + 1, field: false });
-          else piece.to = slot.offset + 1;
+    try {
+      for (let at = lowerFlat.indexOf(lowerNeedle); at >= 0 && found.length < 30; at = lowerFlat.indexOf(lowerNeedle, at + 1)) {
+        const end = at + needle.length;
+        const covered = slots.slice(at, end);
+        const crosses = blockAt.slice(at, end - 1).some(Boolean);
+        const pieces = new Map<Node, { el: Element; from: number; to: number; field: boolean }>();
+        for (const slot of covered) {
+          if (slot.field !== null) {
+            if (!pieces.has(slot.field)) pieces.set(slot.field, { el: slot.field, from: 0, to: 0, field: true });
+          } else if (slot.node !== null && slot.node.parentElement !== null) {
+            const piece = pieces.get(slot.node);
+            if (piece === undefined) pieces.set(slot.node, { el: slot.node.parentElement, from: slot.offset, to: slot.offset + 1, field: false });
+            else piece.to = slot.offset + 1;
+          }
+        }
+        for (const [node, piece] of pieces) if (!piece.field && (node.textContent ?? '').slice(piece.from, piece.to).trim() === '') pieces.delete(node);
+        if (pieces.size === 0) continue;
+        const judged = new Map<Node, Judged>();
+        for (const [node, piece] of pieces) {
+          const measure = (): Glyph[] => {
+            if (piece.field) {
+              const r = piece.el.getBoundingClientRect();
+              return [{ key: 0, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }];
+            }
+            const data = node.textContent ?? '';
+            const range = document.createRange();
+            const glyphs: Glyph[] = [];
+            for (let i = piece.from; i < piece.to; i++) {
+              if (/\s/.test(data[i])) continue;
+              range.setStart(node, i);
+              range.setEnd(node, i + 1);
+              const r = range.getBoundingClientRect();
+              glyphs.push({ key: i, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } });
+            }
+            return glyphs;
+          };
+          judged.set(node, judgeBox(piece.el, measure, piece.field ? null : piece.el));
+        }
+        const verdicts = [...judged.values()];
+        const partly = verdicts.some((v) => v.partly) || (verdicts.some((v) => v.state === 'drawn') && verdicts.some((v) => v.state === 'hidden'));
+        let worst: Seen = { state: 'drawn', reason: '' };
+        for (const seen of verdicts) if (RANK[seen.state] > RANK[worst.state]) worst = seen;
+        let partText: string | undefined;
+        if (partly) {
+          let marked = '';
+          const whys: string[] = [];
+          let lastSeen = true;
+          covered.forEach((slot, k) => {
+            const ch = flat.charAt(at + k);
+            if (/\s/.test(ch)) {
+              marked += ' ';
+              return;
+            }
+            const owner = slot.field ?? slot.node;
+            const mark = owner === null ? undefined : judged.get(owner)?.glyphs.get(slot.field !== null ? 0 : slot.offset);
+            const seen = mark === undefined ? lastSeen : mark.seen;
+            lastSeen = seen;
+            marked += seen ? ch : '\u0000';
+            if (!seen && mark !== undefined && !whys.includes(mark.why)) whys.push(mark.why);
+          });
+          const runs = marked
+            .split(/\u0000+/)
+            .map(norm)
+            .filter((run) => run !== '');
+          const rest = whys.slice(0, 2).join(' and ') || 'hidden';
+          partText = runs.length > 0 ? `a person sees ${runs.map((run) => `"${clip(run)}"`).join(', ')}, and the rest is ${rest}` : `a person sees none of it whole: part of it is ${rest}`;
+        }
+        const elements = [...pieces.values()].map((p) => p.el);
+        const holder = commonAncestor(elements);
+        const holderText = norm((holder as HTMLElement).innerText ?? holder.textContent);
+        const matched = flat.slice(at, end);
+        found.push({
+          state: partText !== undefined ? 'unsure' : worst.state,
+          exact: isStrict(flat, at),
+          crosses,
+          where: placeOf(holder),
+          what: holderText === matched ? describe(holder, holderText) : `inside ${describe(holder, holderText)}`,
+          matched,
+          reason: partText !== undefined ? `only part of it is on show: ${partText}` : worst.reason,
+          ariaHidden: elements.some((el) => el.closest('[aria-hidden="true"]') !== null),
+          ...(partText !== undefined ? { partly: partText } : {}),
+        });
+      }
+      for (const el of named) {
+        if (found.length >= 40) break;
+        const labelledBy = (el.getAttribute('aria-labelledby') ?? '')
+          .split(/\s+/)
+          .filter((id) => id !== '')
+          .map((id) => norm(document.getElementById(id)?.textContent))
+          .join(' ');
+        const names = [el.getAttribute('aria-label'), labelledBy, el.getAttribute('alt'), el.getAttribute('title'), el.getAttribute('placeholder')].map(norm).filter((n) => n !== '');
+        for (const name of names) {
+          const at = name.toLowerCase().indexOf(lowerNeedle);
+          if (at < 0) continue;
+          const judgedName = judgeBox(
+            el,
+            () => {
+              const r = el.getBoundingClientRect();
+              return [{ key: 0, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }];
+            },
+            null,
+            true,
+          );
+          const seen: Seen = judgedName.partly ? { state: 'unsure', reason: `only part of it is on show: part of it is ${[...judgedName.glyphs.values()].find((g) => !g.seen)?.why ?? 'hidden'}` } : judgedName;
+          found.push({
+            state: seen.state === 'drawn' ? 'label' : seen.state,
+            exact: isStrict(name, at),
+            crosses: false,
+            where: placeOf(el),
+            what: describe(el, name),
+            matched: name.slice(at, at + needle.length),
+            reason: seen.state === 'drawn' ? `it is the accessible name of ${describe(el, name)}, not text drawn on screen` : seen.reason,
+            ariaHidden: el.closest('[aria-hidden="true"]') !== null,
+          });
+          break;
         }
       }
-      for (const [node, piece] of pieces) if (!piece.field && (node.textContent ?? '').slice(piece.from, piece.to).trim() === '') pieces.delete(node);
-      if (pieces.size === 0) continue;
-      const judged = new Map<Node, Judged>();
-      for (const [node, piece] of pieces) {
-        const measure = (): Glyph[] => {
-          if (piece.field) {
-            const r = piece.el.getBoundingClientRect();
-            return [{ key: 0, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }];
-          }
-          const data = node.textContent ?? '';
-          const range = document.createRange();
-          const glyphs: Glyph[] = [];
-          for (let i = piece.from; i < piece.to; i++) {
-            if (/\s/.test(data[i])) continue;
-            range.setStart(node, i);
-            range.setEnd(node, i + 1);
-            const r = range.getBoundingClientRect();
-            glyphs.push({ key: i, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } });
-          }
-          return glyphs;
-        };
-        judged.set(node, judgeBox(piece.el, measure, piece.field ? null : piece.el));
-      }
-      const verdicts = [...judged.values()];
-      const partly = verdicts.some((v) => v.partly) || (verdicts.some((v) => v.state === 'drawn') && verdicts.some((v) => v.state === 'hidden'));
-      let worst: Seen = { state: 'drawn', reason: '' };
-      for (const seen of verdicts) if (RANK[seen.state] > RANK[worst.state]) worst = seen;
-      let partText: string | undefined;
-      if (partly) {
-        let marked = '';
-        const whys: string[] = [];
-        let lastSeen = true;
-        covered.forEach((slot, k) => {
-          const ch = flat.charAt(at + k);
-          if (/\s/.test(ch)) {
-            marked += ' ';
-            return;
-          }
-          const owner = slot.field ?? slot.node;
-          const mark = owner === null ? undefined : judged.get(owner)?.glyphs.get(slot.field !== null ? 0 : slot.offset);
-          const seen = mark === undefined ? lastSeen : mark.seen;
-          lastSeen = seen;
-          marked += seen ? ch : '\u0000';
-          if (!seen && mark !== undefined && !whys.includes(mark.why)) whys.push(mark.why);
-        });
-        const runs = marked
-          .split(/\u0000+/)
-          .map(norm)
-          .filter((run) => run !== '');
-        const rest = whys.slice(0, 2).join(' and ') || 'hidden';
-        partText = runs.length > 0 ? `a person sees ${runs.map((run) => `"${clip(run)}"`).join(', ')}, and the rest is ${rest}` : `a person sees none of it whole: part of it is ${rest}`;
-      }
-      const elements = [...pieces.values()].map((p) => p.el);
-      const holder = commonAncestor(elements);
-      const holderText = norm((holder as HTMLElement).innerText ?? holder.textContent);
-      const matched = flat.slice(at, end);
-      found.push({
-        state: partText !== undefined ? 'unsure' : worst.state,
-        exact: isStrict(flat, at),
-        crosses,
-        where: placeOf(holder),
-        what: holderText === matched ? describe(holder, holderText) : `inside ${describe(holder, holderText)}`,
-        matched,
-        reason: partText !== undefined ? `only part of it is on show: ${partText}` : worst.reason,
-        ariaHidden: elements.some((el) => el.closest('[aria-hidden="true"]') !== null),
-        ...(partText !== undefined ? { partly: partText } : {}),
-      });
-    }
-    for (const el of named) {
-      if (found.length >= 40) break;
-      const labelledBy = (el.getAttribute('aria-labelledby') ?? '')
-        .split(/\s+/)
-        .filter((id) => id !== '')
-        .map((id) => norm(document.getElementById(id)?.textContent))
-        .join(' ');
-      const names = [el.getAttribute('aria-label'), labelledBy, el.getAttribute('alt'), el.getAttribute('title'), el.getAttribute('placeholder')].map(norm).filter((n) => n !== '');
-      for (const name of names) {
-        const at = name.toLowerCase().indexOf(lowerNeedle);
-        if (at < 0) continue;
-        const judgedName = judgeBox(
-          el,
-          () => {
-            const r = el.getBoundingClientRect();
-            return [{ key: 0, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }];
-          },
-          null,
-        );
-        const seen: Seen = judgedName.partly ? { state: 'unsure', reason: `only part of it is on show: part of it is ${[...judgedName.glyphs.values()].find((g) => !g.seen)?.why ?? 'hidden'}` } : judgedName;
-        found.push({
-          state: seen.state === 'drawn' ? 'label' : seen.state,
-          exact: isStrict(name, at),
-          crosses: false,
-          where: placeOf(el),
-          what: describe(el, name),
-          matched: name.slice(at, at + needle.length),
-          reason: seen.state === 'drawn' ? `it is the accessible name of ${describe(el, name)}, not text drawn on screen` : seen.reason,
-          ariaHidden: el.closest('[aria-hidden="true"]') !== null,
-        });
-        break;
-      }
+    } finally {
+      putScrollBack();
     }
   }
   found.sort((a, b) => Number(b.exact) - Number(a.exact) || RANK[a.state] - RANK[b.state]);
