@@ -1260,9 +1260,9 @@ export class Session {
       if (top !== null && top.kind === 'dialog' && top.modal) {
         root = top.root;
         mode = 'full';
-        label = `${searchedIn(top)}${top.controls !== undefined ? ', nor in the lists or popovers open over it' : ''}`;
+        label = `${searchedIn(top)}${top.controls !== undefined ? ', nor in the lists, popovers or messages open over it' : ''}`;
         modal = top;
-        if (top.controls !== undefined) also = { selector: POPUP_SELECTOR, place: `a list or popover over ${top.label}` };
+        if (top.controls !== undefined) also = { selector: POPUP_SELECTOR, place: `a list, popover or message over ${top.label}` };
       } else {
         root = this.p.locator('body');
         mode = target.kind === 'default' ? 'default' : 'full';
@@ -1652,7 +1652,7 @@ export class Session {
     if (scope === 'full') return { where: 'the whole page', text: collapseChoices(await this.p.locator('body').ariaSnapshot()) };
     const [first] = await scopesOf(this.p);
     if (first.kind === 'dialog' && first.modal && first.controls !== undefined) {
-      return { where: `${first.label} and the lists or popovers open over it`, text: collapseChoices(await this.ariaWithPopups(first.root)) };
+      return { where: `${first.label} and the lists, popovers or messages open over it`, text: collapseChoices(await this.ariaWithPopups(first.root)) };
     }
     return { where: first.kind === 'page' ? 'the whole page' : first.label, text: collapseChoices(await first.root.ariaSnapshot()) };
   }

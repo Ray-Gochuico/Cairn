@@ -41,8 +41,13 @@ export function layerProbe(_scope: Element, attr: string): LayerResult {
     );
     const linked = ids.map((id) => document.getElementById(id)).filter((el): el is HTMLElement => el !== null);
     const home = topOf(dialog);
-    const later = Array.from(document.querySelectorAll(LAYERS)).filter(
-      (el) => topOf(el) !== home && (home.compareDocumentPosition(topOf(el)) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 && (el.parentElement?.closest(LAYERS) ?? null) === null,
+    const LATER = `${LAYERS}, [aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="log"]`;
+    const seenMessage = (el: Element) => {
+      const rect = el.getBoundingClientRect();
+      return el.matches(LAYERS) || (rect.width > 2 && rect.height > 2);
+    };
+    const later = Array.from(document.querySelectorAll(LATER)).filter(
+      (el) => topOf(el) !== home && (home.compareDocumentPosition(topOf(el)) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 && (el.parentElement?.closest(LATER) ?? null) === null && seenMessage(el),
     );
     return [...new Set([...linked, ...later])].filter((el) => !dialog.contains(el) && shown(el) && !hiddenFromReaders(el));
   };

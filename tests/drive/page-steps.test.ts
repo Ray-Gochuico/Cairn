@@ -235,7 +235,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
 
     const IN_MODAL_POPUPS = `<div aria-hidden="true" data-aria-hidden="true">${BEHIND}</div><div aria-hidden="true" data-aria-hidden="true" style="position:fixed;inset:0;background:rgba(0,0,0,.5)"></div><div role="dialog" aria-labelledby="review-title" style="position:fixed;top:20px;left:20px;width:400px;background:#fff;padding:8px">${INSIDE}<button role="combobox" aria-expanded="true" aria-controls="category-list">Category</button><button aria-expanded="true" aria-controls="term-pop">backdoor</button></div><div style="position:fixed;top:260px;left:20px;background:#fff;padding:8px"><div role="listbox" id="category-list"><div role="option">Groceries</div><div role="option">Dining out</div></div></div><div role="dialog" id="term-pop" style="position:fixed;top:400px;left:20px;background:#fff;padding:8px"><p>A two-step workaround for high earners</p></div>`;
     const UNLINKED_POPOVER = '<div role="dialog" style="position:fixed;top:500px;left:20px;background:#fff;padding:8px"><p>Opened with no link back to its button</p></div>';
-    const POPUP_PLACE = 'in a list or popover over dialog "Review transactions"';
+    const POPUP_PLACE = 'in a list, popover or message over dialog "Review transactions"';
 
     it('searches the lists and popovers open over the modal dialog with text steps, and lists them in names and snapshot', async () => {
       const inPopup = async (session: Session, text: string) => {
@@ -249,9 +249,9 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const session = await open(shell(IN_MODAL_POPUPS));
       for (const text of ['Dining out', 'A two-step workaround for high earners']) await inPopup(session, text);
       expect(passed(await step(session, 'expect-no-text "Green Basket Market"'))).toContain(NOT_SEARCHED);
-      expect(failed(await step(session, 'expect-text "Green Basket Market"'))).toContain(`not shown in ${NOT_SEARCHED}, nor in the lists or popovers open over it`);
+      expect(failed(await step(session, 'expect-text "Green Basket Market"'))).toContain(`not shown in ${NOT_SEARCHED}, nor in the lists, popovers or messages open over it`);
       const named = passed(await step(session, 'names'));
-      expect(named).toContain('and the lists or popovers open over it');
+      expect(named).toContain('and the lists, popovers or messages open over it');
       expect(named).toContain('listbox: nothing chosen (2 options)');
       expect(named).toContain('button "Save"');
       expect(passed(await step(session, 'snapshot'))).toContain('A two-step workaround for high earners');
@@ -259,6 +259,15 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const unlinked = await open(shell(IN_MODAL_POPUPS).replace('</body>', `${UNLINKED_POPOVER}</body>`));
       await inPopup(unlinked, 'Opened with no link back to its button');
       expect(passed(await step(unlinked, 'expect-no-text "Green Basket Market"'))).toContain(NOT_SEARCHED);
+    });
+
+    it('searches a status message shown in a later layer over the modal dialog, and not a live region drawn too small to see', async () => {
+      const status = '<div role="status" aria-live="polite" style="position:fixed;top:520px;left:20px;background:#fff;padding:8px">Saved 4 rows</div>';
+      const announcer = '<div aria-live="assertive" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">Announced only</div>';
+      const session = await open(shell(IN_MODAL_POPUPS).replace('</body>', `${status}${announcer}</body>`));
+      expect(passed(await step(session, 'expect-text "Saved 4 rows"'))).toContain(POPUP_PLACE);
+      expect(failed(await step(session, 'expect-no-text "Saved 4 rows"'))).toContain(POPUP_PLACE);
+      expect(passed(await step(session, 'expect-no-text "Announced only"'))).toContain(NOT_SEARCHED);
     });
 
     it('searches the page again while a dialog is closing, since a person sees the page through it', async () => {
