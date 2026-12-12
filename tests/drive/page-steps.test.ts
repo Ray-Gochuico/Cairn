@@ -185,6 +185,12 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(pageNow().viewportSize()).toEqual(VIEWPORT);
     });
 
+    it('leaves out how much the main area scrolls while a dialog is open, since that is the page behind it', async () => {
+      const session = await open(appShell(`<div style="height:2400px">Tall page</div><div role="dialog" aria-modal="true" aria-label="Review transactions" style="position:fixed;inset:80px;background:#fff">Rows</div>`));
+      const result = passed(await step(session, 'screenshot dialog.png'));
+      expect(result).toMatch(/\(1024x700 px\): the window only, with dialog "Review transactions" open$/);
+    });
+
     it('says a plain screenshot is the window only and how much the main area hides', async () => {
       const session = await open(tall);
       const result = passed(await step(session, 'screenshot window.png'));

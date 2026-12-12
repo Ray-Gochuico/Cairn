@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { preflight } from '../../scripts/drive/run';
 
@@ -14,5 +17,21 @@ describe('preflight of named evidence and row comparisons', () => {
     expect(plan('snapshot', 'expect-same-rows 1').problems[0]).toMatch(/needs a db step, and step 1 is snapshot/);
     expect(plan('expect-same-rows before').problems[0]).toMatch(/No db step before this one is named before\. Name one with: db as before SELECT/);
     expect(plan('snapshot as shot', 'expect-same-rows shot').problems[0]).toMatch(/shot names a snapshot \(step 1\)/);
+  });
+});
+
+describe('preflight of dropped files with spaces in their path', () => {
+  it('says to quote a path when its words read together name a file that exists', () => {
+    const folder = mkdtempSync(path.join(os.tmpdir(), 'drive-preflight-'));
+    try {
+      writeFileSync(path.join(folder, 'november statement.csv'), 'date,amount\n');
+      const read = preflight([{ line: 'drop "Import transactions" november statement.csv', base: folder, source: 'check.steps' }]);
+      expect(read.problems).toHaveLength(1);
+      expect(read.problems[0]).toMatch(/november statement\.csv read as two files, but read together they name .*november statement\.csv, which exists\. Quote a path that has spaces, such as: drop "Import transactions" "november statement\.csv"/);
+      const missing = preflight([{ line: 'drop "Import transactions" gone.csv', base: folder, source: 'check.steps' }]);
+      expect(missing.problems[0]).toMatch(/gone\.csv does not exist\. Paths are read from .*\. If the path has spaces, quote it\./);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 });

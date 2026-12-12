@@ -157,13 +157,17 @@ function figure(file: { path: string; image?: { width: number; height: number } 
 
 const resultClass = (result: StepRecord['result']): string => (result === 'not run' || result === 'interrupted' ? 'not-run' : result);
 
-function stepItem(step: StepRecord): string {
+function sourcesOf(record: RunRecord): string[] {
+  return [...new Set(record.steps.map((s) => s.source))];
+}
+
+function stepItem(step: StepRecord, chained: boolean): string {
   const cls = resultClass(step.result);
   const parts: string[] = [];
   parts.push(
     `<li id="step-${step.index}" class="${cls}"><span class="number">${step.index}</span><span class="badge ${cls}">${escapeHtml(step.result)}</span>${step.expectation ? '<span class="label">expectation</span>' : ''}`,
   );
-  parts.push(`<p class="did"><span class="label">did</span><code>${escapeHtml(step.line)}</code>${step.source !== 'command line' ? ` <span class="label">from ${escapeHtml(step.source)}</span>` : ''}</p>`);
+  parts.push(`<p class="did"><span class="label">did</span><code>${escapeHtml(step.line)}</code>${chained ? ` <span class="label">from ${escapeHtml(step.source)}</span>` : ''}</p>`);
   if (step.result !== 'not run') parts.push(`<p class="saw"><span class="label">saw</span>${escapeHtml(step.summary)}</p>`);
   for (const warning of step.warnings ?? []) parts.push(`<p class="warn"><span class="label">warning</span>${escapeHtml(warning)}</p>`);
   if (step.next) parts.push(`<p class="next"><span class="label">next</span>${escapeHtml(step.next)}</p>`);
@@ -207,6 +211,10 @@ export function reportHtml(record: RunRecord): string {
     ['Console', consoleText(record.console)],
     ['Network', escapeHtml(record.network ? networkLine(record.network) : 'not recorded')],
   ];
+  const sources = sourcesOf(record);
+  const files = sources.filter((source) => source !== 'command line');
+  if (sources.length === 1 && files.length === 1) facts.splice(1, 0, ['Steps file', escapeHtml(files[0])]);
+  if (sources.length > 1) facts.splice(1, 0, ['Steps from', escapeHtml(sources.map((source) => (source === 'command line' ? 'the command line' : source)).join(' and '))]);
   const links = [TRANSCRIPT_FILE, RUN_MARKER, COMMAND_FILE, ...(record.replay ? [record.replay] : []), ...(record.video ? [record.video] : [])];
   const seen =
     expectations.length === 0
@@ -236,7 +244,7 @@ ${record.claim === null ? '<p>The run did not say what it set out to show (add o
 ${seen}
 <h2>Step by step: what was done and what was seen</h2>
 <ol class="steps">
-${record.steps.map(stepItem).join('\n')}
+${record.steps.map((step) => stepItem(step, sources.length > 1)).join('\n')}
 </ol>
 </main>
 </body>

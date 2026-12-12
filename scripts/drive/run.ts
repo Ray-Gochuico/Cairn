@@ -27,7 +27,7 @@ import { recordFiles, resultOf, type EvidenceFile, type RunRecord, type StepReco
 import { DriveEnvironmentError, ensureServer, forgetOwner, leaseDirFor, ownerFileFor, probe, stopByStamp, stopGroup, type ServerHandle } from './server';
 import { driveServersFor, serverFor } from './server-plan';
 import { BOOT_TIMEOUT_MS, EXPECT_TIMEOUT_MS, Session, type StepOutcome } from './session';
-import { groupStepArgs, isExpectation, misspeltWordsIn, parseStep, parseStepFile, type Step } from './steps';
+import { groupStepArgs, isExpectation, misspeltWordsIn, parseStep, parseStepFile, quoteArg, type Step } from './steps';
 import { DRIVE_TREE, fromInvocation, invocationDir, shown } from './tree';
 import { readTreeState, treeText } from './tree-state';
 
@@ -55,7 +55,7 @@ function readStepLines(options: RunOptions, args: readonly string[]): { ok: true
     }
     const file = fromInvocation(given);
     if (!existsSync(file) || !statSync(file).isFile()) {
-      return { ok: false, error: `The steps file ${file} does not exist. Paths are read from ${invocationDir()}.` };
+      return { ok: false, error: `The steps file ${file} does not exist. Paths are read from ${invocationDir()}. If the path has spaces, quote it.` };
     }
     files.push(file);
     lines.push(...parseStepFile(readFileSync(file, 'utf8')).map((line) => ({ line, base: path.dirname(file), source: shown(file) })));
@@ -117,10 +117,19 @@ export function preflight(lines: readonly StepSource[]): { planned: PlannedStep[
       }
     }
     if (step.kind === 'drop') {
+      const isFile = (candidate: string) => existsSync(candidate) && statSync(candidate).isFile();
+      const together = step.files.join(' ');
+      if (step.files.length > 1 && step.files.some((file) => !isFile(path.resolve(item.base, file))) && isFile(path.resolve(item.base, together))) {
+        problems.push(
+          `step ${index}${where} (${item.line}): ${together} read as ${step.files.length === 2 ? 'two' : step.files.length} files, but read together they name ${path.resolve(item.base, together)}, which exists. Quote a path that has spaces, such as: drop ${quoteArg(step.label)} "${together}"`,
+        );
+        planned.push({ ...item, index, step });
+        return;
+      }
       for (const file of step.files) {
         const full = path.resolve(item.base, file);
-        if (!existsSync(full) || !statSync(full).isFile()) {
-          problems.push(`step ${index}${where} (${item.line}): The file ${full} does not exist. Paths are read from ${item.base}.`);
+        if (!isFile(full)) {
+          problems.push(`step ${index}${where} (${item.line}): The file ${full} does not exist. Paths are read from ${item.base}. If the path has spaces, quote it.`);
         } else if (!readable(full)) {
           problems.push(`step ${index}${where} (${item.line}): The file ${full} cannot be read. Check its permissions with: ls -l '${full}'`);
         } else {

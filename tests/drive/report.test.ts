@@ -113,6 +113,15 @@ describe('reportHtml', () => {
     expect(html).toContain('href="replay.steps"');
   });
 
+  it('names a single steps file once at the top, and each step\'s source only when several sources were chained', () => {
+    const fromFile = base.steps.map((step) => ({ ...step, source: '/Users/someone/steps/L1-b.steps' }));
+    const single = reportHtml({ ...base, steps: fromFile });
+    expect(single).toContain('<dt>Steps file</dt><dd>/Users/someone/steps/L1-b.steps</dd>');
+    expect(single).not.toContain('<span class="label">from');
+    expect(html).toContain('<dt>Steps from</dt><dd>the command line and check.steps</dd>');
+    expect(html).toContain('<span class="label">from check.steps</span>');
+  });
+
   it('escapes everything that came from the page or the command', () => {
     expect(html).not.toContain('<b>4 rows</b>');
     expect(html).toContain('&lt;b&gt;4 rows&lt;/b&gt;');

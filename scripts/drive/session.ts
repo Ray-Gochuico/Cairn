@@ -1695,6 +1695,8 @@ export class Session {
     };
     if (!full) {
       await this.p.screenshot({ path: target, type });
+      const [top] = await scopesOf(this.p);
+      if (top.kind === 'dialog' && top.modal) return pass(`saved ${shown(target)} (${sizeOf()}): the window only, with ${top.label} open`, undefined, [target]);
       const extent = await this.extent();
       const main = extent.scrollers.find((s) => s.what === 'the main area');
       const more = main ? `; the main area scrolls ${grouped(main.hidden)} px more (use full to capture it)` : extent.scrollers.length > 0 ? `; ${extent.scrollers[0].what} scrolls ${grouped(extent.scrollers[0].hidden)} px more` : '';
