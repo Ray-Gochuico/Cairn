@@ -1,10 +1,14 @@
+import { chromium } from '@playwright/test';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { FEATURES } from '../../scripts/drive/feature-map';
 import { imageSize } from '../../scripts/drive/image-size';
+import { driveServersFor } from '../../scripts/drive/server-plan';
+import { Session } from '../../scripts/drive/session';
+import { parseStep } from '../../scripts/drive/steps';
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const RUN = process.env.DRIVE_E2E === '1';
@@ -66,6 +70,7 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     ]);
     expect(run.err).toBe('');
     expect(run.code).toBe(0);
+    expect(run.out).toMatch(/^tree +.* at [0-9a-f]{10} with (no uncommitted changes|\d+ uncommitted files?)/m);
     expect(run.out).toMatch(/^ok +1 +open spending +-> +Spending at \/spending/m);
     expect(run.out).toMatch(/^ok +2 +snapshot +-> +the main area at \/spending/m);
     expect(run.out).toMatch(/\| .*Green Basket Market/);
@@ -73,11 +78,9 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(readFileSync(path.join(out, '02-snapshot.txt'), 'utf8')).toContain('Green Basket Market');
     expect(nonEmptyFile(path.join(out, 'spending.png'))).toBe(true);
     expect(readFileSync(path.join(out, 'transcript.txt'), 'utf8')).toContain('open spending');
-    expect(JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'))).toMatchObject({
-      result: 'passed',
-      profile: 'seed',
-      clock: '2026-12-11T09:00',
-    });
+    const record = JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'));
+    expect(record).toMatchObject({ result: 'passed', profile: 'seed', clock: '2026-12-11T09:00', driver: 'cairn drive' });
+    expect(record.treeState.head).toMatch(/^[0-9a-f]{40}$/);
   }, 300_000);
 
   it('ends with exit code 1 on a failed expectation, naming the step and saving a failure screenshot', async () => {
@@ -117,6 +120,8 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
       'click',
       'Save',
       'x2',
+      'db',
+      "SELECT count(*) AS saved FROM transactions WHERE source_pdf_filename = 'sample-statement.pdf'",
       'expect-no-text',
       'Review transactions',
       'db',
@@ -139,26 +144,29 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     ]);
     expect(run.code).toBe(1);
     expect(run.out).toMatch(/^ok +2 +click Save x2 +-> +sent 2 clicks to button "Save" in dialog "Review transactions" with no wait between them: 1 landed on the enabled control/m);
-    expect(run.out).toMatch(/^ok +4 +db .* +-> +0 rows, saved/m);
-    expect(run.out).toMatch(/^ok +7 +expect-no-sideways-scroll +-> +nothing scrolls sideways at 1024 px wide/m);
-    expect(run.out).toMatch(/^fail +8 +expect-text "Enter a number" in "Joint Checking" +-> +"Enter a number" is not shown in card "Joint Checking"/m);
+    expect(run.out).toMatch(/^ok +3 +db .* +-> +1 row, saved/m);
+    expect(JSON.parse(readFileSync(path.join(out, '03-db.json'), 'utf8'))).toEqual([{ saved: 4 }]);
+    expect(run.out).toMatch(/^ok +5 +db .* +-> +0 rows, saved/m);
+    expect(run.out).toMatch(/^ok +8 +expect-no-sideways-scroll +-> +nothing scrolls sideways at 1024 px wide/m);
+    expect(run.out).toMatch(/^fail +9 +expect-text "Enter a number" in "Joint Checking" +-> +"Enter a number" is not shown in card "Joint Checking"/m);
     expect(run.out).toMatch(/--keep-going: this expectation failed; the run goes on to the next step\./);
-    expect(run.out).toMatch(/^ok +9 +snapshot in "Joint Checking" +-> +card "Joint Checking" at \/monthly, \d+ lines, saved .*09-snapshot\.txt$/m);
+    expect(run.out).toMatch(/^ok +10 +snapshot in "Joint Checking" +-> +card "Joint Checking" at \/monthly, \d+ lines, saved .*10-snapshot\.txt$/m);
     expect(run.out).not.toMatch(/^ +\| .*balance for Joint Checking/m);
-    expect(run.out).toMatch(/^done +10 steps ran in [\d.]+ s; 1 expectation failed: step 8 \(expect-text "Enter a number" in "Joint Checking"\)\./m);
+    expect(run.out).toMatch(/^console +\d+ page errors?, \d+ errors? and \d+ warnings? from the app/m);
+    expect(run.out).toMatch(/^done +11 steps ran in [\d.]+ s; 1 expectation failed: step 9 \(expect-text "Enter a number" in "Joint Checking"\)\./m);
     const shot = imageSize(readFileSync(path.join(out, 'monthly.png')));
     expect(shot?.width).toBe(1024);
     expect(shot?.height ?? 0).toBeGreaterThan(700);
     expect(run.out).toContain(`(${shot?.width}x${shot?.height} px): the whole page`);
-    expect(readFileSync(path.join(out, '09-snapshot.txt'), 'utf8')).toContain('balance for Joint Checking');
+    expect(readFileSync(path.join(out, '10-snapshot.txt'), 'utf8')).toContain('balance for Joint Checking');
     const html = readFileSync(path.join(out, 'index.html'), 'utf8');
     expect(html).toContain('<h1>A second Save stores nothing twice</h1>');
-    expect(html).toContain('<li id="step-8" class="failed">');
+    expect(html).toContain('<li id="step-9" class="failed">');
     expect(html).toContain('src="monthly.png"');
     expect(readFileSync(path.join(out, 'command.txt'), 'utf8')).toContain("npm run drive -- --keep --keep-going --quiet --clock 2026-12-11T09:00 --claim 'A second Save stores nothing twice'");
     expect(readFileSync(path.join(out, 'replay.steps'), 'utf8')).toContain('click Save x2');
     expect(readdirSync(path.join(out, 'files', 'statement-review'))).toEqual(['sample-statement.pdf']);
-    expect(JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'))).toMatchObject({ result: 'failed', failedExpectations: [8] });
+    expect(JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'))).toMatchObject({ result: 'failed', failedExpectations: [9], console: { file: 'console.txt' } });
   }, 300_000);
 
   it('runs a setup file then a check file as one run, and replays it from its own evidence', async () => {
@@ -181,6 +189,29 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(replay.out).toMatch(/^done +3 steps passed/m);
   }, 300_000);
 
+  it('refuses a dropped file it cannot read before anything runs, and writes no record that claims a pass', async () => {
+    scratch ??= mkdtempSync(path.join(os.tmpdir(), 'drive-self-'));
+    const locked = path.join(scratch, 'locked.csv');
+    writeFileSync(locked, 'date,merchant,amount\n');
+    chmodSync(locked, 0o000);
+    const out = outDir('locked');
+    const run = await drive(['--keep', '--claim', 'The import shows two rows', '--out', out, 'open', 'spending', 'drop', 'Import transactions', locked, 'expect-text', '2 rows parsed']);
+    chmodSync(locked, 0o644);
+    expect(run.code).toBe(2);
+    expect(run.err).toMatch(/Nothing ran[\s\S]*locked\.csv cannot be read/);
+    expect(existsSync(path.join(out, 'drive-run.json'))).toBe(false);
+  }, 60_000);
+
+  it('fails open when the app does not end at the feature route, and when the feature checks fail', async () => {
+    const route = await drive(['--keep', '--profile', 'empty', '--out', outDir('wrong-route'), 'open', 'spending']);
+    expect(route.code).toBe(1);
+    expect(route.out).toMatch(/^fail +1 +open spending +-> +Spending does not look right: the map's steps should end at \/spending, but the app is at \/setup/m);
+    expect(route.out).toMatch(/try --profile seed/);
+    const checks = await drive(['--keep', '--profile', 'empty', '--out', outDir('wrong-checks'), 'open', 'not-found']);
+    expect(checks.code).toBe(1);
+    expect(checks.out).toMatch(/^fail +1 +open not-found +-> +Page not found opened at .* but does not look right: "expect-text We couldn't find that page" failed/m);
+  }, 300_000);
+
   it('refuses a misspelt step word before anything runs', async () => {
     const run = await drive(['--out', outDir('misspelt'), 'open', 'spending', 'clik', 'Save']);
     expect(run.code).toBe(2);
@@ -194,6 +225,37 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(run.out.match(/^fail .*$/m)?.[0] ?? '').toBe('');
     expect(run.code).toBe(0);
     expect(run.out).toMatch(new RegExp(`^done +${ids.length} steps passed`, 'm'));
+  }, 900_000);
+
+  it('fails at least one check of every seed feature when run before its last reach step, so no check is true before the feature is reached', async () => {
+    const servers = driveServersFor({ DRIVE_PORT_BASE: PORT_BASE });
+    if (!servers.ok) throw new Error(servers.error);
+    const warm = await drive(['--keep', '--quiet', '--out', outDir('vacuity-warm'), 'open', '/']);
+    expect(warm.code).toBe(0);
+    const out = outDir('vacuity');
+    mkdirSync(out, { recursive: true });
+    const browser = await chromium.launch();
+    const vacuous: string[] = [];
+    try {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'light' });
+      const page = await context.newPage();
+      const session = Session.attach(page, { baseUrl: servers.seed.url, out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 10_000, expectMs: 1_000, bootMs: 90_000 });
+      for (const feature of FEATURES.filter((f) => f.profile === 'seed')) {
+        await session.freshApp();
+        const reached = await session.reachFeature(feature, feature.reach.slice(0, -1), 1);
+        expect(reached.ok, `${feature.id}: ${reached.ok ? '' : reached.problem}`).toBe(true);
+        const outcomes = [];
+        for (const line of feature.checks) {
+          const parsed = parseStep(line);
+          if (!parsed.ok) throw new Error(`${feature.id}: ${parsed.error}`);
+          outcomes.push(await session.run(parsed.step, 1));
+        }
+        if (outcomes.every((o) => o.ok)) vacuous.push(`${feature.id}: ${outcomes.map((o) => (o.ok ? o.summary : '')).join(' | ')}`);
+      }
+    } finally {
+      await browser.close();
+    }
+    expect(vacuous).toEqual([]);
   }, 900_000);
 
   it('opens every empty-profile feature in the map and passes its checks', async () => {

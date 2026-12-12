@@ -39,7 +39,7 @@ const card = (id: string, name: string, click: string, check: string, source: st
   profile: 'seed',
   sidebar: null,
   reach: [CALCULATORS, `click ${click}`],
-  checks: [`expect-text ${check}`],
+  checks: [check.startsWith('expect-') ? check : `expect-text ${check}`],
   sources: [`src/pages/calculators/${source}`, CARD_SHELL],
 });
 
@@ -104,7 +104,7 @@ export const FEATURES: readonly Feature[] = [
     profile: 'seed',
     sidebar: null,
     reach: ['open /net-worth', 'select "Filter view by person" "Avery Sample"'],
-    checks: ['expect-url /net-worth?view=p1', 'expect-value "Filter view by person" "Avery Sample"'],
+    checks: ['expect-url /net-worth?view=p1', 'expect-text "Now $777,000"'],
     sources: ['src/components/layout/ViewFilter.tsx', 'src/lib/use-view-filter.ts'],
   },
   {
@@ -364,7 +364,7 @@ export const FEATURES: readonly Feature[] = [
     profile: 'seed',
     sidebar: null,
     reach: ['open /spending', 'click Open all transactions'],
-    checks: ['expect-text All transactions', 'expect-text Skyline Bistro'],
+    checks: ['expect-text All transactions', 'expect-text 44 transactions'],
     sources: ['src/pages/SpendingTransactions.tsx', 'src/domain/transactions.ts'],
   },
   {
@@ -438,7 +438,13 @@ export const FEATURES: readonly Feature[] = [
     checks: ['expect-text Your scenario', 'expect-text Paycheck & tax'],
     sources: ['src/pages/calculators/CalculatorsLayout.tsx', 'src/pages/calculators/calculator-registry.tsx', 'src/components/calculators'],
   },
-  card('card-paycheck', 'Paycheck card (estimated take-home)', 'Paycheck (estimated take-home)', 'Combined', 'PaycheckCard.tsx'),
+  card(
+    'card-paycheck',
+    'Paycheck card (estimated take-home)',
+    'Paycheck (estimated take-home)',
+    'expect-text "Estimated federal tax" in "Paycheck & tax"',
+    'PaycheckCard.tsx',
+  ),
   card('card-supplemental-pay', 'Supplemental pay card (bonus tax)', 'Supplemental pay', 'Commission', 'SupplementalPayCard.tsx'),
   card('card-401k-withdrawal', '401k withdrawal card', '401k withdrawal take-home', 'Withdrawal amount', 'Retirement401kWithdrawalCard.tsx'),
   card('card-path-to-fi', 'Path to FI card', 'Path to FI', 'Years to retirement', 'PathToFiCard.tsx'),
@@ -452,7 +458,7 @@ export const FEATURES: readonly Feature[] = [
     'card-contribution-allocator',
     'Contribution allocator card',
     'Contribution allocator',
-    'Set asset-class targets on the Investments page',
+    'expect-enabled "Close Contribution allocator"',
     'ContributionAllocatorCard.tsx',
   ),
   {
