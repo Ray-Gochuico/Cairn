@@ -1,4 +1,5 @@
 import { COMMAND_FILE, REPORT_FILE, RUN_MARKER, TRANSCRIPT_FILE } from './evidence';
+import { networkLine, type NetworkSummary } from './network';
 import { treeText, type TreeState } from './tree-state';
 
 export interface EvidenceFile {
@@ -43,6 +44,7 @@ export interface RunRecord {
   server: { url: string; started: boolean; head: string | null } | null;
   console: ConsoleCounts | null;
   load: string | null;
+  network: NetworkSummary | null;
   startedAt: string;
   tookSeconds: number | null;
   keepGoing: boolean;
@@ -196,6 +198,7 @@ export function reportHtml(record: RunRecord): string {
     ['Machine load', escapeHtml(record.load ?? 'not read')],
     ['Mode', record.keepGoing ? 'kept going past failed expectations (--keep-going)' : 'stopped at the first failed step'],
     ['Console', consoleText(record.console)],
+    ['Network', escapeHtml(record.network ? networkLine(record.network) : 'not recorded')],
   ];
   const links = [TRANSCRIPT_FILE, RUN_MARKER, COMMAND_FILE, ...(record.replay ? [record.replay] : []), ...(record.video ? [record.video] : [])];
   const seen =

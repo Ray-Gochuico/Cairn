@@ -45,6 +45,7 @@ import {
   type TextProbeResult,
 } from './page-probes';
 import { DEV_STAMP_PATH } from '../dev-servers';
+import { BLOCKED_BY_DRIVER, outsideMatcher, type NetworkSummary } from './network';
 import { DriveEnvironmentError } from './server';
 import { oneValue, rowsDifference, sameValue, showExpected, showValue, type Row } from './db-checks';
 import { formatRows, queryCopy, readSavedDatabase, type SaveMarks } from './shim-db';
@@ -78,6 +79,7 @@ export interface SessionOptions {
   expectMs?: number;
   bootMs?: number;
   maxDropBytes?: number;
+  allowNetwork?: boolean;
 }
 
 export type StepOutcome =
@@ -381,6 +383,8 @@ export class Session {
   private readonly consoleEntries: ConsoleEntry[] = [];
   private readonly inflight = new Set<unknown>();
   private readonly dbResults = new Map<string, { step: number; name: string | undefined; sql: string; rows: Row[] }>();
+  private readonly outside = new Map<string, number>();
+  private readonly blockedUrls = new Set<string>();
 
   constructor(options: SessionOptions) {
     this.options = options;
@@ -417,11 +421,42 @@ export class Session {
     page.on('console', (message) => {
       const type = message.type();
       if (type !== 'error' && type !== 'warning') return;
-      this.consoleEntries.push({ level: type, text: message.text(), url: message.location().url ?? '' });
+      const url = message.location().url ?? '';
+      if (BLOCKED_BY_DRIVER.test(message.text()) && this.blockedUrls.has(url)) return;
+      this.consoleEntries.push({ level: type, text: message.text(), url });
     });
+    if (this.options.allowNetwork === true) {
+      const outside = outsideMatcher(this.options.baseUrl);
+      page.on('request', (request) => {
+        if (outside.test(request.url())) this.countOutside(request.url());
+      });
+    }
     page.on('pageerror', (error) => {
       this.consoleEntries.push({ level: 'pageerror', text: error.message, url: '' });
     });
+  }
+
+  private countOutside(url: string): void {
+    const host = new URL(url).host;
+    this.outside.set(host, (this.outside.get(host) ?? 0) + 1);
+  }
+
+  async guardNetwork(context: BrowserContext): Promise<void> {
+    if (this.options.allowNetwork === true) return;
+    await context.route(outsideMatcher(this.options.baseUrl), async (route) => {
+      const url = route.request().url();
+      this.countOutside(url);
+      this.blockedUrls.add(url);
+      await route.abort('blockedbyclient');
+    });
+  }
+
+  networkSummary(): NetworkSummary {
+    return {
+      mode: this.options.allowNetwork === true ? 'allowed' : 'blocked',
+      origin: new URL(this.options.baseUrl).origin,
+      outside: [...this.outside].map(([host, count]) => ({ host, count })).sort((a, b) => b.count - a.count || a.host.localeCompare(b.host)),
+    };
   }
 
   async start(): Promise<void> {
@@ -438,6 +473,7 @@ export class Session {
       colorScheme: 'light',
       ...(this.options.video ? { recordVideo: { dir: path.join(this.options.out, '.video'), size: { ...DEFAULT_VIEWPORT } } } : {}),
     });
+    await this.guardNetwork(this.context);
     if (this.options.clock !== null) await this.context.clock.install({ time: this.options.clock });
     await this.context.addInitScript(countMutations, MUTATIONS);
     this.page = await this.context.newPage();

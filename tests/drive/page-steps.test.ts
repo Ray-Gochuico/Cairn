@@ -73,6 +73,10 @@ const pageNow = (): Page => {
   return page;
 };
 
+const globalPage = (opened: Page): void => {
+  page = opened;
+};
+
 function emulateShim(): void {
   const marks = (window as unknown as Record<string, { tag(r: string, b: Uint8Array): Uint8Array; wrote(r: string): void; delayMs: number; held: number }>).__cairnDriveShim;
   let memory = 0;
@@ -1010,6 +1014,49 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     it('refuses on a page without the driver save marks, since nothing would be held', async () => {
       const session = await open(shell('<main>Plain page</main>'));
       expect(failed(await step(session, 'delay-writes 500'))).toMatch(/no save marks from the driver, so writes cannot be held/);
+    });
+  });
+
+
+  describe('requests to outside hosts', () => {
+    const offline = `<main>Offline page</main><script>
+      window.fetched = fetch('http://outside.invalid/prices').then(() => 'reached', () => 'refused');
+    </script><img alt="" src="http://elsewhere.invalid/pixel.png">`;
+
+    const routedSession = async (allowNetwork: boolean): Promise<Session> => {
+      if (browser === null) throw new Error('no browser');
+      context = await browser.newContext({ viewport: VIEWPORT });
+      await context.route('http://drive.test/**', (route) => route.fulfill({ contentType: 'text/html', body: shell(offline) }));
+      const opened = await context.newPage();
+      globalPage(opened);
+      const session = Session.attach(opened, { baseUrl: 'http://drive.test/', out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000, allowNetwork });
+      await session.guardNetwork(context);
+      await opened.goto('http://drive.test/');
+      return session;
+    };
+
+    it('blocks them by default, counts them by host, and keeps the browser report of a block out of the console', async () => {
+      const session = await routedSession(false);
+      const opened = pageNow();
+      expect(await opened.evaluate(() => (window as unknown as { fetched: Promise<string> }).fetched)).toBe('refused');
+      await opened.waitForTimeout(200);
+      expect(session.networkSummary()).toEqual({
+        mode: 'blocked',
+        origin: 'http://drive.test',
+        outside: [
+          { host: 'elsewhere.invalid', count: 1 },
+          { host: 'outside.invalid', count: 1 },
+        ],
+      });
+      expect(session.consoleSummary().lines.join('\n')).not.toMatch(/ERR_BLOCKED_BY_CLIENT/);
+    });
+
+    it('lets them through with allowNetwork and still counts them', async () => {
+      const session = await routedSession(true);
+      const opened = pageNow();
+      await opened.evaluate(() => (window as unknown as { fetched: Promise<string> }).fetched);
+      expect(session.networkSummary().mode).toBe('allowed');
+      expect(session.networkSummary().outside.map((o) => o.host)).toContain('outside.invalid');
     });
   });
 

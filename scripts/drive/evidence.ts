@@ -224,6 +224,7 @@ export function replayFlags(options: RunOptions): string[] {
   if (options.clock !== null) flags.push('--clock', options.clock);
   if (options.timeoutSeconds !== DEFAULT_OPTIONS.timeoutSeconds) flags.push('--timeout', String(options.timeoutSeconds));
   if (options.keepGoing) flags.push('--keep-going');
+  if (options.allowNetwork) flags.push('--allow-network');
   if (options.claim !== null) flags.push('--claim', options.claim);
   return flags;
 }

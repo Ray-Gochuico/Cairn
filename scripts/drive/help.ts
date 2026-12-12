@@ -37,6 +37,8 @@ export function usageText(): string {
       '--timeout <seconds>',
       `How long click, fill, type, select, drop, wait-text, db and reload wait (default ${DEFAULT_OPTIONS.timeoutSeconds}, at most ${MAX_TIMEOUT_SECONDS}).`,
     ],
+    ['--allow-network', 'Let the app reach hosts other than the dev server. Without it every such request is blocked'],
+    ['', 'and counted by host at the end of the run, so a run never depends on the network.'],
     ['--video', 'Record a video of the whole run as run.webm in the evidence folder.'],
     ['--headed', 'Show the browser window while the steps run.'],
     ['--keep', 'Leave the dev server running for the next run. Stop it later with: npm run drive -- stop'],

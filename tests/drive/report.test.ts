@@ -17,6 +17,7 @@ const base: RunRecord = {
   server: { url: 'http://localhost:1822/', started: true, head: 'abc1234567890' },
   console: { errors: 1, warnings: 2, pageErrors: 1, file: 'console.txt' },
   load: '1-min load 2.0 on 10 cores, below the soft line 7.0, so waits are as set',
+  network: { mode: 'blocked', origin: 'http://localhost:1822', outside: [{ host: 'query1.finance.yahoo.com', count: 3 }] },
   startedAt: '2026-12-12T09:00:00.000Z',
   tookSeconds: 12.3,
   keepGoing: true,
@@ -135,6 +136,11 @@ describe('reportHtml', () => {
 
   it('gives console counts, page errors in the failure colour', () => {
     expect(html).toMatch(/<dt>Console<\/dt><dd><span class="bad">1 page error<\/span>, <span class="bad">1 error<\/span> and 2 warnings[\s\S]*console\.txt/);
+  });
+
+  it('says which outside hosts were blocked, and says so for an older record that has no network line', () => {
+    expect(html).toContain('<dt>Network</dt><dd>blocked 3 requests to 1 outside host (query1.finance.yahoo.com 3); only http://localhost:1822 was reachable.');
+    expect(reportHtml({ ...base, network: undefined as unknown as null })).toContain('<dt>Network</dt><dd>not recorded</dd>');
   });
 });
 

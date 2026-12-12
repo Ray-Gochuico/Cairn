@@ -38,6 +38,7 @@ describe('parseDriveArgs', () => {
       keepGoing: false,
       quiet: false,
       claim: null,
+      allowNetwork: false,
     });
   });
 
@@ -72,6 +73,7 @@ describe('parseDriveArgs', () => {
         keepGoing: false,
         quiet: false,
         claim: null,
+        allowNetwork: false,
       },
       args: ['open', '/setup'],
     });
@@ -88,6 +90,11 @@ describe('parseDriveArgs', () => {
     expect(parsed.kind === 'run' && parsed.args).toEqual(['snapshot']);
     const mixed = parseDriveArgs(['--file', '-', '--file', 'check.steps']);
     expect(mixed.kind === 'usage-error' && mixed.message).toMatch(/stdin/);
+  });
+
+  it('reads --allow-network, which lets requests to outside hosts through', () => {
+    const parsed = parseDriveArgs(['--allow-network', 'open', 'spending']);
+    expect(parsed.kind === 'run' && parsed.options.allowNetwork).toBe(true);
   });
 
   it('reads --keep-going, --quiet and --claim', () => {

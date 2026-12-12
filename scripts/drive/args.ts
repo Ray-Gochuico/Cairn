@@ -15,6 +15,7 @@ export interface RunOptions {
   keepGoing: boolean;
   quiet: boolean;
   claim: string | null;
+  allowNetwork: boolean;
 }
 
 export const DEFAULT_OPTIONS: RunOptions = {
@@ -29,6 +30,7 @@ export const DEFAULT_OPTIONS: RunOptions = {
   keepGoing: false,
   quiet: false,
   claim: null,
+  allowNetwork: false,
 };
 
 export const MAX_TIMEOUT_SECONDS = 600;
@@ -42,7 +44,7 @@ export type DriveCommand =
   | { kind: 'usage-error'; message: string };
 
 const VALUE_FLAGS = ['--profile', '--clock', '--out', '--file', '--timeout', '--claim'] as const;
-const SWITCH_FLAGS = ['--keep', '--video', '--headed', '--keep-going', '--quiet'] as const;
+const SWITCH_FLAGS = ['--keep', '--video', '--headed', '--keep-going', '--quiet', '--allow-network'] as const;
 const ALL_FLAGS: readonly string[] = [...VALUE_FLAGS, ...SWITCH_FLAGS, '--help'];
 
 type ValueFlag = (typeof VALUE_FLAGS)[number];
@@ -98,6 +100,7 @@ function applySwitch(options: RunOptions, flag: SwitchFlag): void {
   if (flag === '--headed') options.headed = true;
   if (flag === '--keep-going') options.keepGoing = true;
   if (flag === '--quiet') options.quiet = true;
+  if (flag === '--allow-network') options.allowNetwork = true;
 }
 
 export function parseDriveArgs(argv: readonly string[]): DriveCommand {

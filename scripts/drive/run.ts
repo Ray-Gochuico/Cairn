@@ -21,6 +21,7 @@ import { findFeature } from './feature-format';
 import { EXIT } from './help';
 import { imageSize } from './image-size';
 import { loadLine } from './load';
+import { networkLine } from './network';
 import { endPlan, endText, liveLeases, readOwner, takeLease } from './leases';
 import { recordFiles, resultOf, type EvidenceFile, type RunRecord, type StepRecord } from './report';
 import { DriveEnvironmentError, ensureServer, forgetOwner, leaseDirFor, ownerFileFor, probe, stopByStamp, stopGroup, type ServerHandle } from './server';
@@ -223,6 +224,7 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
     server: null,
     console: null,
     load: load.line,
+    network: null,
     startedAt: new Date().toISOString(),
     tookSeconds: null,
     keepGoing: options.keepGoing,
@@ -311,6 +313,7 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       timeoutMs: options.timeoutSeconds * 1000 * load.factor,
       expectMs: EXPECT_TIMEOUT_MS * load.factor,
       bootMs: BOOT_TIMEOUT_MS * load.factor,
+      allowNetwork: options.allowNetwork,
     });
     await session.start();
     let passedCount = 0;
@@ -395,6 +398,8 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       writeFileSync(path.join(out, CONSOLE_FILE), summary.lines.length > 0 ? `${summary.lines.join('\n')}\n` : '');
       record.console = { errors: summary.errors, warnings: summary.warnings, pageErrors: summary.pageErrors, file: CONSOLE_FILE };
       say(`${'console'.padEnd(STATUS_WIDTH)} ${summary.text}, saved ${shown(path.join(out, CONSOLE_FILE))}`);
+      record.network = session.networkSummary();
+      say(`${'network'.padEnd(STATUS_WIDTH)} ${networkLine(record.network)}`);
     }
     const video = session !== null ? await session.close().catch(() => null) : null;
     const serverNote = await leaveServer().catch((problem: unknown) => ` The server could not be stopped: ${problem instanceof Error ? problem.message : String(problem)}`);

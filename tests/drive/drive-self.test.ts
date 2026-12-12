@@ -75,6 +75,7 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(run.out).toMatch(/^ok +2 +snapshot +-> +the main area at \/spending/m);
     expect(run.out).toMatch(/\| .*Green Basket Market/);
     expect(run.out).toMatch(/^done +3 steps passed/m);
+    expect(run.out).toMatch(/^network +(blocked \d+ requests? to \d+ outside hosts? \(.+\); only http:\/\/localhost:\d+ was reachable|no request went to an outside host)/m);
     expect(readFileSync(path.join(out, '02-snapshot.txt'), 'utf8')).toContain('Green Basket Market');
     expect(nonEmptyFile(path.join(out, 'spending.png'))).toBe(true);
     expect(readFileSync(path.join(out, 'transcript.txt'), 'utf8')).toContain('open spending');
