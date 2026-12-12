@@ -1,5 +1,5 @@
 import { DEFAULT_OPTIONS, MAX_TIMEOUT_SECONDS } from './args';
-import { COMMAND_FILE, EVIDENCE_FOLDER, FILES_FOLDER, REPLAY_FILE, REPORT_FILE, RUN_MARKER } from './evidence';
+import { COMMAND_FILE, COMPARE_FILE, EVIDENCE_FOLDER, FILES_FOLDER, REPLAY_FILE, REPORT_FILE, RUN_MARKER } from './evidence';
 import { DRIVE_PORT_BASE_DEFAULT } from './server-plan';
 import { STEP_GUIDE } from './steps';
 
@@ -150,8 +150,9 @@ export function usageText(): string {
     `  ready to replay), ${FILES_FOLDER}/ (a copy of every file handed to drop), console.txt (the app's`,
     `  console errors and page errors, also counted at the end of every run), NN-snapshot.txt and`,
     '  NN-db.json (snapshot-<name>.txt and db-<name>.json for a step named with as, so the name holds',
-    '  when steps are added), NN-console.txt, your screenshots (always inside the folder), run.webm, and',
-    '  failure-step-NN.png and .txt when a step fails. Other files in the folder are left and named.',
+    '  when steps are added), NN-console.txt, your screenshots (always inside the folder), run.webm,',
+    `  ${COMPARE_FILE} with --compare-with, and failure-step-NN.png and .txt when a step fails (the shot is`,
+    '  scrolled to what failed, outlined in red). Other files in the folder are left and named.',
     '  A folder holding files the driver did not write and no record of its own, or one another',
     '  run is writing to, is refused. The record names the commit and every uncommitted file the',
     '  run drove, and says passed only when every step ran and passed.',
