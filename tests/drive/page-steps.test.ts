@@ -233,6 +233,46 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(await pageNow().evaluate(() => (window as unknown as { picked?: string }).picked)).toBe('December');
     });
 
+    const IN_MODAL_POPUPS = `<div aria-hidden="true" data-aria-hidden="true">${BEHIND}</div><div aria-hidden="true" data-aria-hidden="true" style="position:fixed;inset:0;background:rgba(0,0,0,.5)"></div><div role="dialog" aria-labelledby="review-title" style="position:fixed;top:20px;left:20px;width:400px;background:#fff;padding:8px">${INSIDE}<button role="combobox" aria-expanded="true" aria-controls="category-list">Category</button><button aria-expanded="true" aria-controls="term-pop">backdoor</button></div><div style="position:fixed;top:260px;left:20px;background:#fff;padding:8px"><div role="listbox" id="category-list"><div role="option">Groceries</div><div role="option">Dining out</div></div></div><div role="dialog" id="term-pop" style="position:fixed;top:400px;left:20px;background:#fff;padding:8px"><p>A two-step workaround for high earners</p></div>`;
+    const UNLINKED_POPOVER = '<div role="dialog" style="position:fixed;top:500px;left:20px;background:#fff;padding:8px"><p>Opened with no link back to its button</p></div>';
+    const POPUP_PLACE = 'in a list or popover over dialog "Review transactions"';
+
+    it('searches the lists and popovers open over the modal dialog with text steps, and lists them in names and snapshot', async () => {
+      const inPopup = async (session: Session, text: string) => {
+        const found = passed(await step(session, `expect-text "${text}"`));
+        expect(found, text).toContain(POPUP_PLACE);
+        expect(found, text).toContain('(modal: the page behind "Review transactions" was not searched)');
+        const still = failed(await step(session, `expect-no-text "${text}"`));
+        expect(still, text).toMatch(/is still shown/);
+        expect(still, text).toContain(POPUP_PLACE);
+      };
+      const session = await open(shell(IN_MODAL_POPUPS));
+      for (const text of ['Dining out', 'A two-step workaround for high earners']) await inPopup(session, text);
+      expect(passed(await step(session, 'expect-no-text "Green Basket Market"'))).toContain(NOT_SEARCHED);
+      expect(failed(await step(session, 'expect-text "Green Basket Market"'))).toContain(`not shown in ${NOT_SEARCHED}, nor in the lists or popovers open over it`);
+      const named = passed(await step(session, 'names'));
+      expect(named).toContain('and the lists or popovers open over it');
+      expect(named).toContain('listbox: nothing chosen (2 options)');
+      expect(named).toContain('button "Save"');
+      expect(passed(await step(session, 'snapshot'))).toContain('A two-step workaround for high earners');
+      await context?.close();
+      const unlinked = await open(shell(IN_MODAL_POPUPS).replace('</body>', `${UNLINKED_POPOVER}</body>`));
+      await inPopup(unlinked, 'Opened with no link back to its button');
+      expect(passed(await step(unlinked, 'expect-no-text "Green Basket Market"'))).toContain(NOT_SEARCHED);
+    });
+
+    it('searches the page again while a dialog is closing, since a person sees the page through it', async () => {
+      const session = await open(shell(`<div aria-hidden="true" data-aria-hidden="true">${BEHIND}</div><div role="dialog" aria-modal="true" data-state="closed" aria-labelledby="review-title" style="position:fixed;top:400px;left:40px;background:#fff;padding:12px">${INSIDE}</div>`));
+      const shown = failed(await step(session, 'expect-no-text "Green Basket Market"'));
+      expect(shown).toMatch(/is still shown/);
+      expect(shown).not.toContain('was not searched');
+    });
+
+    it('names the modal dialog in the result of select', async () => {
+      const session = await open(shell(`${BEHIND}<div role="dialog" aria-modal="true" aria-labelledby="review-title">${INSIDE}<label>As of month <select><option>Oct</option><option>Nov</option></select></label></div>`));
+      expect(passed(await step(session, 'select "As of month" Nov'))).toContain(`chose "Nov" in combobox "As of month" in ${NOT_SEARCHED}`);
+    });
+
     it('searches only the dialog for a region named inside it while it is open', async () => {
       const session = await open(shell(FORMS['page hidden like Radix']));
       expect(passed(await step(session, 'expect-text "HARBORVIEW GROCER" in "Review transactions"'))).toContain('HARBORVIEW GROCER');
@@ -617,7 +657,9 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(failed(await step(session, 'expect-text "Far off screen"'))).toMatch(/cannot see it: it is placed outside the page/);
       expect(failed(await step(session, 'expect-text "Clipped away"'))).toMatch(/cannot see it: it is clipped away by <div>/);
       expect(failed(await step(session, 'expect-text "Covered words"'))).toMatch(/cannot see it: it is covered by <div>/);
-      expect(failed(await step(session, 'expect-text "Veiled words"'))).toMatch(/cannot see it: something see-through is drawn over it/);
+      const veiled = failed(await step(session, 'expect-text "Veiled words"'));
+      expect(veiled).toMatch(/but the driver cannot be sure a person sees it: something see-through is drawn over it/);
+      expect(veiled).not.toContain('a person cannot see it');
     });
 
     it('passes screen-reader-only text, aria-hidden text and accessible names only with a note that says so', async () => {

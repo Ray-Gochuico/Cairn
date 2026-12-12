@@ -6,7 +6,6 @@ export interface LayerResult {
   dialog: boolean;
   modal: boolean;
   name: string;
-  why: string;
   popups: number;
 }
 
@@ -30,12 +29,22 @@ export function layerProbe(_scope: Element, attr: string): LayerResult {
     const heading = el.querySelector('h1, h2, h3, [role="heading"]')?.textContent ?? '';
     return (el.getAttribute('aria-label') || byId || heading).replace(/\s+/g, ' ').trim();
   };
+  const topOf = (el: Element): Element => {
+    let a = el;
+    while (a.parentElement !== null && a.parentElement !== document.body) a = a.parentElement;
+    return a;
+  };
+  const LAYERS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], dialog[open]';
   const popupsOf = (dialog: Element): Element[] => {
     const ids = Array.from(dialog.querySelectorAll('[aria-controls], [aria-owns]')).flatMap((el) =>
       `${el.getAttribute('aria-controls') ?? ''} ${el.getAttribute('aria-owns') ?? ''}`.split(/\s+/).filter((id) => id !== ''),
     );
-    const found = ids.map((id) => document.getElementById(id)).filter((el): el is HTMLElement => el !== null);
-    return found.filter((el) => !dialog.contains(el) && shown(el) && !hiddenFromReaders(el));
+    const linked = ids.map((id) => document.getElementById(id)).filter((el): el is HTMLElement => el !== null);
+    const home = topOf(dialog);
+    const later = Array.from(document.querySelectorAll(LAYERS)).filter(
+      (el) => topOf(el) !== home && (home.compareDocumentPosition(topOf(el)) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 && (el.parentElement?.closest(LAYERS) ?? null) === null,
+    );
+    return [...new Set([...linked, ...later])].filter((el) => !dialog.contains(el) && shown(el) && !hiddenFromReaders(el));
   };
   const SKIPPED = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'LINK', 'META']);
   const LIVE = '[aria-live], [role="status"], [role="alert"], [role="log"]';
@@ -56,8 +65,8 @@ export function layerProbe(_scope: Element, attr: string): LayerResult {
     }
     return sawHidden;
   };
-  const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')).filter(shown);
-  if (dialogs.length === 0) return { dialog: false, modal: false, name: '', why: '', popups: 0 };
+  const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')).filter((el) => shown(el) && el.getAttribute('data-state') !== 'closed');
+  if (dialogs.length === 0) return { dialog: false, modal: false, name: '', popups: 0 };
   const verdicts = dialogs.map((dialog) => {
     const popups = popupsOf(dialog);
     const why =
@@ -76,11 +85,11 @@ export function layerProbe(_scope: Element, attr: string): LayerResult {
   if (modal === undefined) {
     const top = verdicts[verdicts.length - 1];
     top.dialog.setAttribute(attr, 'dialog');
-    return { dialog: true, modal: false, name: nameOf(top.dialog), why: '', popups: 0 };
+    return { dialog: true, modal: false, name: nameOf(top.dialog), popups: 0 };
   }
   modal.dialog.setAttribute(attr, 'modal');
   for (const popup of modal.popups) popup.setAttribute(attr, 'popup');
-  return { dialog: true, modal: true, name: nameOf(modal.dialog), why: modal.why, popups: modal.popups.length };
+  return { dialog: true, modal: true, name: nameOf(modal.dialog), popups: modal.popups.length };
 }
 
 export interface RegionArgs {
@@ -988,6 +997,7 @@ export interface TextArgs {
   needle: string;
   mode: 'default' | 'full' | 'region';
   styleId: string;
+  also?: { selector: string; place: string };
 }
 
 export interface TextProbeResult {
@@ -1112,6 +1122,14 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     if (block) space(true);
   };
   walk(scope);
+  const also = args.also;
+  if (also !== undefined) {
+    for (const el of Array.from(document.querySelectorAll(also.selector))) {
+      if (el === scope || scope.contains(el) || (el.parentElement?.closest(also.selector) ?? null) !== null) continue;
+      space(true);
+      walk(el);
+    }
+  }
   const blank = norm(flat) === '' && named.length === 0;
 
   const needle = norm(args.needle);
@@ -1284,6 +1302,7 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
   const RANK: Record<TextState, number> = { drawn: 0, reader: 1, label: 2, unsure: 3, hidden: 4 };
   const placeOf = (el: Element): string => {
     if (args.mode === 'region') return '';
+    if (also !== undefined && el.closest(also.selector) !== null) return also.place;
     const dialog = el.closest('[role="dialog"], [role="alertdialog"], dialog');
     if (dialog !== null) {
       const name = norm(dialog.getAttribute('aria-label')) || norm(dialog.querySelector('h1, h2, h3, [role="heading"]')?.textContent);

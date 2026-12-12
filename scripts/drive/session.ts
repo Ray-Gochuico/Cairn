@@ -30,6 +30,7 @@ import {
 } from './locate';
 import {
   CLICKS_KEY,
+  LAYER_ATTR,
   armClicks,
   caretToEnd,
   contrastProbe,
@@ -409,6 +410,8 @@ function mergePieces(pieces: readonly ContrastPiece[]): ContrastPiece[] {
       .slice(0, 60),
   }));
 }
+
+const POPUP_SELECTOR = `[${LAYER_ATTR}="popup"]`;
 
 export class Session {
   readonly options: SessionOptions;
@@ -1082,7 +1085,7 @@ export class Session {
       await found.locator.selectOption({ label: chosen }, { timeout: this.options.timeoutMs });
       const after = await this.afterAction();
       if (after.blank) return this.blank(`choosing ${quote(chosen)} in ${control}`);
-      return pass(`chose ${quote(chosen)} in ${control}${scoped.inText}${after.note}`);
+      return pass(`chose ${quote(chosen)} in ${control} in ${found.where}${scoped.note}${after.note}`);
     }
     if (kind === 'radio' || kind === 'tab' || kind === 'listbox') {
       const role = kind === 'listbox' ? 'option' : kind;
@@ -1092,7 +1095,7 @@ export class Session {
       await target.click({ timeout: this.options.timeoutMs });
       const after = await this.afterAction();
       if (after.blank) return this.blank(`choosing ${name} in ${control}`);
-      return pass(`chose ${name} in ${control}${scoped.inText}${after.note}`);
+      return pass(`chose ${name} in ${control} in ${found.where}${scoped.note}${after.note}`);
     }
     await found.locator.click({ timeout: this.options.timeoutMs });
     await this.p.getByRole('option').filter({ visible: true }).first().waitFor({ timeout: this.options.timeoutMs }).catch(() => undefined);
@@ -1105,7 +1108,7 @@ export class Session {
     await target.click({ timeout: this.options.timeoutMs });
     const after = await this.afterAction();
     if (after.blank) return this.blank(`choosing ${name} in ${control}`);
-    return pass(`chose ${name} in ${control}${scoped.inText}${after.note}`);
+    return pass(`chose ${name} in ${control} in ${found.where}${scoped.note}${after.note}`);
   }
 
   private async drop(label: string, files: readonly string[], fileBase: string, nth: number | undefined, region: string | undefined): Promise<StepOutcome> {
@@ -1216,11 +1219,21 @@ export class Session {
     return pass(`dropped ${names} on ${area}${scoped.inText} with drag-and-drop events (dragenter, dragover accepted, drop handled), so the app's own drop handler ran${after.note}`);
   }
 
+  private async ariaWithPopups(root: Locator, timeout?: number): Promise<string> {
+    const own = await root.ariaSnapshot(timeout === undefined ? undefined : { timeout });
+    const popups = this.p.locator(POPUP_SELECTOR);
+    const count = await popups.count().catch(() => 0);
+    const extra: string[] = [];
+    for (let i = 0; i < count; i += 1) extra.push(await popups.nth(i).ariaSnapshot(timeout === undefined ? undefined : { timeout }).catch(() => ''));
+    return [own, ...extra].filter((t) => t !== '').join('\n');
+  }
+
   private async lookFor(text: string, target: TextTarget): Promise<TextLook> {
     let root: Locator;
     let mode: 'default' | 'full' | 'region';
     let label: string;
     let modal: Scope | null = null;
+    let also: { selector: string; place: string } | undefined;
     if (target.kind === 'region') {
       root = target.scope.root;
       mode = 'region';
@@ -1231,15 +1244,16 @@ export class Session {
       if (top !== null && top.kind === 'dialog' && top.modal) {
         root = top.root;
         mode = 'full';
-        label = searchedIn(top);
+        label = `${searchedIn(top)}${top.controls !== undefined ? ', nor in the lists or popovers open over it' : ''}`;
         modal = top;
+        if (top.controls !== undefined) also = { selector: POPUP_SELECTOR, place: `a list or popover over ${top.label}` };
       } else {
         root = this.p.locator('body');
         mode = target.kind === 'default' ? 'default' : 'full';
         label = target.kind === 'default' ? 'the page outside the sidebar' : 'the whole page';
       }
     }
-    const probe = await root.evaluate(textProbe, { needle: text, mode, styleId: FORCE_STYLE }, { timeout: 2000 }).catch(() => null);
+    const probe = await root.evaluate(textProbe, { needle: text, mode, styleId: FORCE_STYLE, ...(also !== undefined ? { also } : {}) }, { timeout: 2000 }).catch(() => null);
     if (probe === null) return { ok: false, reason: mode === 'region' ? `${label} went away (the page drew it again)` : 'the page could not be searched' };
     const lines = new Map<TextFound, string>();
     let snapshot: string | null = null;
@@ -1249,7 +1263,7 @@ export class Session {
         found.push(item);
         continue;
       }
-      snapshot ??= collapseChoices(await root.ariaSnapshot({ timeout: 2000 }).catch(() => ''));
+      snapshot ??= collapseChoices(await (also !== undefined ? this.ariaWithPopups(root, 2000) : root.ariaSnapshot({ timeout: 2000 })).catch(() => ''));
       const line = snapshotLinesWith(snapshot, item.exact ? text : item.matched, item.exact)[0];
       if (line === undefined) continue;
       lines.set(item, line.slice(0, 120));
@@ -1309,7 +1323,7 @@ export class Session {
     const unseen = look.found.find((f) => f.exact);
     if (unseen !== undefined) {
       return fail(
-        `${quote(text)} is present ${foundPlace(unseen, look.label)}, but a person cannot see it: ${unseen.reason}.`,
+        `${quote(text)} is present ${foundPlace(unseen, look.label)}, but ${unseen.state === 'unsure' ? 'the driver cannot be sure a person sees it' : 'a person cannot see it'}: ${unseen.reason}.`,
         'If the text should show, this is a real finding; look at the failure screenshot.',
         undefined,
         look.found.slice(1, 6).map((f) => `also ${f.exact ? '' : `as "${f.matched}" `}${foundPlace(f, look.label)}: ${f.state}${f.reason !== '' ? ` (${f.reason})` : ''}`),
@@ -1606,6 +1620,9 @@ export class Session {
     if (region !== undefined) return { where: region.label, text: collapseChoices(await region.root.ariaSnapshot()) };
     if (scope === 'full') return { where: 'the whole page', text: collapseChoices(await this.p.locator('body').ariaSnapshot()) };
     const [first] = await scopesOf(this.p);
+    if (first.kind === 'dialog' && first.modal && first.controls !== undefined) {
+      return { where: `${first.label} and the lists or popovers open over it`, text: collapseChoices(await this.ariaWithPopups(first.root)) };
+    }
     return { where: first.kind === 'page' ? 'the whole page' : first.label, text: collapseChoices(await first.root.ariaSnapshot()) };
   }
 

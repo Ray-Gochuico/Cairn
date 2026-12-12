@@ -25,7 +25,7 @@ export async function markLayer(page: Page): Promise<LayerResult> {
   return page
     .locator('body')
     .evaluate(layerProbe, LAYER_ATTR)
-    .catch((): LayerResult => ({ dialog: false, modal: false, name: '', why: '', popups: 0 }));
+    .catch((): LayerResult => ({ dialog: false, modal: false, name: '', popups: 0 }));
 }
 
 export interface Tier {
