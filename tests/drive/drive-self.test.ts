@@ -87,7 +87,7 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     const out = outDir('fail');
     const run = await drive(['--keep', '--out', out, 'open', '/spending', 'expect-text', 'No Such Merchant', 'snapshot']);
     expect(run.code).toBe(1);
-    expect(run.out).toMatch(/^fail +2 +expect-text "No Such Merchant" +-> +"No Such Merchant" is not shown after/m);
+    expect(run.out).toMatch(/^fail +2 +expect-text "No Such Merchant" +-> +"No Such Merchant" is not shown in the page outside the sidebar after/m);
     expect(run.out).toMatch(/what the page shows instead \(the main area at \/spending\)/);
     expect(run.out).toMatch(/failure screenshot: .*failure-step-02\.png/);
     expect(run.out).toMatch(/^stop +step 2 of 3 failed after 1 passed/m);
@@ -203,13 +203,14 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
   }, 60_000);
 
   it('fails open when the app does not end at the feature route, and when the feature checks fail', async () => {
-    const route = await drive(['--keep', '--profile', 'empty', '--out', outDir('wrong-route'), 'open', 'spending']);
+    const route = await drive(['--keep', '--out', outDir('wrong-route'), 'open', 'disclaimer']);
     expect(route.code).toBe(1);
-    expect(route.out).toMatch(/^fail +1 +open spending +-> +Spending does not look right: the map's steps should end at \/spending, but the app is at \/setup/m);
-    expect(route.out).toMatch(/try --profile seed/);
-    const checks = await drive(['--keep', '--profile', 'empty', '--out', outDir('wrong-checks'), 'open', 'not-found']);
+    expect(route.out).toMatch(/^fail +1 +open disclaimer +-> +First-launch disclaimer does not look right: the map's steps should end at \/setup, but the app is at \/\./m);
+    expect(route.out).toMatch(/try --profile empty/);
+    const checks = await drive(['--keep', '--profile', 'empty', '--out', outDir('wrong-checks'), 'open', 'spending']);
     expect(checks.code).toBe(1);
-    expect(checks.out).toMatch(/^fail +1 +open not-found +-> +Page not found opened at .* but does not look right: "expect-text We couldn't find that page" failed/m);
+    expect(checks.out).toMatch(/^fail +1 +open spending +-> +Spending opened at \/spending but does not look right: "expect-text Green Basket Market" failed/m);
+    expect(checks.out).toMatch(/try --profile seed/);
   }, 300_000);
 
   it('refuses a misspelt step word before anything runs', async () => {
