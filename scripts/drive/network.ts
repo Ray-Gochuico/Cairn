@@ -3,6 +3,7 @@ import { escapeRegex } from './locate';
 export interface OutsideHost {
   host: string;
   count: number;
+  sockets?: number;
 }
 
 export interface NetworkSummary {
@@ -18,15 +19,24 @@ export function outsideMatcher(baseUrl: string): RegExp {
   return new RegExp(`^(?!${escapeRegex(origin)}(?:[/?#]|$))https?://`);
 }
 
+export function outsideSocket(baseUrl: string): (url: URL) => boolean {
+  const origin = new URL(baseUrl).origin;
+  const httpScheme: Record<string, string> = { 'ws:': 'http:', 'wss:': 'https:' };
+  return (url) => `${httpScheme[url.protocol] ?? url.protocol}//${url.host}` !== origin;
+}
+
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+const socketText = (o: OutsideHost) => (o.sockets === undefined ? '' : o.sockets === 1 ? ', a WebSocket' : `, ${o.sockets} of them WebSockets`);
 
 export function networkLine(summary: NetworkSummary): string {
   const total = summary.outside.reduce((sum, o) => sum + o.count, 0);
-  const hosts = summary.outside.map((o) => `${o.host} ${o.count}`).join(', ');
+  const hosts = summary.outside.map((o) => `${o.host} ${o.count}${socketText(o)}`).join('; ');
   if (summary.mode === 'allowed') {
-    if (total === 0) return 'no request went to an outside host, though --allow-network would have let them through';
+    if (total === 0) return 'no request or WebSocket went to an outside host, though --allow-network would have let them through';
     return `let ${plural(total, 'request')} to ${plural(summary.outside.length, 'outside host')} through (${hosts}), because of --allow-network`;
   }
-  if (total === 0) return `no request went to an outside host; only ${summary.origin} was reachable`;
-  return `blocked ${plural(total, 'request')} to ${plural(summary.outside.length, 'outside host')} (${hosts}); only ${summary.origin} was reachable. Let them through with --allow-network.`;
+  const guarded = `only http, https and WebSocket connections to ${summary.origin} were let through`;
+  if (total === 0) return `no request or WebSocket went to an outside host; ${guarded}`;
+  return `blocked ${plural(total, 'request')} to ${plural(summary.outside.length, 'outside host')} (${hosts}); ${guarded}. Let them through with --allow-network.`;
 }

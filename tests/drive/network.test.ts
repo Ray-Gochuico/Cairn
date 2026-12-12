@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { networkLine, outsideMatcher } from '../../scripts/drive/network';
+import { networkLine, outsideMatcher, outsideSocket } from '../../scripts/drive/network';
 
 describe('outsideMatcher', () => {
   const outside = outsideMatcher('http://localhost:1822/');
@@ -20,12 +20,30 @@ describe('outsideMatcher', () => {
   });
 });
 
+describe('outsideSocket', () => {
+  const outside = outsideSocket('http://localhost:1822/');
+
+  it('leaves the dev server socket alone and matches a socket to any other origin', () => {
+    expect(outside(new URL('ws://localhost:1822/'))).toBe(false);
+    expect(outside(new URL('ws://localhost:1822/?token=abc'))).toBe(false);
+    expect(outside(new URL('wss://localhost:1822/'))).toBe(true);
+    expect(outside(new URL('ws://localhost:18220/'))).toBe(true);
+    expect(outside(new URL('ws://127.0.0.1:1822/'))).toBe(true);
+    expect(outside(new URL('wss://stream.example.com/prices'))).toBe(true);
+  });
+});
+
 describe('networkLine', () => {
   it('says what was blocked and that only the dev server was reachable', () => {
     expect(networkLine({ mode: 'blocked', origin: 'http://localhost:1822', outside: [{ host: 'query1.finance.yahoo.com', count: 6 }, { host: 'fonts.example.com', count: 1 }] })).toBe(
-      'blocked 7 requests to 2 outside hosts (query1.finance.yahoo.com 6, fonts.example.com 1); only http://localhost:1822 was reachable. Let them through with --allow-network.',
+      'blocked 7 requests to 2 outside hosts (query1.finance.yahoo.com 6; fonts.example.com 1); only http, https and WebSocket connections to http://localhost:1822 were let through. Let them through with --allow-network.',
     );
-    expect(networkLine({ mode: 'blocked', origin: 'http://localhost:1822', outside: [] })).toBe('no request went to an outside host; only http://localhost:1822 was reachable');
+    expect(networkLine({ mode: 'blocked', origin: 'http://localhost:1822', outside: [] })).toBe(
+      'no request or WebSocket went to an outside host; only http, https and WebSocket connections to http://localhost:1822 were let through',
+    );
+    expect(networkLine({ mode: 'blocked', origin: 'http://localhost:1822', outside: [{ host: 'chat.example.com', count: 3, sockets: 2 }] })).toBe(
+      'blocked 3 requests to 1 outside host (chat.example.com 3, 2 of them WebSockets); only http, https and WebSocket connections to http://localhost:1822 were let through. Let them through with --allow-network.',
+    );
   });
 
   it('says what was let through with --allow-network', () => {

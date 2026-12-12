@@ -1,10 +1,14 @@
 import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createServer as createHttpServer, type Server } from 'node:http';
 import { createServer } from 'node:net';
+import type { Duplex } from 'node:stream';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { imageSize } from '../../scripts/drive/image-size';
+import { networkLine } from '../../scripts/drive/network';
 import { Session, type SessionOptions, type StepOutcome } from '../../scripts/drive/session';
 import { parseStep } from '../../scripts/drive/steps';
 import { MARKS_KEY, MARKS_VERSION, afterHold, installShimMarks, written } from '../../scripts/drive/shim-hooks/marks';
@@ -1136,6 +1140,103 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       await opened.evaluate(() => (window as unknown as { fetched: Promise<string> }).fetched);
       expect(session.networkSummary().mode).toBe('allowed');
       expect(session.networkSummary().outside.map((o) => o.host)).toContain('outside.invalid');
+    });
+  });
+
+  describe('WebSockets to outside hosts', () => {
+    interface Listener {
+      server: Server;
+      port: number;
+      upgrades: () => number;
+      sockets: Duplex[];
+    }
+
+    const listen = (page: (port: number) => string): Promise<Listener> =>
+      new Promise((resolve) => {
+        let upgrades = 0;
+        const sockets: Duplex[] = [];
+        const server = createHttpServer((_request, response) => {
+          response.writeHead(200, { 'content-type': 'text/html' });
+          response.end(page(port));
+        });
+        let port = 0;
+        server.on('upgrade', (request, socket) => {
+          upgrades += 1;
+          sockets.push(socket);
+          const accept = createHash('sha1').update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+          socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+          socket.write(Buffer.concat([Buffer.from([0x81, 5]), Buffer.from('hello')]));
+          socket.on('error', () => undefined);
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const address = server.address();
+          port = typeof address === 'object' && address !== null ? address.port : 0;
+          resolve({ server, port, upgrades: () => upgrades, sockets });
+        });
+      });
+
+    const closeListener = (listener: Listener) =>
+      new Promise<void>((resolve) => {
+        for (const socket of listener.sockets) socket.destroy();
+        listener.server.closeAllConnections();
+        listener.server.close(() => resolve());
+      });
+
+    const socketPage = (otherPort: number) => (ownPort: number) =>
+      shell(`<main>Sockets</main><script>
+        const watch = (url) => new Promise((resolve) => {
+          const seen = [];
+          const socket = new WebSocket(url);
+          socket.onopen = () => seen.push('open');
+          socket.onmessage = (event) => seen.push('message ' + event.data);
+          socket.onclose = () => { seen.push('close'); resolve(seen); };
+          setTimeout(() => resolve(seen), 1500);
+        });
+        window.own = watch('ws://127.0.0.1:${ownPort}/');
+        window.other = watch('ws://127.0.0.1:${otherPort}/');
+      </script>`);
+
+    const socketRun = async (allowNetwork: boolean) => {
+      if (browser === null) throw new Error('no browser');
+      const other = await listen(() => shell('<main>Other</main>'));
+      const own = await listen(socketPage(other.port));
+      try {
+        context = await browser.newContext({ viewport: VIEWPORT });
+        const opened = await context.newPage();
+        globalPage(opened);
+        const base = `http://127.0.0.1:${own.port}/`;
+        const session = Session.attach(opened, { baseUrl: base, out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000, allowNetwork });
+        await session.guardNetwork(context);
+        await opened.goto(base);
+        const seenOwn = await opened.evaluate(() => (window as unknown as { own: Promise<string[]> }).own);
+        const seenOther = await opened.evaluate(() => (window as unknown as { other: Promise<string[]> }).other);
+        return { session, seenOwn, seenOther, ownUpgrades: own.upgrades(), otherUpgrades: other.upgrades(), otherHost: `127.0.0.1:${other.port}` };
+      } finally {
+        await closeListener(own);
+        await closeListener(other);
+      }
+    };
+
+    it('blocks and counts a WebSocket to another origin by default, while the socket to the dev server itself keeps working', async () => {
+      const run = await socketRun(false);
+      expect(run.ownUpgrades).toBe(1);
+      expect(run.seenOwn).toContain('message hello');
+      expect(run.otherUpgrades).toBe(0);
+      expect(run.seenOther).not.toContain('message hello');
+      expect(run.session.networkSummary().outside).toEqual([{ host: run.otherHost, count: 1, sockets: 1 }]);
+      expect(networkLine(run.session.networkSummary())).toBe(
+        `blocked 1 request to 1 outside host (${run.otherHost} 1, a WebSocket); only http, https and WebSocket connections to ${new URL(run.session.options.baseUrl).origin} were let through. Let them through with --allow-network.`,
+      );
+    });
+
+    it('lets a WebSocket to another origin through with allowNetwork and counts it', async () => {
+      const run = await socketRun(true);
+      expect(run.ownUpgrades).toBe(1);
+      expect(run.seenOwn).toContain('message hello');
+      expect(run.otherUpgrades).toBe(1);
+      expect(run.seenOther).toContain('message hello');
+      expect(run.session.networkSummary().outside).toEqual([{ host: run.otherHost, count: 1, sockets: 1 }]);
+      expect(networkLine(run.session.networkSummary())).toBe(`let 1 request to 1 outside host through (${run.otherHost} 1, a WebSocket), because of --allow-network`);
     });
   });
 

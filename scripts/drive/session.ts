@@ -48,7 +48,7 @@ import {
   type TextProbeResult,
 } from './page-probes';
 import { DEV_STAMP_PATH } from '../dev-servers';
-import { BLOCKED_BY_DRIVER, outsideMatcher, type NetworkSummary } from './network';
+import { BLOCKED_BY_DRIVER, outsideMatcher, outsideSocket, type NetworkSummary } from './network';
 import { DriveEnvironmentError } from './server';
 import { oneValue, rowsDifference, sameValue, showExpected, showValue, type Row } from './db-checks';
 import { formatRows, queryCopy, readSavedDatabase, type SaveMarks } from './shim-db';
@@ -417,7 +417,7 @@ export class Session {
   private readonly consoleEntries: ConsoleEntry[] = [];
   private readonly inflight = new Set<unknown>();
   private readonly dbResults = new Map<string, { step: number; name: string | undefined; sql: string; rows: Row[] }>();
-  private readonly outside = new Map<string, number>();
+  private readonly outside = new Map<string, { count: number; sockets: number }>();
   private focus: { locator: Locator; label: string } | null = null;
   private warnings: string[] = [];
   private depth = 0;
@@ -464,8 +464,12 @@ export class Session {
     });
     if (this.options.allowNetwork === true) {
       const outside = outsideMatcher(this.options.baseUrl);
+      const outsideWs = outsideSocket(this.options.baseUrl);
       page.on('request', (request) => {
         if (outside.test(request.url())) this.countOutside(request.url());
+      });
+      page.on('websocket', (socket) => {
+        if (outsideWs(new URL(socket.url()))) this.countOutside(socket.url(), true);
       });
     }
     page.on('pageerror', (error) => {
@@ -473,9 +477,10 @@ export class Session {
     });
   }
 
-  private countOutside(url: string): void {
+  private countOutside(url: string, socket = false): void {
     const host = new URL(url).host;
-    this.outside.set(host, (this.outside.get(host) ?? 0) + 1);
+    const seen = this.outside.get(host) ?? { count: 0, sockets: 0 };
+    this.outside.set(host, { count: seen.count + 1, sockets: seen.sockets + (socket ? 1 : 0) });
   }
 
   async guardNetwork(context: BrowserContext): Promise<void> {
@@ -486,13 +491,19 @@ export class Session {
       this.blockedUrls.add(url);
       await route.abort('blockedbyclient');
     });
+    await context.routeWebSocket(outsideSocket(this.options.baseUrl), async (socket) => {
+      this.countOutside(socket.url(), true);
+      await socket.close({ code: 1008, reason: 'cairn drive lets the page reach only the dev server; run with --allow-network to let this through' });
+    });
   }
 
   networkSummary(): NetworkSummary {
     return {
       mode: this.options.allowNetwork === true ? 'allowed' : 'blocked',
       origin: new URL(this.options.baseUrl).origin,
-      outside: [...this.outside].map(([host, count]) => ({ host, count })).sort((a, b) => b.count - a.count || a.host.localeCompare(b.host)),
+      outside: [...this.outside]
+        .map(([host, seen]) => ({ host, count: seen.count, ...(seen.sockets > 0 ? { sockets: seen.sockets } : {}) }))
+        .sort((a, b) => b.count - a.count || a.host.localeCompare(b.host)),
     };
   }
 
