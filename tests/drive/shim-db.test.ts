@@ -50,26 +50,104 @@ describe('formatRows', () => {
   });
 });
 
-describe('readSavedDatabase', () => {
-  const pageReading = (copies: Array<string | null>): Page => {
-    const queue = [...copies];
+describe('readSavedDatabase while the app writes faster than its save delay', () => {
+  const MARKS = '__cairnDriveShim';
+  const burstPage = (everyMs: number) => {
+    let now = 0;
+    const writes = () => 1 + Math.floor(now / everyMs);
     return {
-      evaluate: async () => (queue.length > 1 ? queue.shift() : queue[0]) ?? null,
-      waitForTimeout: async () => undefined,
+      memory: writes,
+      page: {
+        evaluate: async (_fn: unknown, arg: unknown) => {
+          if (arg === MARKS) {
+            return { version: 1, held: 0, delayMs: 0, broken: null, record: { writes: writes(), savedWrites: 0, saves: 1, lastSaveTagged: true } };
+          }
+          return Buffer.from('copy holding 0').toString('base64');
+        },
+        waitForTimeout: async (ms: number) => {
+          now += ms;
+        },
+      } as unknown as Page,
+    };
+  };
+
+  it('never calls a copy settled while writes re-arm the save before it lands, however long the copies stay equal', async () => {
+    const { page } = burstPage(200);
+    const read = await readSavedDatabase(page, 3_000);
+    expect(read.ok).toBe(false);
+    if (!read.ok) expect(read.reason).toMatch(/writes that have not reached its saved copy/);
+  });
+});
+
+describe('readSavedDatabase', () => {
+  type Marks = { held?: number; writes: number; savedWrites: number; saves?: number; lastSaveTagged?: boolean; broken?: string | null; version?: number };
+  const scripted = (steps: Array<{ marks: Marks | null; copy: string | null }>) => {
+    let at = 0;
+    const current = () => steps[Math.min(at, steps.length - 1)];
+    const page = {
+      evaluate: async (_fn: unknown, arg: unknown) => {
+        if (arg === '__cairnDriveShim') {
+          const m = current().marks;
+          if (m === null) return null;
+          return {
+            version: m.version ?? 1,
+            held: m.held ?? 0,
+            delayMs: 0,
+            broken: m.broken ?? null,
+            record: { writes: m.writes, savedWrites: m.savedWrites, saves: m.saves ?? m.savedWrites, lastSaveTagged: m.lastSaveTagged ?? true },
+          };
+        }
+        const copy = current().copy;
+        return copy === null ? null : Buffer.from(copy).toString('base64');
+      },
+      waitForTimeout: async () => {
+        at += 1;
+      },
     } as unknown as Page;
+    return page;
   };
   const text = (bytes: Uint8Array) => Buffer.from(bytes).toString('utf8');
-  const b64 = (value: string) => Buffer.from(value).toString('base64');
 
-  it('waits for two equal reads in a row, so a save still landing is not read half way', async () => {
-    const read = await readSavedDatabase(pageReading([b64('old'), b64('saving'), b64('new'), b64('new')]));
+  it('reads the copy once every write the app made has reached it and nothing is held', async () => {
+    const read = await readSavedDatabase(
+      scripted([
+        { marks: { writes: 3, savedWrites: 1 }, copy: 'old' },
+        { marks: { writes: 3, savedWrites: 3, held: 1 }, copy: 'new' },
+        { marks: { writes: 3, savedWrites: 3 }, copy: 'new' },
+      ]),
+    );
     expect(read.ok && text(read.bytes)).toBe('new');
   });
 
-  it('gives up with a plain reason while the app keeps writing, or before it saved anything', async () => {
-    const busy = await readSavedDatabase(pageReading(Array.from({ length: 12 }, (_, i) => b64(`write ${i}`))));
-    expect(!busy.ok && busy.reason).toMatch(/kept writing to its database[\s\S]*no settled copy/);
-    const none = await readSavedDatabase(pageReading([null]));
+  it('says why there is no copy: nothing saved yet, no save marks on the page, or marks that are broken', async () => {
+    const none = await readSavedDatabase(scripted([{ marks: null, copy: null }]));
     expect(!none.ok && none.reason).toMatch(/has not saved a database yet/);
+    const blind = await readSavedDatabase(scripted([{ marks: null, copy: 'bytes' }]));
+    expect(!blind.ok && blind.reason).toMatch(/no save marks from the driver[\s\S]*npm run drive -- stop/);
+    const broken = await readSavedDatabase(scripted([{ marks: { writes: 1, savedWrites: 1, broken: 'the shim moved its database' }, copy: 'bytes' }]));
+    expect(!broken.ok && broken.reason).toMatch(/cannot tell when the app's saves land: the shim moved its database\. Fix scripts\/drive\/shim-hooks/);
+    const old = await readSavedDatabase(scripted([{ marks: { writes: 1, savedWrites: 1, version: 0 }, copy: 'bytes' }]));
+    expect(!old.ok && old.reason).toMatch(/version 0, not 1/);
+  });
+
+  it('gives up with a plain reason while the app keeps writing, while writes are held, or when another writer saved last', async () => {
+    const busy = await readSavedDatabase(scripted([{ marks: { writes: 9, savedWrites: 7 }, copy: 'bytes' }]), 1_000);
+    expect(!busy.ok && busy.reason).toMatch(/After 1\.0 s the app had made 2 writes that have not reached its saved copy, so there was no settled copy to read/);
+    const held = await readSavedDatabase(scripted([{ marks: { writes: 2, savedWrites: 2, held: 1 }, copy: 'bytes' }]), 500);
+    expect(!held.ok && held.reason).toMatch(/1 write was still held by delay-writes/);
+    const foreign = await readSavedDatabase(scripted([{ marks: { writes: 2, savedWrites: 2, lastSaveTagged: false }, copy: 'bytes' }]), 500);
+    expect(!foreign.ok && foreign.reason).toMatch(/the last copy saved came from something other than the app database/);
+  });
+
+  it('reads again when a write lands while the copy is being read', async () => {
+    const marks = (writes: number) => ({ version: 1, held: 0, delayMs: 0, broken: null, record: { writes, savedWrites: writes, saves: writes, lastSaveTagged: true } });
+    const marksReads = [marks(4), marks(5), marks(5), marks(5)];
+    const copies = ['between', 'latest'];
+    const page = {
+      evaluate: async (_fn: unknown, arg: unknown) => (arg === '__cairnDriveShim' ? marksReads.shift() : Buffer.from(copies.shift() ?? 'latest').toString('base64')),
+      waitForTimeout: async () => undefined,
+    } as unknown as Page;
+    const read = await readSavedDatabase(page);
+    expect(read.ok && text(read.bytes)).toBe('latest');
   });
 });

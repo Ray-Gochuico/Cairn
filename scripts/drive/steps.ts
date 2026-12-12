@@ -81,7 +81,7 @@ export const STEP_GUIDE = [
   {
     name: 'db',
     usage: 'db <SELECT ...>',
-    does: 'Run one read-only SELECT against a copy of the app database and print the rows as JSON.',
+    does: 'Run one read-only SELECT against the saved copy of the app database, once every write the app made has reached it, and print the rows as JSON.',
   },
   {
     name: 'screenshot',
@@ -100,7 +100,7 @@ export const STEP_GUIDE = [
     usage: 'expect-no-console-errors',
     does: 'Check that the app has logged no console errors and thrown no page errors so far, leaving out the known browser-shim noise.',
   },
-  { name: 'reload', usage: 'reload', does: 'Let pending saves reach the database, then reload the page.' },
+  { name: 'reload', usage: 'reload', does: 'Wait until every write the app made has reached its saved copy, then reload the page.' },
 ] as const;
 
 export type StepName = (typeof STEP_GUIDE)[number]['name'];

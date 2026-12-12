@@ -2,15 +2,44 @@ import type { Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import initSqlJs from 'sql.js';
+import { MARKS_KEY, MARKS_VERSION, SHIM_DATABASE, type RecordMarks } from './shim-hooks/marks';
 
-export const SHIM_DATABASE = { name: 'finance-app-shim', store: 'sqlite', key: 'finance.db' } as const;
+export { SHIM_DATABASE };
 
-export const SHIM_SAVE_DELAY_MS = 250;
-const STABLE_GAP_MS = SHIM_SAVE_DELAY_MS + 150;
-const STABLE_TRIES = 8;
-export const SETTLE_WAIT_MS = STABLE_GAP_MS * STABLE_TRIES;
+export const SETTLE_WAIT_MS = 3_200;
+const SETTLE_POLL_MS = 50;
 
 type Where = typeof SHIM_DATABASE;
+
+export interface SaveMarks {
+  version: number;
+  held: number;
+  delayMs: number;
+  broken: string | null;
+  record: RecordMarks;
+}
+
+function readMarksIn(key: string): SaveMarks | null {
+  const marks = (window as unknown as Record<string, { version: number; held: number; delayMs: number; broken: string | null; records: Record<string, RecordMarks> } | undefined>)[key];
+  if (marks === undefined) return null;
+  const record = marks.records['finance.db'] ?? { writes: 0, savedWrites: 0, saves: 0, lastSaveTagged: true };
+  return { version: marks.version, held: marks.held, delayMs: marks.delayMs, broken: marks.broken, record: { ...record } };
+}
+
+export async function readMarks(page: Page): Promise<SaveMarks | null> {
+  return page.evaluate(readMarksIn, MARKS_KEY);
+}
+
+export const isSettled = (marks: SaveMarks): boolean => marks.held === 0 && marks.record.lastSaveTagged && marks.record.writes === marks.record.savedWrites;
+
+const sameMarks = (a: SaveMarks, b: SaveMarks): boolean =>
+  a.held === b.held && a.record.writes === b.record.writes && a.record.savedWrites === b.record.savedWrites && a.record.saves === b.record.saves;
+
+export const NO_DATABASE_YET =
+  'The app has not saved a database yet. On the empty profile the database appears after the first setup step; open a page first, then query again.';
+
+export const NO_MARKS =
+  'The page has no save marks from the driver (window.__cairnDriveShim is missing), so the driver cannot tell whether the saved copy holds the latest writes. The dev server may have started before the driver had them: stop it with npm run drive -- stop, then run again.';
 
 async function readOnce(page: Page): Promise<string | null> {
   return page.evaluate(async ({ name, store, key }: Where) => {
@@ -40,27 +69,45 @@ async function readOnce(page: Page): Promise<string | null> {
   }, SHIM_DATABASE);
 }
 
-export type SavedDatabase = { ok: true; bytes: Uint8Array } | { ok: false; reason: string };
+export type SavedDatabase =
+  | { ok: true; bytes: Uint8Array; marks: SaveMarks }
+  | { ok: false; why: 'no database' | 'no marks' | 'broken' | 'still writing'; reason: string };
 
-export async function readSavedDatabase(page: Page): Promise<SavedDatabase> {
-  let previous = await readOnce(page);
-  for (let i = 0; i < STABLE_TRIES; i++) {
-    await page.waitForTimeout(STABLE_GAP_MS);
-    const current = await readOnce(page);
-    if (current !== null && current === previous) return { ok: true, bytes: Buffer.from(current, 'base64') };
-    previous = current;
+const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
+
+function stillWriting(marks: SaveMarks, waitMs: number): string {
+  const behind = marks.record.writes - marks.record.savedWrites;
+  const held = marks.held > 0 ? `${marks.held} ${marks.held === 1 ? 'write was' : 'writes were'} still held by delay-writes and ` : '';
+  const unknown = !marks.record.lastSaveTagged ? 'the last copy saved came from something other than the app database, and ' : '';
+  const pending = behind > 0 ? `the app had made ${behind} ${behind === 1 ? 'write' : 'writes'} that have not reached its saved copy` : 'its saved copy had not caught up';
+  return `After ${seconds(waitMs)} ${held}${unknown}${pending}, so there was no settled copy to read. Wait for the page to finish (wait-text), or raise --timeout, then query again.`;
+}
+
+export async function readSavedDatabase(page: Page, waitMs: number = SETTLE_WAIT_MS): Promise<SavedDatabase> {
+  const polls = Math.max(1, Math.ceil(waitMs / SETTLE_POLL_MS));
+  let last: SaveMarks | null = null;
+  for (let poll = 0; poll <= polls; poll++) {
+    if (poll > 0) await page.waitForTimeout(SETTLE_POLL_MS);
+    const before = await readMarks(page);
+    if (before === null) {
+      const copy = await readOnce(page);
+      return copy === null ? { ok: false, why: 'no database', reason: NO_DATABASE_YET } : { ok: false, why: 'no marks', reason: NO_MARKS };
+    }
+    if (before.version !== MARKS_VERSION) {
+      return { ok: false, why: 'broken', reason: `The page carries save marks of version ${before.version}, not ${MARKS_VERSION}: the dev server runs older driver code. Stop it with npm run drive -- stop, then run again.` };
+    }
+    if (before.broken !== null) {
+      return { ok: false, why: 'broken', reason: `The driver cannot tell when the app's saves land: ${before.broken}. Fix scripts/drive/shim-hooks/plugin-sql.ts.` };
+    }
+    last = before;
+    if (!isSettled(before)) continue;
+    const copy = await readOnce(page);
+    const after = await readMarks(page);
+    if (after === null || !sameMarks(before, after)) continue;
+    if (copy === null) return { ok: false, why: 'no database', reason: NO_DATABASE_YET };
+    return { ok: true, bytes: Buffer.from(copy, 'base64'), marks: after };
   }
-  if (previous === null) {
-    return {
-      ok: false,
-      reason:
-        'The app has not saved a database yet. On the empty profile the database appears after the first setup step; open a page first, then query again.',
-    };
-  }
-  return {
-    ok: false,
-    reason: `The app kept writing to its database for ${((STABLE_TRIES * STABLE_GAP_MS) / 1000).toFixed(1)} s, so there was no settled copy to read. Wait for the page to finish (wait-text), then query again.`,
-  };
+  return { ok: false, why: 'still writing', reason: last === null ? NO_MARKS : stillWriting(last, waitMs) };
 }
 
 export type QueryResult = { ok: true; columns: string[]; rows: Record<string, unknown>[] } | { ok: false; reason: string };

@@ -7,6 +7,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { imageSize } from '../../scripts/drive/image-size';
 import { Session, type SessionOptions, type StepOutcome } from '../../scripts/drive/session';
 import { parseStep } from '../../scripts/drive/steps';
+import { MARKS_KEY, MARKS_VERSION, installShimMarks } from '../../scripts/drive/shim-hooks/marks';
+import { readSavedDatabase } from '../../scripts/drive/shim-db';
 
 const RUN = process.env.DRIVE_E2E === '1';
 const VIEWPORT = { width: 1024, height: 700 };
@@ -68,6 +70,61 @@ const pageNow = (): Page => {
   if (page === null) throw new Error('no page');
   return page;
 };
+
+function emulateShim(): void {
+  const marks = (window as unknown as Record<string, { tag(r: string, b: Uint8Array): Uint8Array; wrote(r: string): void; delayMs: number; held: number }>).__cairnDriveShim;
+  let memory = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const persist = (bytes: Uint8Array) =>
+    new Promise<void>((resolve) => {
+      const request = indexedDB.open('finance-app-shim', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('sqlite');
+      request.onsuccess = () => {
+        const tx = request.result.transaction('sqlite', 'readwrite');
+        tx.objectStore('sqlite').put(bytes, 'finance.db');
+        tx.oncomplete = () => {
+          request.result.close();
+          resolve();
+        };
+      };
+    });
+  const write = () => {
+    memory += 1;
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      void persist(marks.tag('finance.db', new Uint8Array([memory])));
+    }, 250);
+    marks.wrote('finance.db');
+  };
+  (window as unknown as Record<string, unknown>).emu = {
+    write,
+    memory: () => memory,
+    burst: (everyMs: number, forMs: number) => {
+      let left = Math.floor(forMs / everyMs);
+      const tick = () => {
+        write();
+        left -= 1;
+        if (left > 0) setTimeout(tick, everyMs);
+      };
+      tick();
+    },
+  };
+}
+
+async function shimSession(body = '<main>Saved page</main>'): Promise<Session> {
+  if (browser === null) throw new Error('no browser');
+  context = await browser.newContext({ viewport: VIEWPORT });
+  await context.route('http://drive.test/**', (route) => route.fulfill({ contentType: 'text/html', body: shell(body) }));
+  await context.addInitScript(installShimMarks, { key: MARKS_KEY, version: MARKS_VERSION, database: 'finance-app-shim', store: 'sqlite' });
+  await context.addInitScript(emulateShim);
+  page = await context.newPage();
+  await page.goto('http://drive.test/');
+  return Session.attach(page, { baseUrl: 'http://drive.test/', out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000 });
+}
+
+const emu = <T>(call: string, ...args: number[]): Promise<T> =>
+  pageNow().evaluate(([name, values]) => (window as unknown as Record<string, Record<string, (...a: number[]) => T>>).emu[name](...values), [call, args] as const);
 
 describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', () => {
   beforeAll(async () => {
@@ -792,6 +849,37 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+
+  describe('save marks: a db read never takes a copy from before a save', () => {
+    it('refuses a copy while writes every 200 ms or 100 ms keep re-arming the save, and reads the latest once they stop', async () => {
+      await shimSession();
+      await emu('write');
+      const first = await readSavedDatabase(pageNow(), 2_000);
+      expect(first.ok && first.bytes[0]).toBe(1);
+      for (const [every, forMs] of [
+        [200, 3_000],
+        [100, 1_500],
+      ]) {
+        await emu('burst', every, forMs);
+        await pageNow().waitForTimeout(150);
+        const during = await readSavedDatabase(pageNow(), 600);
+        expect(during.ok, `writes every ${every} ms`).toBe(false);
+        if (!during.ok) expect(during.reason).toMatch(/writes? that have not reached its saved copy/);
+        const after = await readSavedDatabase(pageNow(), forMs + 2_000);
+        expect(after.ok && after.bytes[0]).toBe(await emu<number>('memory'));
+      }
+    });
+
+    it('reads a copy that matches memory at that moment when writes come slower than the save delay', async () => {
+      await shimSession();
+      await emu('burst', 300, 2_000);
+      await pageNow().waitForTimeout(150);
+      const read = await readSavedDatabase(pageNow(), 2_500);
+      expect(read.ok).toBe(true);
+      if (read.ok) expect(read.bytes[0]).toBe(read.marks.record.writes);
+    });
+  });
+
   describe('console errors and reload', () => {
     it('fails expect-no-console-errors on a console error and an uncaught page error, and passes on a quiet page', async () => {
       const noisy = await open(shell(`<main>Noisy</main><script>setTimeout(()=>{console.error('Could not load the budget');throw new Error('Budget crashed')},30);</script>`));
@@ -805,26 +893,18 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(passed(await step(quiet, 'expect-no-console-errors'))).toMatch(/no page errors and no console errors so far/);
     });
 
-    it('says when reload went ahead before pending saves settled, and when no database was saved yet', async () => {
-      if (browser === null) throw new Error('no browser');
-      context = await browser.newContext({ viewport: VIEWPORT });
-      await context.route('http://drive.test/**', (route) => route.fulfill({ contentType: 'text/html', body: shell('<main>Saved page</main>') }));
-      page = await context.newPage();
-      await page.goto('http://drive.test/');
-      const session = Session.attach(page, { baseUrl: 'http://drive.test/', out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000 });
+    it('says when reload went ahead before pending saves settled, when no database was saved yet, and when it could not tell', async () => {
+      const session = await shimSession();
       expect(passed(await step(session, 'reload'))).toMatch(/reloaded at \/ with no database saved yet/);
-      await page.evaluate(() => {
-        const open = indexedDB.open('finance-app-shim');
-        open.onupgradeneeded = () => open.result.createObjectStore('sqlite');
-        open.onsuccess = () => {
-          let n = 0;
-          setInterval(() => {
-            n += 1;
-            open.result.transaction('sqlite', 'readwrite').objectStore('sqlite').put(new Uint8Array([n % 256, n >> 8]), 'finance.db');
-          }, 50);
-        };
+      await emu('write');
+      expect(passed(await step(session, 'reload'))).toMatch(/reloaded at \/ after every write the app made had reached its saved copy/);
+      await emu('burst', 100, 4_000);
+      expect(passed(await step(session, 'reload'))).toMatch(/reloaded at \/ though pending saves did not settle within 2 s \(the app kept writing\), so a save may have been cut off/);
+      expect(passed(await step(session, 'reload'))).toMatch(/reloaded at \/ after every write/);
+      await pageNow().evaluate(() => {
+        delete (window as unknown as Record<string, unknown>).__cairnDriveShim;
       });
-      expect(passed(await step(session, 'reload'))).toMatch(/reloaded at \/ though pending saves did not settle within 3\.2 s \(the app kept writing\), so a save may have been cut off/);
+      expect(passed(await step(session, 'reload'))).toMatch(/could not tell whether pending saves had landed \(the page has no save marks from the driver\)/);
     });
   });
 

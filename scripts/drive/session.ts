@@ -46,7 +46,7 @@ import {
 } from './page-probes';
 import { DEV_STAMP_PATH } from '../dev-servers';
 import { DriveEnvironmentError } from './server';
-import { SETTLE_WAIT_MS, formatRows, queryCopy, readSavedDatabase } from './shim-db';
+import { formatRows, queryCopy, readSavedDatabase } from './shim-db';
 import { collapseChoices, snapshotLinesWith } from './snapshot-text';
 import { parseStep, type StateCheck, type Step } from './steps';
 import { DRIVE_TREE, invocationDir, shown } from './tree';
@@ -1421,8 +1421,8 @@ export class Session {
   }
 
   private async db(sql: string, index: number): Promise<StepOutcome> {
-    const saved = await readSavedDatabase(this.p);
-    if (!saved.ok) return fail(saved.reason, 'Query again once the page has settled.');
+    const saved = await readSavedDatabase(this.p, this.options.timeoutMs);
+    if (!saved.ok) return fail(saved.reason, saved.why === 'still writing' ? 'Wait for the page to finish with wait-text, or raise --timeout, then query again.' : 'Do what the reason says, then query again.');
     const result = await queryCopy(saved.bytes, sql);
     if (!result.ok) return fail(result.reason, 'Fix the query and run again.');
     const file = path.join(this.options.out, `${pad(index)}-db.json`);
@@ -1566,12 +1566,14 @@ export class Session {
   }
 
   private async reload(): Promise<StepOutcome> {
-    const saved = await readSavedDatabase(this.p);
+    const saved = await readSavedDatabase(this.p, this.options.timeoutMs);
     const saves = saved.ok
-      ? 'after pending saves settled'
-      : /not saved a database yet/.test(saved.reason)
+      ? 'after every write the app made had reached its saved copy'
+      : saved.why === 'no database'
         ? 'with no database saved yet'
-        : `though pending saves did not settle within ${seconds(SETTLE_WAIT_MS)} (the app kept writing), so a save may have been cut off`;
+        : saved.why === 'still writing'
+          ? `though pending saves did not settle within ${seconds(this.options.timeoutMs)} (the app kept writing), so a save may have been cut off`
+          : `though the driver could not tell whether pending saves had landed (${saved.why === 'no marks' ? 'the page has no save marks from the driver' : 'its save marks are broken'}), so a save may have been cut off: ${saved.reason}`;
     this.inflight.clear();
     await this.p.reload({ waitUntil: 'domcontentloaded', timeout: this.bootMs });
     await this.settle(this.bootMs);
