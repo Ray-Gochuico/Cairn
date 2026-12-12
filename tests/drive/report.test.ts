@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadPolicy } from '../../e2e/load-guard';
-import { recordFiles, reportHtml, resultOf, type RunRecord } from '../../scripts/drive/report';
+import { compareHtml, recordFiles, reportHtml, resultOf, type RunRecord } from '../../scripts/drive/report';
 import { loadLine } from '../../scripts/drive/load';
 
 const base: RunRecord = {
@@ -223,5 +223,47 @@ describe('loadLine', () => {
 
   it('says when the guard is off', () => {
     expect(loadLine(loadPolicy({ load1: 40, cores: 10, ci: false, env: { E2E_LOAD_GUARD: '0' } })).line).toMatch(/guard is off/);
+  });
+});
+
+describe('compareHtml', () => {
+  const before: RunRecord = {
+    ...base,
+    claim: 'BEFORE wave 4: Saving the review twice stores each row once',
+    result: 'failed',
+    steps: base.steps.map((step) => (step.index === 2 ? { ...step, line: 'screenshot before.png full', files: [{ path: 'before.png', image: { width: 1280, height: 900 } }] } : step)),
+  };
+  const after: RunRecord = {
+    ...base,
+    result: 'passed',
+    failedExpectations: [],
+    steps: base.steps.map((step) => ({ ...step, result: 'passed' as const, summary: `${step.line} held`, failure: undefined })),
+  };
+  const page = compareHtml(after, before, '../L1-b-before');
+
+  it('puts the two claims and verdicts side by side', () => {
+    expect(page).toContain('<h2>This run</h2>');
+    expect(page).toContain('<h2>The other run</h2>');
+    expect(page).toContain('Saving the review twice stores each row once');
+    expect(page).toContain('BEFORE wave 4: Saving the review twice stores each row once');
+    expect(page).toContain('Passed: every one of the 4 steps did what it says.');
+    expect(page).toMatch(/Failed: 1 expectation did not hold\./);
+  });
+
+  it('pairs the same steps and shows each side\'s failing or matching picture, the other run\'s from its own folder', () => {
+    expect(page).toContain('src="../L1-b-before/failure-step-03.png"');
+    expect(page).toMatch(/<tr[^>]*>[\s\S]*expect-text[\s\S]*passed[\s\S]*failed[\s\S]*<\/tr>/);
+    expect(page).toContain('src="review.png"');
+  });
+
+  it('lists a step that only one run has', () => {
+    expect(page).toContain('only in this run');
+    expect(page).toContain('only in the other run');
+    expect(page).toContain('screenshot before.png full');
+  });
+
+  it('is one page with no script and no outside resources', () => {
+    expect(page).not.toMatch(/<script/i);
+    expect(page).not.toMatch(/(src|href)="(https?:)?\/\//);
   });
 });

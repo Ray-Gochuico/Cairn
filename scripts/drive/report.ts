@@ -1,4 +1,4 @@
-import { COMMAND_FILE, REPORT_FILE, RUN_MARKER, TRANSCRIPT_FILE } from './evidence';
+import { COMMAND_FILE, COMPARE_FILE, REPORT_FILE, RUN_MARKER, TRANSCRIPT_FILE } from './evidence';
 import { networkLine, type NetworkSummary } from './network';
 import { treeText, type TreeState } from './tree-state';
 
@@ -54,6 +54,7 @@ export interface RunRecord {
   steps: StepRecord[];
   replay: string | null;
   video: string | null;
+  compareWith?: string | null;
 }
 
 const escapeHtml = (text: string): string =>
@@ -110,7 +111,7 @@ export function resultOf(end: RunEnding): RunResult {
   return end.exitCode === 0 ? 'passed' : 'failed';
 }
 
-function verdictOf(record: RunRecord): { cls: string; text: string } {
+export function verdictOf(record: RunRecord): { cls: string; text: string } {
   const total = record.steps.length;
   const ran = record.steps.filter((s) => s.result === 'passed' || s.result === 'failed').length;
   const notRun = total - ran;
@@ -211,11 +212,12 @@ export function reportHtml(record: RunRecord): string {
     ['Console', consoleText(record.console)],
     ['Network', escapeHtml(record.network ? networkLine(record.network) : 'not recorded')],
   ];
+  if (record.compareWith) facts.push(['Compared with', `${escapeHtml(record.compareWith)} (<a href="${COMPARE_FILE}">side by side</a>)`]);
   const sources = sourcesOf(record);
   const files = sources.filter((source) => source !== 'command line');
   if (sources.length === 1 && files.length === 1) facts.splice(1, 0, ['Steps file', escapeHtml(files[0])]);
   if (sources.length > 1) facts.splice(1, 0, ['Steps from', escapeHtml(sources.map((source) => (source === 'command line' ? 'the command line' : source)).join(' and '))]);
-  const links = [TRANSCRIPT_FILE, RUN_MARKER, COMMAND_FILE, ...(record.replay ? [record.replay] : []), ...(record.video ? [record.video] : [])];
+  const links = [TRANSCRIPT_FILE, RUN_MARKER, COMMAND_FILE, ...(record.replay ? [record.replay] : []), ...(record.video ? [record.video] : []), ...(record.compareWith ? [COMPARE_FILE] : [])];
   const seen =
     expectations.length === 0
       ? '<p>No expectation steps in this run; read what each step saw below.</p>'
@@ -246,6 +248,80 @@ ${seen}
 <ol class="steps">
 ${record.steps.map((step) => stepItem(step, sources.length > 1)).join('\n')}
 </ol>
+</main>
+</body>
+</html>
+`;
+}
+
+function pictures(step: StepRecord | undefined, prefix: string): string {
+  if (step === undefined) return '';
+  const located = (file: EvidenceFile): EvidenceFile => ({ ...file, path: prefix === '' ? file.path : `${prefix}/${file.path}` });
+  const shots = step.failure?.screenshot ? [located(step.failure.screenshot)] : step.files.filter((f) => f.image).map(located);
+  return shots.map((shot) => figure(shot, step.failure?.screenshot ? `Step ${step.index} when it failed` : `Screenshot from step ${step.index}`)).join('');
+}
+
+function stepCell(step: StepRecord | undefined, prefix: string): string {
+  if (step === undefined) return '<td class="missing">not in this run</td>';
+  const cls = resultClass(step.result);
+  return `<td><span class="badge ${cls}">${escapeHtml(step.result)}</span> <span class="number">step ${step.index}</span><p class="saw">${escapeHtml(step.result === 'not run' ? 'did not run' : step.summary)}</p>${pictures(step, prefix)}</td>`;
+}
+
+function pairSteps(mine: readonly StepRecord[], theirs: readonly StepRecord[]): Array<{ line: string; mine?: StepRecord; theirs?: StepRecord }> {
+  const used = new Set<number>();
+  const rows: Array<{ line: string; mine?: StepRecord; theirs?: StepRecord }> = [];
+  for (const step of mine) {
+    const same = theirs.find((other) => !used.has(other.index) && other.line === step.line);
+    if (same !== undefined) used.add(same.index);
+    rows.push({ line: step.line, mine: step, theirs: same });
+  }
+  for (const other of theirs) if (!used.has(other.index)) rows.push({ line: other.line, theirs: other });
+  return rows;
+}
+
+function sideSummary(record: RunRecord, heading: string): string {
+  const verdict = verdictOf(record);
+  const tree = record.treeState !== null ? treeText(record.treeState, record.server?.head ?? null) : 'at an unknown commit';
+  return `<section class="side"><h2>${escapeHtml(heading)}</h2><p><strong>${escapeHtml(record.claim ?? 'No claim was given')}</strong></p><p class="verdict ${verdict.cls}">${escapeHtml(verdict.text)}</p><dl class="facts"><dt>Tree</dt><dd>${escapeHtml(record.tree)} ${escapeHtml(tree)}</dd><dt>Started</dt><dd>${escapeHtml(record.startedAt)}</dd></dl></section>`;
+}
+
+export function compareHtml(mine: RunRecord, theirs: RunRecord, theirFolder: string): string {
+  const prefix = theirFolder.split('/').filter((part) => part !== '').map(encodeURIComponent).join('/');
+  const rows = pairSteps(mine.steps, theirs.steps)
+    .map((row) => {
+      const note = row.mine === undefined ? ' <span class="label">only in the other run</span>' : row.theirs === undefined ? ' <span class="label">only in this run</span>' : '';
+      return `<tr><th scope="row"><code>${escapeHtml(row.line)}</code>${note}</th>${stepCell(row.mine, '')}${stepCell(row.theirs, prefix)}</tr>`;
+    })
+    .join('\n');
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(`Drive runs compared: ${mine.claim ?? 'two runs'}`)}</title>
+<style>${STYLE}
+main { max-width: 1400px; }
+.sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+.side { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+.side h2 { margin-top: 0; }
+table.pairs { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 16px; }
+table.pairs th, table.pairs td { border-top: 1px solid var(--line); padding: 8px; vertical-align: top; text-align: left; overflow-wrap: anywhere; }
+table.pairs thead th { color: var(--muted); font-weight: 600; }
+td.missing { color: var(--muted); }
+@media (max-width: 720px) { table.pairs, table.pairs tbody, table.pairs tr, table.pairs th, table.pairs td { display: block; width: 100%; } table.pairs thead { display: none; } }
+</style>
+</head>
+<body>
+<main>
+<h1>Two runs side by side</h1>
+<p>This run is in this folder; the other run is in <code>${escapeHtml(theirFolder)}</code>. Steps are paired by their text, in order. <a href="${REPORT_FILE}">This run's own page</a>, <a href="${escapeHtml(prefix)}/${REPORT_FILE}">the other run's page</a>.</p>
+<div class="sides">${sideSummary(mine, 'This run')}${sideSummary(theirs, 'The other run')}</div>
+<table class="pairs">
+<thead><tr><th scope="col">Step</th><th scope="col">This run</th><th scope="col">The other run</th></tr></thead>
+<tbody>
+${rows}
+</tbody>
+</table>
 </main>
 </body>
 </html>

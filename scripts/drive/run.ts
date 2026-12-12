@@ -5,15 +5,18 @@ import type { RunOptions } from './args';
 import { parseLocalClock } from './clock';
 import {
   COMMAND_FILE,
+  COMPARE_FILE,
   CONSOLE_FILE,
   DRIVER_MARK,
   REPLAY_FILE,
   REPORT_FILE,
+  RUN_MARKER,
   checkOut,
   commandLine,
   copyDroppedFiles,
   defaultOutFor,
   prepareOut,
+  readMarker,
   replayText,
   runNameFor,
 } from './evidence';
@@ -23,7 +26,7 @@ import { imageSize } from './image-size';
 import { loadLine } from './load';
 import { networkLine } from './network';
 import { endPlan, endText, liveLeases, readOwner, takeLease } from './leases';
-import { recordFiles, resultOf, type EvidenceFile, type RunRecord, type StepRecord } from './report';
+import { compareHtml, recordFiles, resultOf, type EvidenceFile, type RunRecord, type StepRecord } from './report';
 import { DriveEnvironmentError, ensureServer, forgetOwner, leaseDirFor, ownerFileFor, probe, stopByStamp, stopGroup, type ServerHandle } from './server';
 import { driveServersFor, serverFor } from './server-plan';
 import { BOOT_TIMEOUT_MS, EXPECT_TIMEOUT_MS, Session, type StepOutcome } from './session';
@@ -151,6 +154,24 @@ function readable(file: string): boolean {
   }
 }
 
+type OtherRun = { ok: true; dir: string; relative: string; record: RunRecord } | { ok: false; error: string };
+
+export function otherRun(given: string, out: string): OtherRun {
+  const dir = fromInvocation(given);
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+    return { ok: false, error: `--compare-with names ${dir}, which is not a folder. Give the evidence folder of the other run; if the path has spaces, quote it.` };
+  }
+  if (path.resolve(dir) === path.resolve(out)) {
+    return { ok: false, error: `--compare-with names the folder this run writes to (${dir}), and a run empties its folder first. Give the other run's folder, or choose another --out.` };
+  }
+  const marker = readMarker(dir);
+  if (marker.kind !== 'driver' || !Array.isArray(marker.record.steps)) {
+    return { ok: false, error: `${dir} holds no record of a drive run (${RUN_MARKER}), so there is nothing to compare with. Give the --out folder of an earlier run.` };
+  }
+  const relative = path.relative(out, dir).split(path.sep).join('/');
+  return { ok: true, dir, relative, record: JSON.parse(readFileSync(path.join(dir, RUN_MARKER), 'utf8')) as RunRecord };
+}
+
 const REFUSED = /ERR_CONNECTION_REFUSED|refused the connection/;
 
 function short(text: string, max = 70): string {
@@ -200,6 +221,8 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
   const reads = [...read.files, ...dropped];
   const checked = checkOut(out, reads);
   if (!checked.ok) return usage(checked.error);
+  const comparison = options.compareWith === null ? null : otherRun(options.compareWith, out);
+  if (comparison !== null && !comparison.ok) return usage(comparison.error);
   let prepared = false;
 
   const policy = loadPolicy({ ...readLoad(), ci: !!process.env.CI, env: process.env });
@@ -453,8 +476,13 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
     if (video !== null) record.video = path.relative(out, video);
     const videoNote = video !== null ? ` Video: ${shown(video)}.` : '';
     const reportNote = prepared ? ` Evidence in ${shown(out)}; read it as a page: ${shown(path.join(out, REPORT_FILE))}.` : '';
-    say(`${ending}${reportNote}${videoNote}${serverNote}`);
-    if (prepared) writeRecords();
+    const compareNote = prepared && comparison !== null && comparison.ok ? ` Side by side with ${shown(comparison.dir)}: ${shown(path.join(out, COMPARE_FILE))}.` : '';
+    say(`${ending}${reportNote}${compareNote}${videoNote}${serverNote}`);
+    if (prepared) {
+      if (comparison !== null && comparison.ok) record.compareWith = comparison.relative;
+      writeRecords();
+      if (comparison !== null && comparison.ok) writeFileSync(path.join(out, COMPARE_FILE), compareHtml(record, comparison.record, comparison.relative));
+    }
   }
   return exitCode;
 }

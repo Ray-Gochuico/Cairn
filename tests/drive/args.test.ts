@@ -39,6 +39,7 @@ describe('parseDriveArgs', () => {
       quiet: false,
       claim: null,
       allowNetwork: false,
+      compareWith: null,
     });
   });
 
@@ -74,6 +75,7 @@ describe('parseDriveArgs', () => {
         quiet: false,
         claim: null,
         allowNetwork: false,
+        compareWith: null,
       },
       args: ['open', '/setup'],
     });
@@ -90,6 +92,11 @@ describe('parseDriveArgs', () => {
     expect(parsed.kind === 'run' && parsed.args).toEqual(['snapshot']);
     const mixed = parseDriveArgs(['--file', '-', '--file', 'check.steps']);
     expect(mixed.kind === 'usage-error' && mixed.message).toMatch(/stdin/);
+  });
+
+  it('reads --compare-with and the folder of the other run', () => {
+    const parsed = parseDriveArgs(['--compare-with', 'evidence/L1-b-before', 'open', 'spending']);
+    expect(parsed.kind === 'run' && parsed.options.compareWith).toBe('evidence/L1-b-before');
   });
 
   it('reads --allow-network, which lets requests to outside hosts through', () => {

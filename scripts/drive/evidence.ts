@@ -18,8 +18,9 @@ export const CONSOLE_FILE = 'console.txt';
 export const VIDEO_FILE = 'run.webm';
 export const VIDEO_FOLDER = '.video';
 export const DRIVER_MARK = 'cairn drive';
+export const COMPARE_FILE = 'compare.html';
 
-const DRIVER_FILES: ReadonlySet<string> = new Set([RUN_MARKER, REPORT_FILE, REPLAY_FILE, COMMAND_FILE, TRANSCRIPT_FILE, CONSOLE_FILE, VIDEO_FILE]);
+const DRIVER_FILES: ReadonlySet<string> = new Set([RUN_MARKER, REPORT_FILE, REPLAY_FILE, COMMAND_FILE, TRANSCRIPT_FILE, CONSOLE_FILE, VIDEO_FILE, COMPARE_FILE]);
 const DRIVER_FOLDERS: ReadonlySet<string> = new Set([FILES_FOLDER, VIDEO_FOLDER]);
 const NUMBERED_FILE = /^(\d{2,}-(snapshot\.txt|db\.json|console\.txt)|failure-step-\d{2,}\.(png|txt))$/;
 
@@ -56,9 +57,9 @@ interface DriverRecord {
   steps?: Array<{ files?: Array<{ path?: unknown }>; failure?: { screenshot?: { path?: unknown } | null; snapshot?: unknown } }>;
 }
 
-type MarkerRead = { kind: 'none' } | { kind: 'foreign' } | { kind: 'driver'; record: DriverRecord };
+export type MarkerRead = { kind: 'none' } | { kind: 'foreign' } | { kind: 'driver'; record: DriverRecord };
 
-function readMarker(dir: string): MarkerRead {
+export function readMarker(dir: string): MarkerRead {
   const file = path.join(dir, RUN_MARKER);
   if (!existsSync(file)) return { kind: 'none' };
   try {

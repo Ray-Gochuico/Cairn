@@ -16,6 +16,7 @@ export interface RunOptions {
   quiet: boolean;
   claim: string | null;
   allowNetwork: boolean;
+  compareWith: string | null;
 }
 
 export const DEFAULT_OPTIONS: RunOptions = {
@@ -31,6 +32,7 @@ export const DEFAULT_OPTIONS: RunOptions = {
   quiet: false,
   claim: null,
   allowNetwork: false,
+  compareWith: null,
 };
 
 export const MAX_TIMEOUT_SECONDS = 600;
@@ -43,7 +45,7 @@ export type DriveCommand =
   | { kind: 'run'; options: RunOptions; args: string[] }
   | { kind: 'usage-error'; message: string };
 
-const VALUE_FLAGS = ['--profile', '--clock', '--out', '--file', '--timeout', '--claim'] as const;
+const VALUE_FLAGS = ['--profile', '--clock', '--out', '--file', '--timeout', '--claim', '--compare-with'] as const;
 const SWITCH_FLAGS = ['--keep', '--video', '--headed', '--keep-going', '--quiet', '--allow-network'] as const;
 const ALL_FLAGS: readonly string[] = [...VALUE_FLAGS, ...SWITCH_FLAGS, '--help'];
 
@@ -78,6 +80,9 @@ function applyValue(options: RunOptions, flag: ValueFlag, value: string): string
       return null;
     case '--file':
       options.files = [...options.files, value];
+      return null;
+    case '--compare-with':
+      options.compareWith = value;
       return null;
     case '--claim':
       if (value.trim() === '') return '--claim needs the sentence the run sets out to show, such as --claim "Saving twice stores one row".';
@@ -166,5 +171,7 @@ function exampleFor(flag: ValueFlag): string {
       return '20';
     case '--claim':
       return '"Saving twice stores one row"';
+    case '--compare-with':
+      return 'evidence.local/before';
   }
 }

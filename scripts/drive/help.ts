@@ -30,6 +30,8 @@ export function usageText(): string {
     ['--file <path>', 'Read steps from a file, one per line; lines starting with # are skipped. Give it more than once to run'],
     ['', 'several files in order as one run (a setup file, then the check). - reads stdin.'],
     ['--claim <sentence>', 'Say what the run sets out to show; it heads the transcript and the evidence page.'],
+    ['--compare-with <folder>', 'Name the evidence folder of another run of the same steps, such as the run on the old code;'],
+    ['', 'compare.html then puts the two verdicts and each pair of steps with their pictures side by side.'],
     ['--keep-going', 'When an expect- step fails, note it and carry on; the run still exits 1 and lists every failed'],
     ['', 'expectation at the end. A step that acts (open, click, fill, type, clear, select, drop) still stops it.'],
     ['--quiet', 'Print only the saved file for snapshot and console, not their contents; db rows still print, one per line.'],
