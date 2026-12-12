@@ -452,14 +452,20 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       ending = `${ending} Expectations that failed before it: ${failedList}.`;
     }
   } catch (error) {
-    if (!(error instanceof DriveEnvironmentError)) {
+    if (interruption !== null) {
+      exitCode = EXIT.interrupted;
+      stopReason = `interrupted at step ${interruption}`;
+      record.stoppedAt = interruption;
+      ending = `${'stop'.padEnd(STATUS_WIDTH)} interrupted with Ctrl-C before step ${interruption} could run; the record says did not finish.`;
+    } else if (!(error instanceof DriveEnvironmentError)) {
       crash = error instanceof Error ? error.message.split('\n')[0] : String(error);
       ending = `${'stop'.padEnd(STATUS_WIDTH)} the driver stopped on an unexpected problem${prepared ? `; ${shown(out)} records it as a driver error` : ''}.`;
       throw error;
+    } else {
+      process.stderr.write(`${error.message}\n`);
+      exitCode = EXIT.environment;
+      ending = `${'stop'.padEnd(STATUS_WIDTH)} nothing ran${prepared ? '' : `, and ${shown(out)} was left as it was`}.`;
     }
-    process.stderr.write(`${error.message}\n`);
-    exitCode = EXIT.environment;
-    ending = `${'stop'.padEnd(STATUS_WIDTH)} nothing ran${prepared ? '' : `, and ${shown(out)} was left as it was`}.`;
   } finally {
     if (session !== null && prepared) {
       const summary = session.consoleSummary();
