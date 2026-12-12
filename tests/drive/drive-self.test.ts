@@ -1,5 +1,5 @@
 import { chromium } from '@playwright/test';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,6 +38,29 @@ function drive(args: readonly string[], timeoutMs = 300_000): Promise<Run> {
         resolve({ code, out: stdout, err: stderr });
       },
     );
+  });
+}
+
+function driveUntil(args: readonly string[], seen: RegExp, whenSeen: (pid: number) => Promise<void>): Promise<Run> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--import', './scripts/drive/resolve-ts.mjs', 'scripts/drive/cli.ts', ...args], {
+      cwd: ROOT,
+      env: { ...process.env, DRIVE_PORT_BASE: PORT_BASE, INIT_CWD: ROOT },
+    });
+    let out = '';
+    let err = '';
+    let fired = false;
+    child.stdout.on('data', (chunk: Buffer) => {
+      out += chunk.toString();
+      if (!fired && seen.test(out) && child.pid !== undefined) {
+        fired = true;
+        void whenSeen(child.pid);
+      }
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      err += chunk.toString();
+    });
+    child.on('close', (code, signal) => resolve({ code: code ?? (signal === 'SIGINT' ? 130 : 99), out, err }));
   });
 }
 
@@ -192,6 +215,27 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(run.out).toMatch(/^ok +2 +delay-writes 400 +-> +every database write and stubbed file write now waits 400 ms/m);
     expect(run.out).toMatch(/^ok +3 +click Save x2 +-> +sent 2 clicks to button "Save" in dialog "Review transactions" with no wait between them: 1 landed on the enabled control, 1 did not/m);
     expect(JSON.parse(readFileSync(path.join(out, '05-db.json'), 'utf8'))).toEqual([{ saved: 4 }]);
+  }, 300_000);
+
+  it('refuses to stop a server a run still uses, with exit code 1, and records a run ended with Ctrl-C as did not finish at its step', async () => {
+    const out = outDir('interrupted');
+    let stopped: Run | null = null;
+    const run = await driveUntil(['--keep', '--timeout', '60', '--out', out, 'open', 'spending', 'wait-text', 'Text that never appears'], /^ok +1 /m, async (pid) => {
+      stopped = await drive(['stop']);
+      process.kill(pid, 'SIGINT');
+    });
+    expect(stopped).not.toBeNull();
+    const refused = stopped as unknown as Run;
+    expect(refused.code).toBe(1);
+    expect(refused.out).toMatch(/still using the seed server on port \d+, so it stays up/);
+    expect(run.code).toBe(130);
+    expect(run.err).toMatch(/Interrupted at step 2\. Closing the browser, writing the record/);
+    expect(run.out).toMatch(/^stop +2 +wait-text "Text that never appears" +-> +interrupted with Ctrl-C while this step ran, so its outcome is unknown/m);
+    expect(run.out).not.toMatch(/Target page, context or browser has been closed/);
+    const record = JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'));
+    expect(record).toMatchObject({ result: 'did not finish', error: 'interrupted at step 2', stoppedAt: 2 });
+    expect(record.steps[1]).toMatchObject({ result: 'interrupted' });
+    expect(readFileSync(path.join(out, 'index.html'), 'utf8')).toContain('Did not finish: interrupted at step 2. 1 of the 2 steps ran.');
   }, 300_000);
 
   it('runs a setup file then a check file as one run, and replays it from its own evidence', async () => {

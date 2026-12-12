@@ -13,7 +13,7 @@ export interface StepRecord {
   kind: string;
   expectation: boolean;
   source: string;
-  result: 'passed' | 'failed' | 'not run';
+  result: 'passed' | 'failed' | 'not run' | 'interrupted';
   summary: string;
   next?: string;
   details: string[];
@@ -112,7 +112,7 @@ export function resultOf(end: RunEnding): RunResult {
 
 function verdictOf(record: RunRecord): { cls: string; text: string } {
   const total = record.steps.length;
-  const ran = record.steps.filter((s) => s.result !== 'not run').length;
+  const ran = record.steps.filter((s) => s.result === 'passed' || s.result === 'failed').length;
   const notRun = total - ran;
   const ranText = `${ran} of the ${total} ${total === 1 ? 'step' : 'steps'} ran.`;
   if (record.result === 'driver error') {
@@ -155,8 +155,10 @@ function figure(file: { path: string; image?: { width: number; height: number } 
   return `<figure><a href="${href(file.path)}"><img src="${href(file.path)}" alt="${escapeHtml(caption)}"${size} loading="lazy"></a><figcaption>${escapeHtml(caption)} (${escapeHtml(file.path)}${pixels})</figcaption></figure>`;
 }
 
+const resultClass = (result: StepRecord['result']): string => (result === 'not run' || result === 'interrupted' ? 'not-run' : result);
+
 function stepItem(step: StepRecord): string {
-  const cls = step.result === 'not run' ? 'not-run' : step.result;
+  const cls = resultClass(step.result);
   const parts: string[] = [];
   parts.push(
     `<li id="step-${step.index}" class="${cls}"><span class="number">${step.index}</span><span class="badge ${cls}">${escapeHtml(step.result)}</span>${step.expectation ? '<span class="label">expectation</span>' : ''}`,
@@ -212,7 +214,7 @@ export function reportHtml(record: RunRecord): string {
       : `<ul class="seen">${expectations
           .map(
             (s) =>
-              `<li><span class="badge ${s.result === 'not run' ? 'not-run' : s.result}">${escapeHtml(s.result)}</span><a href="#step-${s.index}">step ${s.index}</a>: <code>${escapeHtml(s.line)}</code><br>${escapeHtml(s.result === 'not run' ? 'did not run' : s.summary)}${(s.warnings ?? []).map((w) => `<br><strong>warning:</strong> ${escapeHtml(w)}`).join('')}</li>`,
+              `<li><span class="badge ${resultClass(s.result)}">${escapeHtml(s.result)}</span><a href="#step-${s.index}">step ${s.index}</a>: <code>${escapeHtml(s.line)}</code><br>${escapeHtml(s.result === 'not run' ? 'did not run' : s.summary)}${(s.warnings ?? []).map((w) => `<br><strong>warning:</strong> ${escapeHtml(w)}`).join('')}</li>`,
           )
           .join('\n')}</ul>`;
   return `<!doctype html>

@@ -3,7 +3,7 @@ import { COMMAND_FILE, EVIDENCE_FOLDER, FILES_FOLDER, REPLAY_FILE, REPORT_FILE, 
 import { DRIVE_PORT_BASE_DEFAULT } from './server-plan';
 import { STEP_GUIDE } from './steps';
 
-export const EXIT = { passed: 0, failed: 1, usage: 2, environment: 3 } as const;
+export const EXIT = { passed: 0, failed: 1, usage: 2, environment: 3, interrupted: 130 } as const;
 
 export const EXAMPLES: readonly string[] = [
   'npm run drive -- open spending expect-text "Green Basket Market" snapshot screenshot spending.png',
@@ -46,7 +46,7 @@ export function usageText(): string {
   const commands = table([
     ['features [word]', 'List every feature in the map (id, name, route), or the ones whose id, name, route or sidebar label has the word.'],
     ['describe <feature>', 'Show one feature by id, name or sidebar label: route, how a user reaches it, what working looks like, its source.'],
-    ['stop', 'Stop the dev servers an earlier --keep run left running in this tree.'],
+    ['stop', 'Stop the dev servers an earlier --keep run left running in this tree; exits 1 if one is left running.'],
     ['help', 'Show this text.'],
   ]);
   return [
@@ -157,7 +157,9 @@ export function usageText(): string {
     'Exit codes:',
     `  ${EXIT.passed} every step passed, ${EXIT.failed} a step failed, ${EXIT.usage} the command or a step is written wrongly,`,
     `  ${EXIT.environment} the dev server or the browser could not start, the server went away during the run,`,
-    '  or the driver stopped on an unexpected problem (the record then says driver error).',
+    `  or the driver stopped on an unexpected problem (the record then says driver error), ${EXIT.interrupted} the run was`,
+    '  interrupted with Ctrl-C (the record says did not finish and names the step). stop exits 1 when',
+    '  it left a server running.',
     '',
     'Examples:',
     ...EXAMPLES.map((e) => `  ${e}`),

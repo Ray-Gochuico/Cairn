@@ -169,18 +169,28 @@ export function forgetOwner(server: E2eServer): void {
   rmSync(ownerFileFor(server), { force: true });
 }
 
-export async function stopKept(server: E2eServer): Promise<string> {
+export interface StopResult {
+  text: string;
+  left: boolean;
+}
+
+export const stopExitCode = (results: readonly StopResult[]): number => (results.some((r) => r.left) ? 1 : 0);
+
+export async function stopKept(server: E2eServer): Promise<StopResult> {
   const seen = await probe(server);
-  if (seen.kind === 'free') return `Nothing is running on port ${server.port} (${server.name}).`;
+  if (seen.kind === 'free') return { text: `Nothing is running on port ${server.port} (${server.name}).`, left: false };
   if (seen.kind === 'other') {
-    return `Port ${server.port} answers (${seen.detail}) but it is not a Cairn dev server, so the driver left it alone.`;
+    return { text: `Port ${server.port} answers (${seen.detail}) but it is not a Cairn dev server, so the driver left it alone. Stop it yourself, or run the driver on another pair with DRIVE_PORT_BASE=<port>.`, left: true };
   }
   const { stamp } = seen;
   if (!samePath(stamp.root, DRIVE_TREE) || !isDriveNonce(stamp.nonce)) {
-    return `Port ${server.port} has a dev server the driver did not start from this tree (pid ${stamp.pid}, ${stamp.root}), so the driver left it alone.`;
+    return {
+      text: `Port ${server.port} has a dev server the driver did not start from this tree (pid ${stamp.pid}, ${stamp.root}), so the driver left it alone. Stop it from its own tree, or run the driver on another pair with DRIVE_PORT_BASE=<port>.`,
+      left: true,
+    };
   }
   const refusal = stopRefusal(liveLeases(leaseDirFor(server), process.pid), server.role === 'seed' ? 'seed' : 'empty', server.port);
-  if (refusal !== null) return refusal;
+  if (refusal !== null) return { text: refusal, left: true };
   const problem = await stopByStamp(server, stamp);
-  return problem ?? `Stopped the ${server.name} dev server on port ${server.port} (pid ${stamp.pid}).`;
+  return problem !== null ? { text: problem, left: true } : { text: `Stopped the ${server.name} dev server on port ${server.port} (pid ${stamp.pid}).`, left: false };
 }

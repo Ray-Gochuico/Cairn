@@ -262,11 +262,19 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
     return ` ${endText(plan, handle.started, options.profile, server.port, stopCommand)}`;
   };
 
+  let reached: number | null = null;
+  let interruption: number | null = null;
   const interrupted = async () => {
-    process.stderr.write('\nInterrupted. Closing the browser, and the server if no other run is using it.\n');
-    await session?.close().catch(() => null);
-    await leaveServer().catch(() => '');
-    process.exit(130);
+    if (interruption !== null) process.exit(EXIT.interrupted);
+    interruption = reached ?? 1;
+    process.stderr.write(
+      `\nInterrupted${reached !== null ? ` at step ${reached}` : ' before the first step'}. Closing the browser, writing the record, and stopping the server if no other run is using it. Press Ctrl-C again to leave at once.\n`,
+    );
+    if (session === null) {
+      await leaveServer().catch(() => '');
+      process.exit(EXIT.interrupted);
+    }
+    await session.close().catch(() => null);
   };
   process.once('SIGINT', interrupted);
   process.once('SIGTERM', interrupted);
@@ -321,8 +329,19 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
     const indexWidth = String(planned.length).length;
     for (const item of planned) {
       const number = String(item.index).padStart(indexWidth);
+      reached = item.index;
+      if (interruption !== null) {
+        interruption = item.index;
+        break;
+      }
       const outcome: StepOutcome = await session.run(item.step, item.index, item.base);
       const step = records[item.index - 1];
+      if (interruption !== null && !outcome.ok) {
+        step.result = 'interrupted';
+        step.summary = 'interrupted with Ctrl-C while this step ran, so its outcome is unknown';
+        say(`${'stop'.padEnd(STATUS_WIDTH)} ${number}  ${short(item.line)}  ->  ${step.summary}`);
+        break;
+      }
       step.files = (outcome.files ?? []).map((file) => evidenceFile(out, file));
       step.details = outcome.details ?? [];
       step.warnings = outcome.warnings ?? [];
@@ -377,11 +396,18 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       ending = `${'stop'.padEnd(STATUS_WIDTH)} step ${item.index} of ${planned.length} failed after ${passedCount} passed.`;
       break;
     }
-    finished = !serverGone;
+    finished = !serverGone && interruption === null;
     const took = Math.round((Date.now() - started) / 100) / 10;
     record.tookSeconds = took;
+    if (interruption !== null) {
+      exitCode = EXIT.interrupted;
+      stopReason = `interrupted at step ${interruption}`;
+      record.stoppedAt = interruption;
+      const passedSoFar = records.filter((r) => r.result === 'passed').length;
+      ending = `${'stop'.padEnd(STATUS_WIDTH)} interrupted with Ctrl-C at step ${interruption} of ${planned.length}, after ${passedSoFar} passed; the record says did not finish.`;
+    }
     const failedList = record.failedExpectations.map((i) => `step ${i} (${short(planned[i - 1].line, 50)})`).join(', ');
-    if (serverGone) {
+    if (serverGone || interruption !== null) {
       if (record.failedExpectations.length > 0) ending = `${ending} Expectations that failed before it: ${failedList}.`;
     } else if (exitCode === EXIT.passed) {
       const warned = records.filter((r) => (r.warnings ?? []).length > 0).map((r) => r.index);

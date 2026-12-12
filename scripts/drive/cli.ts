@@ -2,7 +2,7 @@ import { parseDriveArgs } from './args';
 import { describeByQuery, featureList, featureSearch } from './feature-format';
 import { EXIT, usageText } from './help';
 import { runCommand } from './run';
-import { stopKept } from './server';
+import { stopExitCode, stopKept } from './server';
 import { driveServersFor } from './server-plan';
 
 async function main(argv: readonly string[]): Promise<number> {
@@ -32,8 +32,13 @@ async function main(argv: readonly string[]): Promise<number> {
         process.stderr.write(`${servers.error}\n`);
         return EXIT.usage;
       }
-      for (const server of [servers.seed, servers.empty]) process.stdout.write(`${await stopKept(server)}\n`);
-      return EXIT.passed;
+      const results = [];
+      for (const server of [servers.seed, servers.empty]) {
+        const result = await stopKept(server);
+        process.stdout.write(`${result.text}\n`);
+        results.push(result);
+      }
+      return stopExitCode(results);
     }
     case 'run':
       return runCommand(command.options, command.args, argv);

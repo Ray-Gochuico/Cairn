@@ -183,6 +183,16 @@ describe('the run record never claims a pass it did not earn', () => {
     const page = reportHtml({ ...base, result: 'did not finish', error: 'the dev server on port 1822 went away during step 2', steps, failedExpectations: [] });
     expect(page).toContain('Did not finish: the dev server on port 1822 went away during step 2. 1 of the 4 steps ran.');
   });
+
+  it('says a run ended with Ctrl-C did not finish at the step it was on, and shows that step as interrupted, not failed', () => {
+    const interrupted = { ...notRun[1], result: 'interrupted' as const, summary: 'interrupted with Ctrl-C while this step ran, so its outcome is unknown' };
+    const steps = [{ ...base.steps[0] }, interrupted, ...notRun.slice(2)];
+    const page = reportHtml({ ...base, result: 'did not finish', error: 'interrupted at step 2', stoppedAt: 2, steps, failedExpectations: [] });
+    expect(page).toContain('Did not finish: interrupted at step 2. 1 of the 4 steps ran.');
+    expect(page).toContain('<li id="step-2" class="not-run"><span class="number">2</span><span class="badge not-run">interrupted</span>');
+    expect(page).toContain('interrupted with Ctrl-C while this step ran, so its outcome is unknown');
+    expect(page).not.toContain('Target page, context or browser has been closed');
+  });
 });
 
 describe('loadLine', () => {
