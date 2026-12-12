@@ -1332,6 +1332,14 @@ export class Session {
       return pass(`found ${quote(text)} ${foundPlace(hit, look.label)}${behind}${scoped.note}${across}${foundNotes(hit)}${loading}`);
     }
     const unseen = look.found.find((f) => f.exact);
+    if (unseen !== undefined && unseen.partly !== undefined) {
+      return fail(
+        `${quote(text)} is only partly on show ${foundPlace(unseen, look.label)}: ${unseen.partly}.`,
+        'A person sees only part of these words. If the page should show them whole, this is a real finding; look at the failure screenshot. To check the part that is on show, give only those words.',
+        undefined,
+        look.found.slice(1, 6).map((f) => `also ${f.exact ? '' : `as "${f.matched}" `}${foundPlace(f, look.label)}: ${f.state}${f.reason !== '' ? ` (${f.reason})` : ''}`),
+      );
+    }
     if (unseen !== undefined) {
       return fail(
         `${quote(text)} is present ${foundPlace(unseen, look.label)}, but ${unseen.state === 'unsure' ? 'the driver cannot be sure a person sees it' : 'a person cannot see it'}: ${unseen.reason}.`,
@@ -1378,6 +1386,13 @@ export class Session {
       return fail(`The driver cannot say ${quote(text)} is gone${scoped.inText}: ${look.reason}, for ${seconds(this.expectMs)}.`, 'Run the step again once the page has settled, or check with snapshot.');
     }
     const visible = look.found.find((f) => NOT_SURE_GONE.has(f.state));
+    if (visible !== undefined && visible.partly !== undefined) {
+      const as = visible.exact ? '' : ` as ${quote(visible.matched)}`;
+      return fail(
+        `${quote(text)} is still partly shown${as} ${foundPlace(visible, look.label)} after ${seconds(this.expectMs)} (at ${this.where()}): ${visible.partly}.`,
+        'Part of it is on show, so a person still sees it. If it should be gone, this is a real finding; look at the failure screenshot. If the page is right to show that part, change the step or point at a region with in.',
+      );
+    }
     if (visible !== undefined) {
       const as = visible.exact ? '' : ` as ${quote(visible.matched)}`;
       const how =

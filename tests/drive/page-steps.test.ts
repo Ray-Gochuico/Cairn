@@ -196,7 +196,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         expect(failed(await step(session, 'expect-no-text "HARBORVIEW GROCER"'))).toMatch(/is still shown in dialog "Review transactions"/);
         const behindToo = await step(session, 'expect-no-text "Green Basket Market" full');
         const behindText = behindToo.ok ? behindToo.summary : behindToo.problem;
-        expect(behindText).toMatch(/"Green Basket Market" is (still shown in (section "Spending"|the main area)|not shown in the whole page; it is present but not visible: it is covered by)/);
+        expect(behindText).toMatch(/"Green Basket Market" is (still (partly )?shown in (section "Spending"|the main area)|not shown in the whole page; it is present but not visible: it is covered by)/);
         expect(behindText).not.toContain('was not searched');
         expect(failed(await step(session, 'click "Edit Green Basket Market"'))).toContain(`Nothing clickable is named "Edit Green Basket Market" in ${NOT_SEARCHED}`);
         expect(await pageNow().evaluate(() => (window as unknown as { behindClicked?: boolean }).behindClicked ?? false)).toBe(false);
@@ -677,6 +677,98 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(failed(await step(session, 'expect-no-text "Saved for screen readers"'))).toMatch(/still shown[\s\S]*screen-reader-only/);
       expect(failed(await step(session, 'expect-no-text "Delete row"'))).toMatch(/still shown[\s\S]*accessible name/);
       expect(failed(await step(session, 'expect-no-text "Veiled words"'))).toMatch(/a person may still see it/);
+    });
+  });
+
+  describe('words a person sees only in part', () => {
+    const NAME = 'Harborview Grocer and Bakery';
+    const partly = async (body: string, text: string, seen: RegExp, hiddenBy: RegExp) => {
+      const session = await open(appShell(body));
+      const shown = failed(await step(session, `expect-text "${text}"`));
+      expect(shown).toMatch(new RegExp(`^"${text}" is only partly on show in the main area, `));
+      expect(shown).toMatch(seen);
+      expect(shown).toMatch(hiddenBy);
+      const gone = failed(await step(session, `expect-no-text "${text}"`));
+      expect(gone).toMatch(new RegExp(`^"${text}" is still partly shown in the main area, `));
+      expect(gone).toMatch(seen);
+      expect(gone).toMatch(hiddenBy);
+      return session;
+    };
+
+    it('fails both steps on a line whose right half is under an opaque box, and passes a word wholly on show or wholly covered beside it', async () => {
+      const session = await partly(
+        `<div style="position:relative;width:max-content"><p style="margin:0">${NAME}</p><div style="position:absolute;top:0;bottom:0;left:50%;right:0;background:#fff"></div></div>`,
+        NAME,
+        /a person sees "Harborview Gro?c?e?r?[^"]*", and the rest is covered by <div>/,
+        /covered by <div>/,
+      );
+      expect(passed(await step(session, 'expect-text Harborview'))).toMatch(/found "Harborview" in the main area/);
+      expect(passed(await step(session, 'expect-no-text Bakery'))).toMatch(/"Bakery" is not shown in the whole page; it is present but not visible: it is covered by <div>/);
+    });
+
+    it('fails both steps on a line cut off at its end, at its start, and with an ellipsis, by a box that hides what does not fit', async () => {
+      await partly(`<div style="width:120px;overflow:hidden;white-space:nowrap">${NAME}</div>`, NAME, /a person sees "Harborview[^"]*", and the rest is cut off by <div>/, /cut off by <div>/);
+      await context?.close();
+      await partly(
+        `<div style="width:160px;overflow:hidden;white-space:nowrap"><div style="margin-left:-60px">${NAME}</div></div>`,
+        NAME,
+        /a person sees "[^"]*and Bakery", and the rest is cut off by <div>/,
+        /cut off by <div>/,
+      );
+      await context?.close();
+      await partly(
+        `<div style="width:120px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${NAME}</div>`,
+        NAME,
+        /a person sees "Harborview[^"]*", and the rest is cut off with an ellipsis by <div>/,
+        /ellipsis/,
+      );
+    });
+
+    it('fails both steps on a line cut off at its top or its bottom', async () => {
+      await partly(
+        `<div style="height:30px;overflow:hidden;width:400px;line-height:20px"><p style="margin:-10px 0 0">${NAME}</p></div>`,
+        NAME,
+        /a person sees none of it whole: part of it is cut off by <div>/,
+        /cut off by <div>/,
+      );
+      await context?.close();
+      const session = await partly(
+        '<div style="height:30px;overflow:hidden;width:110px;line-height:20px">Harborview Grocer</div>',
+        'Harborview Grocer',
+        /a person sees "Harborview", and the rest is cut off by <div>/,
+        /cut off by <div>/,
+      );
+      expect(passed(await step(session, 'expect-text Harborview'))).toMatch(/found "Harborview"/);
+    });
+
+    it('fails both steps on a two-line match whose second line is covered', async () => {
+      const session = await partly(
+        '<div style="position:relative;width:110px;line-height:20px"><p style="margin:0">Harborview Grocer</p><div style="position:absolute;left:0;right:0;top:20px;height:20px;background:#fff"></div></div>',
+        'Harborview Grocer',
+        /a person sees "Harborview", and the rest is covered by <div>/,
+        /covered by <div>/,
+      );
+      expect(passed(await step(session, 'expect-text Harborview'))).toMatch(/found "Harborview"/);
+      expect(passed(await step(session, 'expect-no-text Grocer'))).toMatch(/present but not visible: it is covered by <div>/);
+    });
+
+    it('fails both steps when one element of the match is at 0% opacity and the rest is drawn', async () => {
+      await partly(`<p>Harborview <span style="opacity:0">Grocer</span> and Bakery</p>`, NAME, /a person sees "Harborview", "and Bakery"/, /drawn at 0% opacity/);
+    });
+
+    it('passes words a person sees whole: a sliver under one pixel, a tight line box, a neighbour touching the edge, and words scrolled to in a list', async () => {
+      const session = await open(
+        appShell(`
+          <div style="width:max-content;overflow:hidden;line-height:1;white-space:nowrap">Tight Harborview Grocer</div>
+          <p style="margin:0"><span>Edge Harborview</span><span style="display:inline-block;background:#fff;margin-left:-1px">X</span></p>
+          <div style="width:max-content;overflow:hidden;white-space:nowrap"><span style="display:inline-block;margin-right:-0.6px">Sliver Harborview Grocer</span></div>
+          <ul style="height:100px;overflow-y:auto;margin:0">${Array.from({ length: 30 }, (_, i) => `<li>Row ${i + 1}</li>`).join('')}<li>Far down Harborview</li></ul>`),
+      );
+      expect(passed(await step(session, 'expect-text "Tight Harborview Grocer"'))).toMatch(/found/);
+      expect(passed(await step(session, 'expect-text "Edge Harborview"'))).toMatch(/found/);
+      expect(passed(await step(session, 'expect-text "Sliver Harborview Grocer"'))).toMatch(/found/);
+      expect(passed(await step(session, 'expect-text "Far down Harborview"'))).toMatch(/found "Far down Harborview" in the main area/);
+      expect(failed(await step(session, 'expect-no-text "Far down Harborview"'))).toMatch(/^"Far down Harborview" is still shown in the main area/);
     });
   });
 

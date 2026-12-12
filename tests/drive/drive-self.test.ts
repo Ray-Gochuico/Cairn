@@ -331,6 +331,35 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(JSON.parse(readFileSync(path.join(out, '05-db.json'), 'utf8'))).toEqual([{ saved: 4 }]);
   }, 300_000);
 
+  it('judges words on the Roadmap drawer by what a person sees of them while the glossary popover covers part of it', async () => {
+    const out = outDir('popover-partly');
+    const run = await drive([
+      '--keep',
+      '--keep-going',
+      '--out',
+      out,
+      'open',
+      'roadmap',
+      'click',
+      'Details for Fund a Roth IRA up to the annual limit',
+      'click',
+      'backdoor',
+      'expect-text',
+      'conversion fixes it without penalty.',
+      'expect-no-text',
+      'backdoor Roth path instead.',
+      'expect-no-text',
+      'without penalty',
+      'expect-text',
+      'With a Roth IRA you contribute money',
+    ]);
+    expect(run.code).toBe(1);
+    expect(run.out).toMatch(/^fail +4 +expect-text "conversion fixes it without penalty\." +-> +"conversion fixes it without penalty\." is only partly on show in dialog "Fund a Roth IRA up to the annual limit", .*: a person sees "conversion fixes it wi[^"]*", and the rest is covered by dialog "Backdoor Roth/m);
+    expect(run.out).toMatch(/^fail +5 +expect-no-text "backdoor Roth path instead\." +-> +"backdoor Roth path instead\." is still partly shown in dialog "Fund a Roth IRA up to the annual limit", .*: a person sees "[^"]*instead\.", and the rest is covered by dialog "Backdoor Roth/m);
+    expect(run.out).toMatch(/^fail +6 +expect-no-text "without penalty" +-> +"without penalty" is still partly shown/m);
+    expect(run.out).toMatch(/^ok +7 +expect-text "With a Roth IRA you contribute money" +-> +found/m);
+  }, 300_000);
+
   it('refuses to stop a server a run still uses, with exit code 1, and records a run ended with Ctrl-C as did not finish at its step', async () => {
     const out = outDir('interrupted');
     let stopped: Run | null = null;
