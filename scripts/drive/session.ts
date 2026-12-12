@@ -697,7 +697,7 @@ export class Session {
       case 'expect-text':
         return this.expectText(step.text, this.expectMs, 'expect', step.region, step.full === true);
       case 'expect-no-text':
-        return this.expectNoText(step.text, step.region);
+        return this.expectNoText(step.text, step.region, step.full === true);
       case 'expect-url':
         return this.expectUrl(step.path);
       case 'expect-checked':
@@ -1337,10 +1337,10 @@ export class Session {
     return fail(`${quote(text)} is not shown${inScope} after ${seconds(timeoutMs)} (at ${this.where()}).`, later);
   }
 
-  private async expectNoText(text: string, region: string | undefined): Promise<StepOutcome> {
+  private async expectNoText(text: string, region: string | undefined, full: boolean): Promise<StepOutcome> {
     const gone = (look: Extract<TextLook, { ok: true }>) =>
       !look.found.some((f) => NOT_SURE_GONE.has(f.state)) && this.blankReason(look.probe, look.label) === null;
-    const watched = await this.watchText(text, region, 'whole', this.expectMs, gone);
+    const watched = await this.watchText(text, region, full ? 'full' : 'whole', this.expectMs, gone);
     if (!watched.ok) return watched.outcome;
     const { look, scoped } = watched;
     if (!look.ok) {

@@ -38,12 +38,12 @@ export const STEP_GUIDE = [
   {
     name: 'expect-text',
     usage: 'expect-text <text> [full]',
-    does: 'Check that a person can see the text, as whole words in the given case, within 5 seconds; full after quoted text searches the sidebar too.',
+    does: 'Check that a person can see the text, as whole words in the given case, within 5 seconds; full after quoted text searches the sidebar and the page behind a modal dialog too.',
   },
   {
     name: 'expect-no-text',
     usage: 'expect-no-text <text> [full]',
-    does: 'Check that a person cannot see the text in any case or as part of a word, allowing 5 seconds for it to go.',
+    does: 'Check that a person cannot see the text in any case or as part of a word, allowing 5 seconds for it to go; full after quoted text searches the page behind a modal dialog too.',
   },
   {
     name: 'expect-url',

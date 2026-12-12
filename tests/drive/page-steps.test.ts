@@ -194,6 +194,10 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         expect(failed(await step(session, 'expect-text "Green Basket Market"'))).toContain(NOT_SEARCHED);
         expect(passed(await step(session, 'expect-no-text "Green Basket Market"'))).toBe(`"Green Basket Market" is not shown in ${NOT_SEARCHED}`);
         expect(failed(await step(session, 'expect-no-text "HARBORVIEW GROCER"'))).toMatch(/is still shown in dialog "Review transactions"/);
+        const behindToo = await step(session, 'expect-no-text "Green Basket Market" full');
+        const behindText = behindToo.ok ? behindToo.summary : behindToo.problem;
+        expect(behindText).toMatch(/"Green Basket Market" is (still shown in (section "Spending"|the main area)|not shown in the whole page; it is present but not visible: it is covered by)/);
+        expect(behindText).not.toContain('was not searched');
         expect(failed(await step(session, 'click "Edit Green Basket Market"'))).toContain(`Nothing clickable is named "Edit Green Basket Market" in ${NOT_SEARCHED}`);
         expect(await pageNow().evaluate(() => (window as unknown as { behindClicked?: boolean }).behindClicked ?? false)).toBe(false);
         expect(failed(await step(session, 'fill "Note behind" hello'))).toContain(NOT_SEARCHED);
