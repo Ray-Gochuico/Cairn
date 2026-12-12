@@ -17,7 +17,7 @@
     "test:stress": "STRESS=1 vitest run tests/stress --passWithNoTests",
     "test:e2e": "playwright test",
     "drive": "node --import ./scripts/drive/resolve-ts.mjs scripts/drive/cli.ts",
-    "test:drive": "DRIVE_E2E=1 vitest run tests/drive/drive-self.test.ts",
+    "test:drive": "DRIVE_E2E=1 vitest run tests/drive/page-steps.test.ts tests/drive/drive-self.test.ts",
     "install-hooks": "sh scripts/hooks/install.sh"
   },
   "dependencies": {
