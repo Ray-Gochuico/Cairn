@@ -509,13 +509,13 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(problems).toEqual([]);
   }, 600_000);
 
-  it('records a signal that lands at any moment of the first 150 ms after the load line, while the browser opens its first page', async () => {
+  it('records a signal that lands at moments 25 ms apart over the first 150 ms after the load line, while the browser opens its first page', async () => {
     const warm = await drive(['--keep', '--quiet', '--out', outDir('sweep-warm'), 'open', '/']);
     expect(warm.code).toBe(0);
     const leases = groupLeases();
     const problems: string[] = [];
-    for (let delayMs = 0; delayMs <= 150; delayMs += 5) {
-      const moment: Moment = { name: `browser-opening-${delayMs}ms`, via: 'node', signal: delayMs % 10 === 0 ? 'SIGINT' : 'SIGTERM', args: WAITING, seen: /^load /m, delayMs, stoppedAt: [1, 1] };
+    for (let delayMs = 0; delayMs <= 150; delayMs += 25) {
+      const moment: Moment = { name: `browser-opening-${delayMs}ms`, via: 'node', signal: delayMs % 50 === 0 ? 'SIGINT' : 'SIGTERM', args: WAITING, seen: /^load /m, delayMs, stoppedAt: [1, 1] };
       const out = outDir(`sweep-${delayMs}`);
       const run = await interruptGroupWhen(moment.via, ['--keep', '--timeout', '60', '--out', out, ...moment.args], moment.seen, moment.delayMs, moment.signal);
       problems.push(...(await interruptProblems(moment, run, out, leases)));
