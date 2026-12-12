@@ -491,6 +491,12 @@ export function contrastProbe(target: Element, args: { needle: string; ratio: nu
       if (style.filter !== 'none' || style.mixBlendMode !== 'normal' || (style.backdropFilter ?? 'none') !== 'none') {
         return { status: 'unmeasurable', reason: `a filter or blend mode on ${describe(el)} changes the colours` };
       }
+      for (const pseudo of ['::before', '::after']) {
+        const decoration = getComputedStyle(el, pseudo);
+        if (decoration.content !== 'none' && decoration.content !== 'normal' && (decoration.backgroundImage !== 'none' || alphaOf(decoration.backgroundColor) > 0)) {
+          return { status: 'unmeasurable', reason: `a decorative layer (${pseudo} on ${describe(el)}) may be drawn behind the text` };
+        }
+      }
       if (alphaOf(style.backgroundColor) === 0) continue;
       layers.push(style.backgroundColor);
       if (alphaOf(style.backgroundColor) === 255) {

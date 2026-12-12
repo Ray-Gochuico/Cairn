@@ -235,6 +235,8 @@ const controlFinder: Finder = (root, tier) =>
 
 type Scoping = { ok: true; scopes: Scope[] | undefined; inText: string; note: string } | { ok: false; outcome: StepOutcome };
 
+type TextSeen = { state: 'element' | 'line' | 'absent' | 'unreadable'; sample: string; reason: string };
+
 function pieceText(piece: ContrastPiece): string {
   const shownRatio = Math.floor(piece.ratio * 100) / 100;
   return `${shownRatio.toFixed(2)}:1 for "${piece.text}" (${piece.fg} on ${piece.bg}, ${Math.round(piece.fontPx * 10) / 10} px weight ${piece.weight}, ${piece.large ? 'large' : 'normal'} text, needs ${piece.needed})`;
@@ -829,35 +831,52 @@ export class Session {
     return pass(`dropped ${names} on ${area}${scoped.inText} with drag-and-drop events (dragenter, dragover accepted, drop handled), so the app's own drop handler ran`);
   }
 
-  private async textSeen(text: string, scope: Scope | null): Promise<{ seen: boolean; how: string; sample: string }> {
+  private async textSeen(text: string, scope: Scope | null): Promise<TextSeen> {
     const root = scope?.root ?? this.p.locator('body');
-    const element = root.getByText(text).or(root.getByLabel(text)).filter({ visible: true }).and(root.locator(':not(option):not(select)'));
-    if ((await element.count().catch(() => 0)) > 0) {
-      const sample = await element.first().innerText({ timeout: 1000 }).catch(() => text);
-      return { seen: true, how: 'element', sample: sample.replace(/\s+/g, ' ').trim().slice(0, 80) };
+    if (scope !== null && (await root.count().catch(() => 0)) === 0) {
+      return { state: 'unreadable', sample: '', reason: `${scope.label} went away (the page drew it again)` };
     }
-    const snapshot = collapseChoices(await root.ariaSnapshot({ timeout: 2000 }).catch(() => ''));
-    const lines = snapshotLinesWith(snapshot, text);
-    if (lines.length > 0) return { seen: true, how: 'line', sample: lines[0].slice(0, 120) };
-    return { seen: false, how: '', sample: '' };
+    const element = root.getByText(text).or(root.getByLabel(text)).filter({ visible: true }).and(root.locator(':not(option):not(select)'));
+    const count = await element.count().catch(() => null);
+    if (count === null) return { state: 'unreadable', sample: '', reason: 'the page could not be searched' };
+    if (count > 0) {
+      const sample = await element.first().innerText({ timeout: 1000 }).catch(() => text);
+      return { state: 'element', sample: sample.replace(/\s+/g, ' ').trim().slice(0, 80), reason: '' };
+    }
+    const raw = await root.ariaSnapshot({ timeout: 2000 }).catch(() => null);
+    if (raw === null) return { state: 'unreadable', sample: '', reason: 'the page could not be read as a snapshot' };
+    const lines = snapshotLinesWith(collapseChoices(raw), text);
+    if (lines.length > 0) return { state: 'line', sample: lines[0].slice(0, 120), reason: '' };
+    return { state: 'absent', sample: '', reason: '' };
+  }
+
+  private async watchText(text: string, region: string | undefined, timeoutMs: number, done: (seen: TextSeen) => boolean): Promise<{ ok: true; seen: TextSeen; scoped: Extract<Scoping, { ok: true }> } | { ok: false; outcome: StepOutcome }> {
+    let scoped = await this.scoping(region, timeoutMs);
+    if (!scoped.ok) return scoped;
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const seen = await this.textSeen(text, scoped.scopes?.[0] ?? null);
+      if (done(seen) || Date.now() >= deadline) return { ok: true, seen, scoped };
+      await this.p.waitForTimeout(TEXT_POLL_MS);
+      if (seen.state === 'unreadable' && region !== undefined) {
+        const again = await this.scoping(region, Math.max(0, deadline - Date.now()));
+        if (!again.ok) return again;
+        scoped = again;
+      }
+    }
   }
 
   private async expectText(text: string, timeoutMs: number, mode: 'wait' | 'expect', region: string | undefined): Promise<StepOutcome> {
-    const scoped = await this.scoping(region, timeoutMs);
-    if (!scoped.ok) return scoped.outcome;
-    const scope = scoped.scopes?.[0] ?? null;
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const seen = await this.textSeen(text, scope);
-      if (seen.seen) {
-        const line = seen.how === 'line' ? `, on the printed line: ${seen.sample}` : '';
-        return pass(`found ${quote(text)}${scoped.inText}${scoped.note}${line}`);
-      }
-      if (Date.now() >= deadline) break;
-      await this.p.waitForTimeout(TEXT_POLL_MS);
+    const watched = await this.watchText(text, region, timeoutMs, (seen) => seen.state === 'element' || seen.state === 'line');
+    if (!watched.ok) return watched.outcome;
+    const { seen, scoped } = watched;
+    if (seen.state === 'element' || seen.state === 'line') {
+      const line = seen.state === 'line' ? `, on the printed line: ${seen.sample}` : '';
+      return pass(`found ${quote(text)}${scoped.inText}${scoped.note}${line}`);
     }
+    const why = seen.state === 'unreadable' ? ` The driver could not look: ${seen.reason}.` : '';
     return fail(
-      `${quote(text)} is not shown${scoped.inText} after ${seconds(timeoutMs)} (at ${this.where()}).`,
+      `${quote(text)} is not shown${scoped.inText} after ${seconds(timeoutMs)} (at ${this.where()}).${why}`,
       mode === 'wait'
         ? 'Check the wording in the snapshot below, or raise --timeout if the page is slow.'
         : 'Check the wording in the snapshot below. If the text arrives later, use wait-text.',
@@ -865,22 +884,20 @@ export class Session {
   }
 
   private async expectNoText(text: string, region: string | undefined): Promise<StepOutcome> {
-    const scoped = await this.scoping(region, this.expectMs);
-    if (!scoped.ok) return scoped.outcome;
-    const scope = scoped.scopes?.[0] ?? null;
-    const deadline = Date.now() + this.expectMs;
-    let seen = await this.textSeen(text, scope);
-    while (seen.seen && Date.now() < deadline) {
-      await this.p.waitForTimeout(TEXT_POLL_MS);
-      seen = await this.textSeen(text, scope);
-    }
-    if (seen.seen) {
+    const watched = await this.watchText(text, region, this.expectMs, (seen) => seen.state === 'absent');
+    if (!watched.ok) return watched.outcome;
+    const { seen, scoped } = watched;
+    if (seen.state === 'absent') return pass(`${quote(text)} is not shown${scoped.inText}${scoped.note}`);
+    if (seen.state === 'unreadable') {
       return fail(
-        `${quote(text)} is still shown${scoped.inText} after ${seconds(this.expectMs)}, in ${quote(seen.sample)} (at ${this.where()}).`,
-        'If the page is right to show it, change the step; if not, this is a real finding.',
+        `The driver cannot say ${quote(text)} is gone${scoped.inText}: ${seen.reason}, for ${seconds(this.expectMs)}.`,
+        'Run the step again once the page has settled, or check with snapshot.',
       );
     }
-    return pass(`${quote(text)} is not shown${scoped.inText}${scoped.note}`);
+    return fail(
+      `${quote(text)} is still shown${scoped.inText} after ${seconds(this.expectMs)}, in ${quote(seen.sample)} (at ${this.where()}).`,
+      'If the page is right to show it, change the step; if not, this is a real finding.',
+    );
   }
 
   private async expectUrl(expected: string): Promise<StepOutcome> {

@@ -208,6 +208,13 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(passed(await step(session, 'expect-contrast "Modern colour"'))).toMatch(/for "Modern colour" \(#[0-9a-f]{6} on #ffffff/);
     });
 
+    it('fails with "could not measure" when a decorative layer may sit behind the text', async () => {
+      const session = await open(
+        shell(`<div style="background:#fff"><p class="deco" style="position:relative;color:#000">Decorated</p></div>`, '<style>.deco::before{content:"";position:absolute;inset:0;background:#000;z-index:-1}</style>'),
+      );
+      expect(failed(await step(session, 'expect-contrast Decorated'))).toMatch(/Could not measure[\s\S]*decorative layer \(::before on <p> "Decorated"\)/);
+    });
+
     it('fails with "could not measure" on a gradient, a faded element or covered text', async () => {
       const session = await open(swatches);
       expect(failed(await step(session, 'expect-contrast "On a gradient"'))).toMatch(/Could not measure the contrast of "On a gradient"[\s\S]*image or gradient/);
@@ -369,6 +376,15 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(result).toContain('Enter a number');
       expect(result).not.toContain('Partner Savings');
       expect(readFileSync(path.join(out, '07-snapshot.txt'), 'utf8')).toContain('Enter a number');
+    });
+
+    it('never calls text gone when the region itself was drawn again', async () => {
+      const session = await open(
+        shell(
+          `<main><div id="holder"></div></main><script>const draw=()=>{document.getElementById('holder').innerHTML='<div style="border:1px solid"><div>Joint Checking</div><div role="alert">Enter a number</div></div>'};draw();setInterval(draw,25);</script>`,
+        ),
+      );
+      expect(failed(await step(session, 'expect-no-text "Enter a number" in "Joint Checking"'))).toMatch(/is still shown in card "Joint Checking"|cannot say "Enter a number" is gone/);
     });
 
     it('searches only an open modal dialog for regions', async () => {
