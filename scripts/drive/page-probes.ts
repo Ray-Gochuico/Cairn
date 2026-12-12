@@ -431,9 +431,13 @@ export interface ContrastPiece {
   weight: number;
   fg: string;
   bg: string;
+  line: number;
+  at: 'left end' | 'middle' | 'right end';
+  opacity: number;
+  node: number;
 }
 
-export type ContrastResult = { status: 'measured'; pieces: ContrastPiece[] } | { status: 'unmeasurable'; reason: string };
+export type ContrastResult = { status: 'measured'; pieces: ContrastPiece[]; points: number; lines: number } | { status: 'unmeasurable'; reason: string };
 
 export function contrastProbe(target: Element, args: { needle: string; ratio: number | null; styleId: string }): ContrastResult {
   const norm = (text: string | null | undefined): string => (text ?? '').replace(/\s+/g, ' ').trim();
@@ -449,18 +453,23 @@ export function contrastProbe(target: Element, args: { needle: string; ratio: nu
   canvas.height = 1;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (ctx === null) return { status: 'unmeasurable', reason: 'the browser gave no 2D canvas to read colours with' };
-  const paint = (colors: string[]): [number, number, number, number] => {
+  type Rgba = [number, number, number, number];
+  const paint = (color: string): Rgba => {
     ctx.clearRect(0, 0, 1, 1);
-    for (const color of colors) {
-      ctx.fillStyle = '#000000';
-      ctx.fillStyle = color;
-      ctx.fillRect(0, 0, 1, 1);
-    }
+    ctx.fillStyle = '#000000';
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 1, 1);
     const data = ctx.getImageData(0, 0, 1, 1).data;
-    return [data[0], data[1], data[2], data[3]];
+    return [data[0] / 255, data[1] / 255, data[2] / 255, data[3] / 255];
   };
-  const alphaOf = (color: string): number => paint([color])[3];
-  const hex = ([r, g, b]: number[]) => `#${[r, g, b].map((n) => n.toString(16).padStart(2, '0')).join('')}`;
+  const over = (top: Rgba, bottom: Rgba): Rgba => {
+    const alpha = top[3] + bottom[3] * (1 - top[3]);
+    if (alpha === 0) return [0, 0, 0, 0];
+    const mix = (i: number) => (top[i] * top[3] + bottom[i] * bottom[3] * (1 - top[3])) / alpha;
+    return [mix(0), mix(1), mix(2), alpha];
+  };
+  const bytes = (color: Rgba): number[] => color.slice(0, 3).map((c) => Math.round(c * 255));
+  const hex = (rgb: number[]) => `#${rgb.map((n) => n.toString(16).padStart(2, '0')).join('')}`;
   const luminance = ([r, g, b]: number[]) => {
     const channel = (value: number) => {
       const c = value / 255;
@@ -473,31 +482,62 @@ export function contrastProbe(target: Element, args: { needle: string; ratio: nu
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
     if (norm(node.textContent) !== '') nodes.push(node as Text);
   }
-  const chars: Array<{ ch: string; node: Text }> = [];
+  const chars: Array<{ ch: string; node: Text; offset: number; size: number }> = [];
   for (const node of nodes) {
+    let offset = 0;
     for (const ch of node.textContent ?? '') {
       const space = /\s/.test(ch);
-      if (space && (chars.length === 0 || chars[chars.length - 1].ch === ' ')) continue;
-      chars.push({ ch: space ? ' ' : ch, node });
+      const size = ch.length;
+      if (!(space && (chars.length === 0 || chars[chars.length - 1].ch === ' '))) chars.push({ ch: space ? ' ' : ch, node, offset, size });
+      offset += size;
     }
   }
   const haystack = chars.map((c) => c.ch.toLowerCase()).join('');
   const needle = norm(args.needle).toLowerCase();
   const at = haystack.indexOf(needle);
   if (at < 0) return { status: 'unmeasurable', reason: `"${args.needle}" is not drawn as text here (it may be only an accessible label)` };
-  const chosen = [...new Set(chars.slice(at, at + needle.length).filter((c) => c.ch !== ' ').map((c) => c.node))];
-  const pieces: ContrastPiece[] = [];
-  for (const node of chosen) {
+  const spans = new Map<Text, { start: number; end: number }>();
+  for (const c of chars.slice(at, at + needle.length)) {
+    if (c.ch === ' ') continue;
+    const span = spans.get(c.node);
+    spans.set(c.node, span === undefined ? { start: c.offset, end: c.offset + c.size } : { start: Math.min(span.start, c.offset), end: Math.max(span.end, c.offset + c.size) });
+  }
+  const lineTops: number[] = [];
+  const lineOf = (top: number): number => {
+    let index = lineTops.findIndex((t) => Math.abs(t - top) < 2);
+    if (index < 0) {
+      lineTops.push(top);
+      lineTops.sort((a, b) => a - b);
+      index = lineTops.findIndex((t) => Math.abs(t - top) < 2);
+    }
+    return index;
+  };
+  const samples: Array<{ node: Text; order: number; host: Element; x: number; y: number; top: number; at: ContrastPiece['at'] }> = [];
+  let order = -1;
+  for (const [node, span] of spans) {
+    order += 1;
     const host = node.parentElement;
     if (host === null) continue;
     const range = document.createRange();
-    range.selectNodeContents(node);
-    const rect = Array.from(range.getClientRects()).find((r) => r.width > 0 && r.height > 0);
-    if (rect === undefined) continue;
-    const x = rect.left + Math.min(rect.width / 2, 4);
-    const y = rect.top + rect.height / 2;
+    range.setStart(node, span.start);
+    range.setEnd(node, span.end);
+    for (const rect of Array.from(range.getClientRects())) {
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      const y = rect.top + rect.height / 2;
+      const inset = Math.min(2, rect.width / 4);
+      const spots: Array<[number, ContrastPiece['at']]> =
+        rect.width < 8 ? [[rect.left + rect.width / 2, 'middle']] : [[rect.left + inset, 'left end'], [rect.left + rect.width / 2, 'middle'], [rect.right - inset, 'right end']];
+      for (const [x, spot] of spots) samples.push({ node, order, host, x, y, top: rect.top, at: spot });
+      lineOf(rect.top);
+    }
+  }
+  const where = (sample: { top: number; at: string }) => `at the ${sample.at} of line ${lineOf(sample.top) + 1}`;
+  const pieces: ContrastPiece[] = [];
+  for (const sample of samples) {
+    const { node, host, x, y } = sample;
+    const label = `"${clip(norm(node.textContent))}" ${where(sample)}`;
     if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) {
-      return { status: 'unmeasurable', reason: `"${clip(norm(node.textContent))}" is outside the window, so what is drawn behind it cannot be read` };
+      return { status: 'unmeasurable', reason: `${label} is outside the window, so what is drawn behind it cannot be read` };
     }
     const force = document.createElement('style');
     force.id = args.styleId;
@@ -507,9 +547,15 @@ export function contrastProbe(target: Element, args: { needle: string; ratio: nu
     force.remove();
     const top = stack[0];
     if (top !== host) {
-      return { status: 'unmeasurable', reason: `something is drawn over "${clip(norm(node.textContent))}": ${top ? describe(top) : 'nothing at all'}` };
+      return { status: 'unmeasurable', reason: `something is drawn over ${label}: ${top ? describe(top) : 'nothing at all'}` };
     }
-    const layers: string[] = [];
+    const faded: Array<{ el: Element; opacity: number }> = [];
+    for (let el: Element | null = host; el !== null; el = el.parentElement) {
+      const opacity = parseFloat(getComputedStyle(el).opacity);
+      if (opacity < 1) faded.unshift({ el, opacity });
+    }
+    const depthOf = (el: Element) => faded.filter((f) => f.el === el || f.el.contains(el)).length;
+    const layers: Array<{ color: Rgba; depth: number }> = [];
     let opaque = false;
     for (const el of stack) {
       const style = getComputedStyle(el);
@@ -531,30 +577,45 @@ export function contrastProbe(target: Element, args: { needle: string; ratio: nu
       }
       for (const pseudo of ['::before', '::after']) {
         const decoration = getComputedStyle(el, pseudo);
-        if (decoration.content !== 'none' && decoration.content !== 'normal' && (decoration.backgroundImage !== 'none' || alphaOf(decoration.backgroundColor) > 0)) {
+        if (decoration.content !== 'none' && decoration.content !== 'normal' && (decoration.backgroundImage !== 'none' || paint(decoration.backgroundColor)[3] > 0)) {
           return { status: 'unmeasurable', reason: `a decorative layer (${pseudo} on ${describe(el)}) may be drawn behind the text` };
         }
       }
-      if (alphaOf(style.backgroundColor) === 0) continue;
-      layers.push(style.backgroundColor);
-      if (alphaOf(style.backgroundColor) === 255) {
+      const color = paint(style.backgroundColor);
+      if (color[3] === 0) continue;
+      const depth = depthOf(el);
+      layers.push({ color, depth });
+      if (color[3] === 1 && depth === 0) {
         opaque = true;
         break;
       }
     }
     if (!opaque) {
-      return { status: 'unmeasurable', reason: 'nothing opaque is drawn behind the text, so its background depends on the browser' };
-    }
-    for (let el: Element | null = host; el !== null; el = el.parentElement) {
-      const opacity = parseFloat(getComputedStyle(el).opacity);
-      if (opacity < 1) return { status: 'unmeasurable', reason: `${describe(el)} is drawn at ${Math.round(opacity * 100)}% opacity` };
+      return { status: 'unmeasurable', reason: 'nothing opaque is drawn behind the text outside a faded box, so its background depends on the browser' };
     }
     const hostStyle = getComputedStyle(host);
-    const fill = hostStyle.getPropertyValue('-webkit-text-fill-color') || hostStyle.color;
-    if (alphaOf(fill) === 0) return { status: 'unmeasurable', reason: `the text in ${describe(host)} is transparent (it may be painted with a background clip)` };
-    const background = paint([...layers].reverse());
-    const bgColor = `rgb(${background[0]}, ${background[1]}, ${background[2]})`;
-    const foreground = paint([bgColor, fill]);
+    const fill = paint(hostStyle.getPropertyValue('-webkit-text-fill-color') || hostStyle.color);
+    if (fill[3] === 0) return { status: 'unmeasurable', reason: `the text in ${describe(host)} is transparent (it may be painted with a background clip)` };
+    const render = (depth: number, items: Array<{ color: Rgba; depth: number }>): Rgba => {
+      let result: Rgba = [0, 0, 0, 0];
+      let i = 0;
+      while (i < items.length) {
+        if (items[i].depth === depth) {
+          result = over(items[i].color, result);
+          i += 1;
+          continue;
+        }
+        let j = i;
+        while (j < items.length && items[j].depth > depth) j += 1;
+        const inner = render(depth + 1, items.slice(i, j));
+        result = over([inner[0], inner[1], inner[2], inner[3] * faded[depth].opacity], result);
+        i = j;
+      }
+      return result;
+    };
+    const bottomUp = [...layers].reverse();
+    const background = bytes(render(0, bottomUp));
+    const foreground = bytes(render(0, [...bottomUp, { color: fill, depth: faded.length }]));
     const lighter = Math.max(luminance(foreground), luminance(background));
     const darker = Math.min(luminance(foreground), luminance(background));
     const ratio = (lighter + 0.05) / (darker + 0.05);
@@ -570,10 +631,14 @@ export function contrastProbe(target: Element, args: { needle: string; ratio: nu
       weight,
       fg: hex(foreground),
       bg: hex(background),
+      line: lineOf(sample.top) + 1,
+      at: sample.at,
+      opacity: faded.reduce((product, f) => product * f.opacity, 1),
+      node: sample.order,
     });
   }
   if (pieces.length === 0) return { status: 'unmeasurable', reason: `"${args.needle}" takes up no space on screen` };
-  return { status: 'measured', pieces };
+  return { status: 'measured', pieces, points: pieces.length, lines: lineTops.length };
 }
 
 export interface Extent {

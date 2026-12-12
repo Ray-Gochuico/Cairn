@@ -371,11 +371,56 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(failed(await step(session, 'expect-contrast Decorated'))).toMatch(/Could not measure[\s\S]*decorative layer \(::before on <p> "Decorated"\)/);
     });
 
-    it('fails with "could not measure" on a gradient, a faded element or covered text', async () => {
+    it('fails with "could not measure" on a gradient or covered text, and measures a faded element through its opacity', async () => {
       const session = await open(swatches);
       expect(failed(await step(session, 'expect-contrast "On a gradient"'))).toMatch(/Could not measure the contrast of "On a gradient"[\s\S]*image or gradient/);
-      expect(failed(await step(session, 'expect-contrast Faded'))).toMatch(/Could not measure[\s\S]*50% opacity/);
+      expect(failed(await step(session, 'expect-contrast Faded'))).toMatch(/has contrast 3\.9\d:1 for "Faded" \(#(7f7f7f|808080) on #ffffff[\s\S]*through 50% opacity[\s\S]*below/);
       expect(failed(await step(session, 'expect-contrast "Hidden under"'))).toMatch(/Could not measure[\s\S]*something is drawn over/);
+    });
+  });
+
+
+  describe('expect-contrast samples every line and both ends', () => {
+    it('fails a paragraph whose second line sits on a dark band, and a line that runs from white onto one', async () => {
+      const session = await open(
+        shell(`
+          <div style="position:relative;width:300px;background:#fff">
+            <div style="position:absolute;left:0;right:0;top:24px;height:24px;background:#111"></div>
+            <p style="position:relative;margin:0;line-height:24px;color:#222">Words on the first line that wrap onto a second line</p>
+          </div>
+          <div style="position:relative;width:600px;background:#fff;margin-top:16px">
+            <div style="position:absolute;top:0;bottom:0;left:200px;right:0;background:#111"></div>
+            <p style="position:relative;margin:0;white-space:nowrap;color:#222">Words that run from white onto the dark band</p>
+          </div>`),
+      );
+      const wrapped = await step(session, 'expect-contrast "Words on the first line that wrap onto a second line"');
+      expect(failed(wrapped)).toMatch(/has contrast 1\.\d\d:1 for "Words on the first line that wrap onto a second[^"]*" \(#222222 on #111111[\s\S]*of line 2\)[\s\S]*below the 4\.5:1 it needs/);
+      const across = await step(session, 'expect-contrast "Words that run from white onto the dark band"');
+      expect(failed(across)).toMatch(/has contrast 1\.\d\d:1 [\s\S]*#222222 on #111111[\s\S]*at the right end of line 1[\s\S]*below/);
+    });
+
+    it('says how many points it measured on how many lines', async () => {
+      const session = await open(shell(`<p style="width:200px;line-height:24px;color:#111;background:#fff">A readable paragraph that wraps onto more than one line of text</p>`));
+      expect(passed(await step(session, 'expect-contrast "A readable paragraph that wraps onto more than one line of text"'))).toMatch(/the worst of \d+ points measured on [2-9] lines/);
+    });
+  });
+
+  describe('expect-contrast through a faded box', () => {
+    it('blends a faded row over the plain colour behind it and measures the colours a person sees', async () => {
+      const session = await open(
+        shell(`<div style="background:#fff">
+          <div style="opacity:0.6"><p style="margin:0;color:#111;background:#fff">Duplicate row</p></div>
+          <div style="opacity:0.6"><p style="margin:0;color:#777;background:#fff">Faint duplicate</p></div>
+        </div>`),
+      );
+      expect(passed(await step(session, 'expect-contrast "Duplicate row"'))).toMatch(/for "Duplicate row" \(#707070 on #ffffff, [\s\S]*through 60% opacity/);
+      expect(failed(await step(session, 'expect-contrast "Faint duplicate"'))).toMatch(/for "Faint duplicate" \(#adadad on #ffffff[\s\S]*through 60% opacity[\s\S]*below the 4\.5:1 it needs/);
+    });
+
+    it('still refuses a faded box over an image, where the colour behind cannot be read', async () => {
+      const pixel = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+      const session = await open(shell(`<div style="position:relative;background:#fff"><img src="${pixel}" style="position:absolute;inset:0;width:100%;height:100%"><div style="position:relative;opacity:0.6"><p style="margin:0;color:#111">Faded over a photo</p></div></div>`));
+      expect(failed(await step(session, 'expect-contrast "Faded over a photo"'))).toMatch(/Could not measure[\s\S]*an image \(<img>\) is drawn behind the text/);
     });
   });
 

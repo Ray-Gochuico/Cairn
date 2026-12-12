@@ -347,19 +347,29 @@ function foundPlace(found: TextFound, scopeLabel: string): string {
   return `in ${where}, ${found.what}`;
 }
 
-function pieceText(piece: ContrastPiece): string {
+function pieceText(piece: ContrastPiece, placed: boolean): string {
   const shownRatio = Math.floor(piece.ratio * 100) / 100;
-  return `${shownRatio.toFixed(2)}:1 for "${piece.text}" (${piece.fg} on ${piece.bg}, ${Math.round(piece.fontPx * 10) / 10} px weight ${piece.weight}, ${piece.large ? 'large' : 'normal'} text, needs ${piece.needed})`;
+  const place = placed ? `, at the ${piece.at} of line ${piece.line}` : '';
+  const faded = piece.opacity < 1 ? `, through ${Math.round(piece.opacity * 100)}% opacity` : '';
+  return `${shownRatio.toFixed(2)}:1 for "${piece.text}" (${piece.fg} on ${piece.bg}, ${Math.round(piece.fontPx * 10) / 10} px weight ${piece.weight}, ${piece.large ? 'large' : 'normal'} text, needs ${piece.needed}${faded}${place})`;
 }
 
 function mergePieces(pieces: readonly ContrastPiece[]): ContrastPiece[] {
-  const merged = new Map<string, ContrastPiece>();
+  const merged = new Map<string, { piece: ContrastPiece; nodes: Map<number, string> }>();
   for (const piece of pieces) {
-    const key = [piece.fg, piece.bg, piece.fontPx, piece.weight, piece.needed].join('|');
-    const seen = merged.get(key);
-    merged.set(key, seen === undefined ? { ...piece } : { ...seen, text: `${seen.text} ${piece.text}`.slice(0, 60) });
+    const key = [piece.fg, piece.bg, piece.fontPx, piece.weight, piece.needed, piece.opacity].join('|');
+    const seen = merged.get(key) ?? { piece: { ...piece }, nodes: new Map<number, string>() };
+    if (!seen.nodes.has(piece.node)) seen.nodes.set(piece.node, piece.text);
+    merged.set(key, seen);
   }
-  return [...merged.values()];
+  return [...merged.values()].map(({ piece, nodes }) => ({
+    ...piece,
+    text: [...nodes.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([, text]) => text)
+      .join(' ')
+      .slice(0, 60),
+  }));
 }
 
 export class Session {
@@ -1381,17 +1391,20 @@ export class Session {
     if (result.status === 'unmeasurable') {
       return fail(`Could not measure the contrast of ${quote(text)} in ${found.where}: ${result.reason}.`, 'Check this text by eye in a screenshot, or measure text that is drawn on a plain colour.');
     }
-    const pieces = mergePieces(result.pieces);
-    const worst = pieces.reduce((low, piece) => (piece.ratio / piece.needed < low.ratio / low.needed ? piece : low));
-    const details = pieces.length > 1 ? pieces.map(pieceText) : undefined;
-    const ok = pieces.every((piece) => piece.ratio >= piece.needed);
-    if (!ok) {
+    const merged = mergePieces(result.pieces);
+    const worst = merged.reduce((low, piece) => (piece.ratio / piece.needed < low.ratio / low.needed ? piece : low));
+    const placed = merged.length > 1;
+    const details = placed ? merged.map((piece) => pieceText(piece, placed)) : undefined;
+    const counted = `the worst of ${plural(result.points, 'point')} measured on ${plural(result.lines, 'line')}`;
+    if (worst.ratio < worst.needed) {
       return fail(
-        `${quote(text)} in ${found.where}${scoped.note} has contrast ${pieceText(worst)}, below the ${worst.needed}:1 it needs.`,
+        `${quote(text)} in ${found.where}${scoped.note} has contrast ${pieceText(worst, placed)}, below the ${worst.needed}:1 it needs; ${counted}.`,
         'Darken the text or lighten what is behind it (or the reverse in dark mode), then check again.',
+        undefined,
+        details,
       );
     }
-    return pass(`${quote(text)} in ${found.where}${scoped.note} has contrast ${pieceText(worst)}`, details);
+    return pass(`${quote(text)} in ${found.where}${scoped.note} has contrast ${pieceText(worst, placed)}; ${counted}`, details);
   }
 
   private async expectNoSidewaysScroll(): Promise<StepOutcome> {
