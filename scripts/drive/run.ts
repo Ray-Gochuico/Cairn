@@ -1,13 +1,14 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadPolicy, readLoad } from '../../e2e/load-guard';
 import type { RunOptions } from './args';
 import { parseLocalClock } from './clock';
 import {
   COMMAND_FILE,
+  CONSOLE_FILE,
+  DRIVER_MARK,
   REPLAY_FILE,
   REPORT_FILE,
-  RUN_MARKER,
   checkOut,
   commandLine,
   copyDroppedFiles,
@@ -20,12 +21,14 @@ import { findFeature } from './feature-format';
 import { EXIT } from './help';
 import { imageSize } from './image-size';
 import { loadLine } from './load';
-import { reportHtml, type EvidenceFile, type RunRecord, type StepRecord } from './report';
-import { DriveEnvironmentError, ensureServer, stopGroup, type ServerHandle } from './server';
+import { endPlan, endText, liveLeases, readOwner, takeLease } from './leases';
+import { recordFiles, resultOf, type EvidenceFile, type RunRecord, type StepRecord } from './report';
+import { DriveEnvironmentError, ensureServer, forgetOwner, leaseDirFor, ownerFileFor, probe, stopByStamp, stopGroup, type ServerHandle } from './server';
 import { driveServersFor, serverFor } from './server-plan';
 import { BOOT_TIMEOUT_MS, EXPECT_TIMEOUT_MS, Session, type StepOutcome } from './session';
 import { groupStepArgs, isExpectation, misspeltWordsIn, parseStep, parseStepFile, type Step } from './steps';
 import { DRIVE_TREE, fromInvocation, invocationDir, shown } from './tree';
+import { readTreeState, treeText } from './tree-state';
 
 interface StepSource {
   line: string;
@@ -38,7 +41,7 @@ interface PlannedStep extends StepSource {
   step: Step;
 }
 
-const STATUS_WIDTH = 6;
+const STATUS_WIDTH = 7;
 const QUIET_KINDS: ReadonlySet<string> = new Set(['snapshot', 'db', 'console']);
 
 function readStepLines(options: RunOptions, args: readonly string[]): { ok: true; lines: StepSource[]; files: string[] } | { ok: false; error: string } {
@@ -92,6 +95,8 @@ function preflight(lines: readonly StepSource[]): { planned: PlannedStep[]; prob
         const full = path.resolve(item.base, file);
         if (!existsSync(full) || !statSync(full).isFile()) {
           problems.push(`step ${index}${where} (${item.line}): The file ${full} does not exist. Paths are read from ${item.base}.`);
+        } else if (!readable(full)) {
+          problems.push(`step ${index}${where} (${item.line}): The file ${full} cannot be read. Check its permissions with: ls -l '${full}'`);
         } else {
           dropped.push(full);
         }
@@ -101,6 +106,17 @@ function preflight(lines: readonly StepSource[]): { planned: PlannedStep[]; prob
   });
   return { planned, problems, dropped };
 }
+
+function readable(file: string): boolean {
+  try {
+    accessSync(file, constants.R_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const REFUSED = /ERR_CONNECTION_REFUSED|refused the connection/;
 
 function short(text: string, max = 70): string {
   const flat = text.replace(/\s+/g, ' ');
@@ -154,6 +170,7 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
   const policy = loadPolicy({ ...readLoad(), ci: !!process.env.CI, env: process.env });
   const load = loadLine(policy);
   const server = serverFor(servers, options.profile);
+  const treeState = readTreeState(DRIVE_TREE);
   let handle: ServerHandle | null = null;
   let session: Session | null = null;
   const records: StepRecord[] = planned.map((p) => ({
@@ -168,14 +185,18 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
     files: [],
   }));
   const record: RunRecord = {
+    driver: DRIVER_MARK,
     result: 'running',
+    error: null,
     claim: options.claim,
     command: commandLine(argv, process.env),
     cwd: invocationDir(),
     profile: options.profile,
     clock: options.clock,
     tree: DRIVE_TREE,
+    treeState,
     server: null,
+    console: null,
     load: load.line,
     startedAt: new Date().toISOString(),
     tookSeconds: null,
@@ -187,37 +208,59 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
     video: null,
   };
   let exitCode: number = EXIT.passed;
+  let finished = false;
+  let crash: string | null = null;
+  let stopReason: string | null = null;
   let ending = '';
 
   const stopCommand = `${process.env.DRIVE_PORT_BASE ? `DRIVE_PORT_BASE=${servers.base} ` : ''}npm run drive -- stop`;
-  const stopStarted = async (): Promise<string> => {
+  const me = { pid: process.pid, keep: options.keep };
+  const release = takeLease(leaseDirFor(server), me);
+  let left = false;
+  const leaveServer = async (): Promise<string> => {
+    if (left) return '';
+    left = true;
+    release();
     if (handle === null) return '';
-    if (!handle.started) return ` The ${options.profile} server on port ${server.port} was already running from an earlier --keep run, so it stays up; stop it with: ${stopCommand}`;
-    if (options.keep) return ` The ${options.profile} server stays up on port ${server.port} for the next run; stop it with: ${stopCommand}`;
-    if (handle.leaderPid !== null) await stopGroup(handle.leaderPid, server);
-    return ` Stopped the ${options.profile} server it started.`;
+    const plan = endPlan({ me, started: handle.started, others: liveLeases(leaseDirFor(server), process.pid), owner: readOwner(ownerFileFor(server)) });
+    if (plan.action === 'stop') {
+      if (handle.started && handle.leaderPid !== null) {
+        await stopGroup(handle.leaderPid, server);
+        forgetOwner(server);
+      } else {
+        const problem = await stopByStamp(server, handle.stamp);
+        if (problem !== null) return ` ${problem}`;
+      }
+    }
+    return ` ${endText(plan, handle.started, options.profile, server.port, stopCommand)}`;
   };
 
   const interrupted = async () => {
-    process.stderr.write('\nInterrupted. Closing the browser and the server the driver started.\n');
+    process.stderr.write('\nInterrupted. Closing the browser, and the server if no other run is using it.\n');
     await session?.close().catch(() => null);
-    if (handle?.started && !options.keep && handle.leaderPid !== null) await stopGroup(handle.leaderPid, server);
+    await leaveServer().catch(() => '');
     process.exit(130);
   };
   process.once('SIGINT', interrupted);
   process.once('SIGTERM', interrupted);
 
   const writeRecords = (): void => {
-    record.result = exitCode === EXIT.passed ? 'passed' : exitCode === EXIT.failed ? 'failed' : 'did not start';
+    record.result = resultOf({ finished, exitCode, crash, anyRan: records.some((r) => r.result !== 'not run') });
+    record.error = crash ?? stopReason;
     record.server = handle === null ? null : { url: server.url, started: handle.started, head: handle.stamp.head };
-    writeFileSync(path.join(out, 'transcript.txt'), `${transcript.join('\n')}\n`);
-    writeFileSync(path.join(out, RUN_MARKER), `${JSON.stringify(record, null, 2)}\n`);
-    writeFileSync(path.join(out, REPORT_FILE), reportHtml(record));
+    for (const [name, content] of recordFiles(record, transcript)) writeFileSync(path.join(out, name), content);
+  };
+
+  const reusedText = (h: ServerHandle): string => {
+    if (h.started) return `started now, pid ${h.stamp.pid}`;
+    if (h.owner === null) return `reused, pid ${h.stamp.pid}, started by a run the driver has no record of`;
+    const still = liveLeases(leaseDirFor(server), process.pid).some((l) => l.pid === h.owner?.pid) ? ', still going' : '';
+    return `reused, pid ${h.stamp.pid}, started by run pid ${h.owner.pid}${h.owner.keep ? ' with --keep' : ''}${still}`;
   };
 
   const started = Date.now();
   try {
-    handle = await ensureServer(server, servers.base);
+    handle = await ensureServer(server, servers.base, options.keep);
     const ready = prepareOut(out, reads);
     if (!ready.ok) throw new DriveEnvironmentError(ready.error);
     prepared = true;
@@ -225,10 +268,13 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
     writeFileSync(path.join(out, REPLAY_FILE), replayText(planned, copies, options, out));
     writeFileSync(path.join(out, COMMAND_FILE), `${record.command}\n\nRun from: ${record.cwd}\n`);
     record.replay = REPLAY_FILE;
-    const how = handle.started ? `started now, pid ${handle.stamp.pid}` : `reused, pid ${handle.stamp.pid}`;
     const clockText = options.clock === null ? 'real clock' : `clock ${options.clock}`;
-    say(`${'drive'.padEnd(STATUS_WIDTH)} ${options.profile} profile on ${server.url} (${how}), ${clockText}, evidence in ${shown(out)}`);
+    say(`${'drive'.padEnd(STATUS_WIDTH)} ${options.profile} profile on ${server.url} (${reusedText(handle)}), ${clockText}, evidence in ${shown(out)}`);
+    say(`${'tree'.padEnd(STATUS_WIDTH)} ${DRIVE_TREE} ${treeText(treeState, handle.stamp.head)}`);
     say(`${'load'.padEnd(STATUS_WIDTH)} ${load.line}`);
+    if (ready.left.length > 0) {
+      say(`${'note'.padEnd(STATUS_WIDTH)} the evidence folder also holds files the driver did not write, left as they were: ${ready.left.join(', ')}`);
+    }
     if (options.claim !== null) say(`${'claim'.padEnd(STATUS_WIDTH)} ${options.claim}`);
     session = new Session({
       baseUrl: server.url,
@@ -243,17 +289,18 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
     });
     await session.start();
     let passedCount = 0;
+    let serverGone = false;
     const indexWidth = String(planned.length).length;
     for (const item of planned) {
       const number = String(item.index).padStart(indexWidth);
       const outcome: StepOutcome = await session.run(item.step, item.index, item.base);
       const step = records[item.index - 1];
       step.files = (outcome.files ?? []).map((file) => evidenceFile(out, file));
+      step.details = outcome.details ?? [];
       if (outcome.ok) {
         passedCount += 1;
         step.result = 'passed';
         step.summary = outcome.summary;
-        step.details = outcome.details ?? [];
         say(`${'ok'.padEnd(STATUS_WIDTH)} ${number}  ${short(item.line)}  ->  ${outcome.summary}`);
         if (!(options.quiet && QUIET_KINDS.has(item.step.kind))) for (const line of outcome.details ?? []) detail(`| ${line}`);
         continue;
@@ -262,15 +309,24 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       step.summary = outcome.problem;
       step.next = outcome.next;
       say(`${'fail'.padEnd(STATUS_WIDTH)} ${number}  ${short(item.line)}  ->  ${outcome.problem}`);
+      for (const line of outcome.details ?? []) detail(`- ${line}`);
       detail(`next: ${outcome.next}`);
+      if (REFUSED.test(outcome.problem) && (await probe(server)).kind === 'free') {
+        serverGone = true;
+        exitCode = EXIT.environment;
+        stopReason = `the dev server on port ${server.port} went away during step ${item.index}`;
+        record.stoppedAt = item.index;
+        ending = `${'stop'.padEnd(STATUS_WIDTH)} ${stopReason}, so the run stopped after ${passedCount} passed. Another run or npm run drive -- stop may have ended it; run again once that is done.`;
+        break;
+      }
       const evidence = await session.failureEvidence(item.index);
       step.failure = {
         at: evidence.at,
         where: evidence.where,
         screenshot: evidence.screenshot !== null ? evidenceFile(out, evidence.screenshot) : null,
         snapshot: evidence.snapshotFile !== null ? evidenceFile(out, evidence.snapshotFile).path : null,
+        excerpt: evidence.excerpt,
       };
-      step.details = evidence.excerpt;
       detail(`what the page shows instead (${evidence.where} at ${evidence.at}):`);
       for (const line of evidence.excerpt) detail(`| ${line}`);
       detail(evidence.screenshot !== null ? `failure screenshot: ${shown(evidence.screenshot)}` : 'failure screenshot: the page could not be captured');
@@ -285,10 +341,13 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       ending = `${'stop'.padEnd(STATUS_WIDTH)} step ${item.index} of ${planned.length} failed after ${passedCount} passed.`;
       break;
     }
+    finished = !serverGone;
     const took = Math.round((Date.now() - started) / 100) / 10;
     record.tookSeconds = took;
     const failedList = record.failedExpectations.map((i) => `step ${i} (${short(planned[i - 1].line, 50)})`).join(', ');
-    if (exitCode === EXIT.passed) {
+    if (serverGone) {
+      if (record.failedExpectations.length > 0) ending = `${ending} Expectations that failed before it: ${failedList}.`;
+    } else if (exitCode === EXIT.passed) {
       ending = `${'done'.padEnd(STATUS_WIDTH)} ${planned.length} ${planned.length === 1 ? 'step' : 'steps'} passed in ${took} s.`;
     } else if (record.stoppedAt === null) {
       const count = record.failedExpectations.length;
@@ -297,13 +356,23 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       ending = `${ending} Expectations that failed before it: ${failedList}.`;
     }
   } catch (error) {
-    if (!(error instanceof DriveEnvironmentError)) throw error;
+    if (!(error instanceof DriveEnvironmentError)) {
+      crash = error instanceof Error ? error.message.split('\n')[0] : String(error);
+      ending = `${'stop'.padEnd(STATUS_WIDTH)} the driver stopped on an unexpected problem${prepared ? `; ${shown(out)} records it as a driver error` : ''}.`;
+      throw error;
+    }
     process.stderr.write(`${error.message}\n`);
     exitCode = EXIT.environment;
     ending = `${'stop'.padEnd(STATUS_WIDTH)} nothing ran${prepared ? '' : `, and ${shown(out)} was left as it was`}.`;
   } finally {
+    if (session !== null && prepared) {
+      const summary = session.consoleSummary();
+      writeFileSync(path.join(out, CONSOLE_FILE), summary.lines.length > 0 ? `${summary.lines.join('\n')}\n` : '');
+      record.console = { errors: summary.errors, warnings: summary.warnings, pageErrors: summary.pageErrors, file: CONSOLE_FILE };
+      say(`${'console'.padEnd(STATUS_WIDTH)} ${summary.text}, saved ${shown(path.join(out, CONSOLE_FILE))}`);
+    }
     const video = session !== null ? await session.close().catch(() => null) : null;
-    const serverNote = await stopStarted();
+    const serverNote = await leaveServer().catch((problem: unknown) => ` The server could not be stopped: ${problem instanceof Error ? problem.message : String(problem)}`);
     process.removeListener('SIGINT', interrupted);
     process.removeListener('SIGTERM', interrupted);
     if (video !== null) record.video = path.relative(out, video);

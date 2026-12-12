@@ -1,17 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { loadPolicy } from '../../e2e/load-guard';
-import { reportHtml, type RunRecord } from '../../scripts/drive/report';
+import { recordFiles, reportHtml, resultOf, type RunRecord } from '../../scripts/drive/report';
 import { loadLine } from '../../scripts/drive/load';
 
 const base: RunRecord = {
+  driver: 'cairn drive',
   result: 'failed',
+  error: null,
   claim: 'Saving the review twice stores each row once',
   command: `npm run drive -- --keep-going open statement-review click Save x2 expect-text '<b>4 rows</b>'`,
   cwd: '/tmp/where',
   profile: 'seed',
   clock: '2026-12-11T09:00',
   tree: '/tree',
+  treeState: { head: 'abc1234567890', changed: ['scripts/drive/run.ts'], diffHash: 'abcdef123456', problem: null },
   server: { url: 'http://localhost:1822/', started: true, head: 'abc1234567890' },
+  console: { errors: 1, warnings: 2, pageErrors: 1, file: 'console.txt' },
   load: '1-min load 2.0 on 10 cores, below the soft line 7.0, so waits are as set',
   startedAt: '2026-12-12T09:00:00.000Z',
   tookSeconds: 12.3,
@@ -52,9 +56,15 @@ const base: RunRecord = {
       result: 'failed',
       summary: '"<b>4 rows</b>" is not shown after 5 s',
       next: 'Check the wording.',
-      details: ['- main:', '  - heading "Spending" [level=1]'],
+      details: ['shown only in another case: "4 Rows"'],
       files: [],
-      failure: { at: '/spending', where: 'the main area', screenshot: { path: 'failure-step-03.png', image: { width: 1280, height: 800 } }, snapshot: 'failure-step-03.txt' },
+      failure: {
+        at: '/spending',
+        where: 'the main area',
+        screenshot: { path: 'failure-step-03.png', image: { width: 1280, height: 800 } },
+        snapshot: 'failure-step-03.txt',
+        excerpt: ['- main:', '  - heading "Spending" [level=1]'],
+      },
     },
     {
       index: 4,
@@ -112,6 +122,55 @@ describe('reportHtml', () => {
     const passed = reportHtml({ ...base, claim: null, result: 'passed', failedExpectations: [], steps: base.steps.slice(0, 2) });
     expect(passed).toContain('<h1>No claim was given</h1>');
     expect(passed).toContain('Passed: every one of the 2 steps did what it says.');
+  });
+
+  it('names the commit and the uncommitted files the run drove', () => {
+    expect(html).toContain('/tree at abc1234567 with 1 uncommitted file (scripts/drive/run.ts; diff abcdef123456)');
+  });
+
+  it('lists what a failed step found apart from the page excerpt', () => {
+    expect(html).toContain('shown only in another case: &quot;4 Rows&quot;');
+    expect(html).toContain('heading &quot;Spending&quot; [level=1]');
+  });
+
+  it('gives console counts, page errors in the failure colour', () => {
+    expect(html).toMatch(/<dt>Console<\/dt><dd><span class="bad">1 page error<\/span>, <span class="bad">1 error<\/span> and 2 warnings[\s\S]*console\.txt/);
+  });
+});
+
+describe('the run record never claims a pass it did not earn', () => {
+  const notRun = base.steps.map((s) => ({ ...s, result: 'not run' as const, summary: '', failure: undefined }));
+
+  it('calls a run a pass only when the step loop finished with every step passing', () => {
+    expect(resultOf({ finished: true, exitCode: 0, crash: null, anyRan: true })).toBe('passed');
+    expect(resultOf({ finished: true, exitCode: 1, crash: null, anyRan: true })).toBe('failed');
+    expect(resultOf({ finished: false, exitCode: 0, crash: null, anyRan: false })).toBe('did not start');
+    expect(resultOf({ finished: false, exitCode: 3, crash: null, anyRan: true })).toBe('did not finish');
+    expect(resultOf({ finished: false, exitCode: 0, crash: 'EACCES: permission denied, copyfile', anyRan: false })).toBe('driver error');
+    expect(resultOf({ finished: true, exitCode: 0, crash: 'late', anyRan: true })).toBe('driver error');
+  });
+
+  it('writes a driver error with its message, and no page that says passed', () => {
+    const record: RunRecord = { ...base, result: 'driver error', error: 'EACCES: permission denied, copyfile', steps: notRun, failedExpectations: [] };
+    const files = new Map(recordFiles(record, ['drive  seed profile']));
+    expect(JSON.parse(files.get('drive-run.json') ?? '')).toMatchObject({ result: 'driver error', error: 'EACCES: permission denied, copyfile' });
+    const page = files.get('index.html') ?? '';
+    expect(page).toContain('The driver stopped on an unexpected problem: EACCES: permission denied, copyfile.');
+    expect(page).not.toMatch(/class="verdict passed"/);
+    expect(page).not.toContain('did what it says');
+    expect(files.get('transcript.txt')).toBe('drive  seed profile\n');
+  });
+
+  it('refuses to call a record a pass while any step did not run', () => {
+    const page = reportHtml({ ...base, result: 'passed', failedExpectations: [], steps: notRun });
+    expect(page).not.toMatch(/class="verdict passed"/);
+    expect(page).toContain('Not a pass: 4 of the 4 steps did not run.');
+  });
+
+  it('says a run that stopped part way did not finish, and why', () => {
+    const steps = [{ ...base.steps[0] }, ...notRun.slice(1)];
+    const page = reportHtml({ ...base, result: 'did not finish', error: 'the dev server on port 1822 went away during step 2', steps, failedExpectations: [] });
+    expect(page).toContain('Did not finish: the dev server on port 1822 went away during step 2. 1 of the 4 steps ran.');
   });
 });
 

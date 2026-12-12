@@ -1,3 +1,6 @@
+import { COMMAND_FILE, REPORT_FILE, RUN_MARKER, TRANSCRIPT_FILE } from './evidence';
+import { treeText, type TreeState } from './tree-state';
+
 export interface EvidenceFile {
   path: string;
   image?: { width: number; height: number };
@@ -14,18 +17,31 @@ export interface StepRecord {
   next?: string;
   details: string[];
   files: EvidenceFile[];
-  failure?: { at: string; where: string; screenshot: EvidenceFile | null; snapshot: string | null };
+  failure?: { at: string; where: string; screenshot: EvidenceFile | null; snapshot: string | null; excerpt: string[] };
 }
 
+export interface ConsoleCounts {
+  errors: number;
+  warnings: number;
+  pageErrors: number;
+  file: string | null;
+}
+
+export type RunResult = 'running' | 'passed' | 'failed' | 'did not start' | 'did not finish' | 'driver error';
+
 export interface RunRecord {
-  result: 'running' | 'passed' | 'failed' | 'did not start';
+  driver: string;
+  result: RunResult;
+  error: string | null;
   claim: string | null;
   command: string;
   cwd: string;
   profile: string;
   clock: string | null;
   tree: string;
+  treeState: TreeState | null;
   server: { url: string; started: boolean; head: string | null } | null;
+  console: ConsoleCounts | null;
   load: string | null;
   startedAt: string;
   tookSeconds: number | null;
@@ -56,6 +72,7 @@ h1 { font-size: 1.5rem; margin: 0 0 4px; }
 h2 { font-size: 1.1rem; margin: 32px 0 8px; }
 .verdict { font-weight: 600; margin: 0 0 16px; }
 .verdict.passed { color: var(--ok); } .verdict.failed, .verdict.stopped { color: var(--bad); }
+.bad { color: var(--bad); font-weight: 600; }
 dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
 dl.facts dt { color: var(--muted); } dl.facts dd { margin: 0; overflow-wrap: anywhere; }
 code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; }
@@ -77,17 +94,56 @@ figcaption { color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
 a { color: inherit; }
 `;
 
+export interface RunEnding {
+  finished: boolean;
+  exitCode: number;
+  crash: string | null;
+  anyRan: boolean;
+}
+
+export function resultOf(end: RunEnding): RunResult {
+  if (end.crash !== null) return 'driver error';
+  if (!end.finished) return end.anyRan ? 'did not finish' : 'did not start';
+  return end.exitCode === 0 ? 'passed' : 'failed';
+}
+
 function verdictOf(record: RunRecord): { cls: string; text: string } {
   const total = record.steps.length;
   const ran = record.steps.filter((s) => s.result !== 'not run').length;
+  const notRun = total - ran;
+  const ranText = `${ran} of the ${total} ${total === 1 ? 'step' : 'steps'} ran.`;
+  if (record.result === 'driver error') {
+    return { cls: 'stopped', text: `The driver stopped on an unexpected problem: ${record.error ?? 'no message'}. ${ranText} Nothing here shows a pass.` };
+  }
   if (record.result === 'did not start') return { cls: 'stopped', text: 'Did not start: nothing ran.' };
+  if (record.result === 'did not finish') return { cls: 'stopped', text: `Did not finish: ${record.error ?? 'the run stopped part way'}. ${ranText}` };
   if (record.result === 'running') return { cls: 'stopped', text: 'Still running, or stopped before it could finish writing.' };
+  if (record.result === 'passed' && (notRun > 0 || record.steps.some((s) => s.result === 'failed'))) {
+    return { cls: 'stopped', text: `Not a pass: ${notRun} of the ${total} steps did not run.` };
+  }
   if (record.result === 'passed') return { cls: 'passed', text: `Passed: every one of the ${total} steps did what it says.` };
   const failedExpectations = record.failedExpectations.length;
   const stopped = record.stoppedAt !== null ? ` The run stopped at step ${record.stoppedAt}; ${total - ran} ${total - ran === 1 ? 'step' : 'steps'} did not run.` : '';
   const expectationText =
     failedExpectations > 0 ? `${failedExpectations} ${failedExpectations === 1 ? 'expectation did' : 'expectations did'} not hold.` : 'A step failed.';
   return { cls: 'failed', text: `Failed: ${expectationText}${stopped}` };
+}
+
+function consoleText(counts: ConsoleCounts | null): string {
+  if (counts === null) return 'not read';
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const page = counts.pageErrors > 0 ? `<span class="bad">${plural(counts.pageErrors, 'page error')}</span>, ` : 'no page errors, ';
+  const errors = counts.errors > 0 ? `<span class="bad">${plural(counts.errors, 'error')}</span>` : 'no errors';
+  const file = counts.file !== null ? ` (<a href="${href(counts.file)}">${escapeHtml(counts.file)}</a>)` : '';
+  return `${page}${errors} and ${plural(counts.warnings, 'warning')}, known shim noise left out${file}`;
+}
+
+export function recordFiles(record: RunRecord, transcript: readonly string[]): Array<[string, string]> {
+  return [
+    [TRANSCRIPT_FILE, `${transcript.join('\n')}\n`],
+    [RUN_MARKER, `${JSON.stringify(record, null, 2)}\n`],
+    [REPORT_FILE, reportHtml(record)],
+  ];
 }
 
 function figure(file: { path: string; image?: { width: number; height: number } }, caption: string): string {
@@ -114,6 +170,10 @@ function stepItem(step: StepRecord): string {
   if (texts.length > 0) parts.push(`<p class="files">${texts.map((f) => `<a href="${href(f.path)}">${escapeHtml(f.path)}</a>`).join('')}</p>`);
   if (step.failure) {
     parts.push(`<p class="saw"><span class="label">page</span>${escapeHtml(step.failure.where)} at ${escapeHtml(step.failure.at)} when it failed</p>`);
+    if (step.failure.excerpt.length > 0) {
+      const body = `<pre>${escapeHtml(step.failure.excerpt.join('\n'))}</pre>`;
+      parts.push(`<details><summary>What the page showed instead (${step.failure.excerpt.length} lines)</summary>${body}</details>`);
+    }
     if (step.failure.screenshot) parts.push(figure(step.failure.screenshot, `What the page showed when step ${step.index} failed`));
     if (step.failure.snapshot) parts.push(`<p class="files"><a href="${href(step.failure.snapshot)}">${escapeHtml(step.failure.snapshot)}</a></p>`);
   }
@@ -128,15 +188,16 @@ export function reportHtml(record: RunRecord): string {
   const facts: Array<[string, string]> = [
     ['Command', `<code>${escapeHtml(record.command)}</code>`],
     ['Run from', escapeHtml(record.cwd)],
-    ['Tree', `${escapeHtml(record.tree)}${record.server?.head ? ` at ${escapeHtml(record.server.head.slice(0, 10))}` : ''}`],
+    ['Tree', `${escapeHtml(record.tree)} ${escapeHtml(record.treeState !== null ? treeText(record.treeState, record.server?.head ?? null) : 'at an unknown commit')}`],
     ['Profile', escapeHtml(record.profile)],
     ['Clock', escapeHtml(record.clock ?? 'the real clock')],
     ['Started', escapeHtml(record.startedAt)],
     ['Took', record.tookSeconds === null ? 'unknown' : `${record.tookSeconds} s`],
     ['Machine load', escapeHtml(record.load ?? 'not read')],
     ['Mode', record.keepGoing ? 'kept going past failed expectations (--keep-going)' : 'stopped at the first failed step'],
+    ['Console', consoleText(record.console)],
   ];
-  const links = ['transcript.txt', 'drive-run.json', 'command.txt', ...(record.replay ? [record.replay] : []), ...(record.video ? [record.video] : [])];
+  const links = [TRANSCRIPT_FILE, RUN_MARKER, COMMAND_FILE, ...(record.replay ? [record.replay] : []), ...(record.video ? [record.video] : [])];
   const seen =
     expectations.length === 0
       ? '<p>No expectation steps in this run; read what each step saw below.</p>'
