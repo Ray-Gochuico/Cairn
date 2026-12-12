@@ -77,11 +77,12 @@ export function readableParts(line: string): string[] {
   return parts.map((p) => p.replace(/\s+/g, ' ').trim()).filter((p) => p !== '');
 }
 
-export function snapshotLinesWith(snapshot: string, text: string): string[] {
-  const wanted = text.replace(/\s+/g, ' ').trim().toLowerCase();
+export function snapshotLinesWith(snapshot: string, text: string, caseSensitive = false): string[] {
+  const fold = (value: string) => (caseSensitive ? value : value.toLowerCase());
+  const wanted = fold(text.replace(/\s+/g, ' ').trim());
   if (wanted === '') return [];
   return snapshot
     .split('\n')
-    .filter((line) => readableParts(line).some((part) => part.toLowerCase().includes(wanted)))
+    .filter((line) => readableParts(line).some((part) => fold(part).includes(wanted)))
     .map((line) => line.trim());
 }

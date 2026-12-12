@@ -124,7 +124,8 @@ export async function resolveRegion(page: Page, name: string, timeoutMs: number)
       .catch((): RegionResult => ({ status: 'none', near: [] }));
     if (last.status === 'one') {
       const label = `${last.kind} "${last.label}"`;
-      const where = last.line > 1 ? `${label} (its ${last.line === 2 ? '2nd' : '3rd'} line; it starts "${last.first.slice(0, 40)}")` : label;
+      const shownLine = last.first.length > 50 ? `${last.first.slice(0, 47)}...` : last.first;
+      const where = last.line > 1 ? `${label} (matched on its ${last.line === 2 ? '2nd' : '3rd'} line "${shownLine}")` : label;
       return {
         ok: true,
         scope: { kind: 'region', label: where, root: page.locator(`[${REGION_ATTR}="${token}"]`), modal: false },
@@ -153,13 +154,15 @@ async function describeCandidates(locator: Locator, count: number): Promise<stri
   const out: string[] = [];
   for (let i = 0; i < Math.min(count, 6); i++) {
     const item = locator.nth(i);
-    const own = await item
+    const own =
+      (await accessibleName(item)) ??
+      (await item
       .evaluate((el) => {
         const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
         const role = el.getAttribute('role') || el.tagName.toLowerCase();
         return `${role} "${clean(el.getAttribute('aria-label') || el.textContent)}"`;
       })
-      .catch(() => 'an element that went away');
+      .catch(() => 'an element that went away'));
     const region = await item.evaluate(regionProbe, { mode: 'describe' as const, name: '', attr: REGION_ATTR, token: '' }).catch(() => null);
     const holder = region !== null && region.status === 'described' ? region.text : null;
     const heading =
@@ -189,6 +192,7 @@ export interface FindOptions {
   visibleOnly?: boolean;
   nth?: number;
   scopes?: Scope[];
+  wholeName?: boolean;
 }
 
 export async function findOne(page: Page, name: string, finder: Finder, timeoutMs: number, options: FindOptions = {}): Promise<Found> {
@@ -196,10 +200,17 @@ export async function findOne(page: Page, name: string, finder: Finder, timeoutM
   const deadline = Date.now() + timeoutMs;
   let last: Found = { kind: 'none', where: 'the page', scopes: [] };
   for (;;) {
-    last = await findOnce(page, name, finder, visibleOnly, options.nth, options.scopes);
+    last = await findOnce(page, name, finder, visibleOnly, options.nth, options.scopes, options.wholeName ?? false);
     if (last.kind === 'one' || Date.now() >= deadline) return last;
     await page.waitForTimeout(POLL_MS);
   }
+}
+
+export async function partialCandidates(page: Page, name: string, finder: Finder, scopes: Scope[] | undefined): Promise<string[]> {
+  const loose = await findOnce(page, name, finder, true, undefined, scopes, false);
+  if (loose.kind === 'one') return (await describeCandidates(loose.locator, 1)).map((c) => c.replace(/^#1 /, ''));
+  if (loose.kind === 'many') return loose.candidates;
+  return [];
 }
 
 async function findOnce(
@@ -209,9 +220,10 @@ async function findOnce(
   visibleOnly: boolean,
   nth: number | undefined,
   fixed: Scope[] | undefined,
+  wholeName: boolean,
 ): Promise<Found> {
   const scopes = fixed ?? (await scopesOf(page));
-  for (const tier of tiersFor(name)) {
+  for (const tier of tiersFor(name).filter((t) => !wholeName || t.how === 'exact' || t.how === 'any case')) {
     for (const scope of scopes) {
       const matched = finder(scope.root, tier);
       const locator = visibleOnly ? matched.filter({ visible: true }) : matched;

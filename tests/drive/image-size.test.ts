@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { imageSize } from '../../scripts/drive/image-size';
+import { imageSize, smallerThan } from '../../scripts/drive/image-size';
 
 function png(width: number, height: number): Uint8Array {
   const bytes = new Uint8Array(33);
@@ -25,5 +25,16 @@ describe('imageSize', () => {
   it('answers null for anything else', () => {
     expect(imageSize(new TextEncoder().encode('GIF89a......'))).toBe(null);
     expect(imageSize(new Uint8Array([0x89, 0x50]))).toBe(null);
+  });
+});
+
+describe('smallerThan', () => {
+  it('calls an image the whole page only when it is at least as large as the page, allowing one pixel of rounding', () => {
+    const page = { width: 1024, height: 2400 };
+    expect(smallerThan({ width: 1024, height: 2400 }, page)).toBe(false);
+    expect(smallerThan({ width: 1024, height: 2399 }, page)).toBe(false);
+    expect(smallerThan({ width: 1024, height: 2398 }, page)).toBe(true);
+    expect(smallerThan({ width: 1000, height: 2400 }, page)).toBe(true);
+    expect(smallerThan(null, page)).toBe(true);
   });
 });

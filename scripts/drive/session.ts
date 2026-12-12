@@ -4,7 +4,8 @@ import path from 'node:path';
 import type { Profile } from './args';
 import { appConsole, formatConsole, type ConsoleEntry } from './console-noise';
 import { findFeature } from './feature-format';
-import { imageSize } from './image-size';
+import type { Feature } from './feature-map';
+import { imageSize, smallerThan } from './image-size';
 import {
   CHECKABLE_ROLES,
   CHOICE_ROLES,
@@ -15,12 +16,14 @@ import {
   clickables,
   findOne,
   namesNear,
+  partialCandidates,
   resolveRegion,
   scopesOf,
   tiersFor,
   type Finder,
   type Found,
   type Scope,
+  type Tier,
 } from './locate';
 import {
   CLICKS_KEY,
@@ -35,8 +38,11 @@ import {
   readClicks,
   selectAllIn,
   sidewaysProbe,
+  textProbe,
   type ContrastPiece,
   type Extent,
+  type TextFound,
+  type TextProbeResult,
 } from './page-probes';
 import { DEV_STAMP_PATH } from '../dev-servers';
 import { DriveEnvironmentError } from './server';
@@ -69,11 +75,20 @@ export interface SessionOptions {
   timeoutMs: number;
   expectMs?: number;
   bootMs?: number;
+  maxDropBytes?: number;
 }
 
 export type StepOutcome =
   | { ok: true; summary: string; details?: string[]; files?: string[] }
-  | { ok: false; problem: string; next: string; files?: string[] };
+  | { ok: false; problem: string; next: string; files?: string[]; details?: string[] };
+
+export interface ConsoleSummary {
+  errors: number;
+  warnings: number;
+  pageErrors: number;
+  lines: string[];
+  text: string;
+}
 
 export interface FailureEvidence {
   at: string;
@@ -84,7 +99,8 @@ export interface FailureEvidence {
 }
 
 const pass = (summary: string, details?: string[], files?: string[]): StepOutcome => ({ ok: true, summary, details, files });
-const fail = (problem: string, next: string, files?: string[]): StepOutcome => ({ ok: false, problem, next, files });
+const fail = (problem: string, next: string, files?: string[], details?: string[]): StepOutcome => ({ ok: false, problem, next, files, details });
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 const quote = (text: string) => `"${text}"`;
 const seconds = (ms: number) => `${Math.round(ms / 100) / 10} s`;
@@ -101,6 +117,12 @@ const MIME: Record<string, string> = {
   '.ofx': 'application/x-ofx',
   '.qfx': 'application/x-qfx',
 };
+
+function ordinalWord(n: number): string {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) return `${n}th`;
+  return `${n}${n % 10 === 1 ? 'st' : n % 10 === 2 ? 'nd' : n % 10 === 3 ? 'rd' : 'th'}`;
+}
 
 function pad(index: number): string {
   return String(index).padStart(2, '0');
@@ -147,6 +169,15 @@ function settled(): boolean {
   const root = document.getElementById('root');
   return !!root && root.childElementCount > 0 && !document.querySelector('[role="status"][aria-label="Loading page"]');
 }
+
+function appRootState(): 'ready' | 'loading' | 'empty' | 'missing' {
+  const root = document.getElementById('root');
+  if (root === null) return 'missing';
+  if (root.childElementCount === 0) return 'empty';
+  return document.querySelector('[role="status"][aria-label="Loading page"]') ? 'loading' : 'ready';
+}
+
+type After = { blank: boolean; note: string };
 
 function describeElement(el: Element): string {
   const implicit: Record<string, string> = { a: 'link', button: 'button', select: 'combobox', textarea: 'textbox', summary: 'details row' };
@@ -205,6 +236,56 @@ function activeDescription(): string {
   return name ? `${role} "${name}"` : role;
 }
 
+function fileInputName(el: Element): string {
+  const clean = (text: string | null | undefined) => (text ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const input = el as HTMLInputElement;
+  const own = clean(el.getAttribute('aria-label')) || clean(Array.from(input.labels ?? []).map((l) => l.textContent).join(' '));
+  return own !== '' ? `the file input "${own}"` : 'an unnamed file input';
+}
+
+function fileInputsOnPage(): string[] {
+  const clean = (text: string | null | undefined) => (text ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  return Array.from(document.querySelectorAll('input[type="file"]')).map((el) => {
+    const input = el as HTMLInputElement;
+    const own = clean(el.getAttribute('aria-label')) || clean(Array.from(input.labels ?? []).map((l) => l.textContent).join(' '));
+    const holder = el.parentElement?.closest('[aria-label], [role="button"], [role="region"], label, section');
+    const holderName = holder ? clean(holder.getAttribute('aria-label') || holder.textContent) : '';
+    return `file input ${own !== '' ? `"${own}"` : '(unnamed)'}${holderName !== '' ? ` inside "${holderName}"` : ''}`;
+  });
+}
+
+interface Usability {
+  control: boolean;
+  disabled: boolean;
+  blocked: string | null;
+}
+
+function usabilityProbe(el: Element): Usability {
+  const clean = (text: string | null | undefined) => (text ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  const tag = el.tagName.toLowerCase();
+  const role = el.getAttribute('role') ?? '';
+  const CONTROL_ROLES = ['button', 'link', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'checkbox', 'radio', 'switch', 'option', 'treeitem', 'combobox', 'textbox', 'spinbutton', 'searchbox', 'slider', 'listbox'];
+  const control = ['button', 'input', 'select', 'textarea', 'summary'].includes(tag) || (tag === 'a' && el.hasAttribute('href')) || CONTROL_ROLES.includes(role);
+  const disabled = el.matches(':disabled') || el.closest('[aria-disabled="true"]') !== null;
+  let blocked: string | null = null;
+  const inert = el.closest('[inert]');
+  if (inert !== null) blocked = `it is inside an inert part of the page (<${inert.tagName.toLowerCase()} inert>)`;
+  else if (getComputedStyle(el).pointerEvents === 'none') blocked = 'it takes no pointer events (pointer-events: none)';
+  else {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) blocked = 'it takes up no space';
+    else {
+      const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      if (top === null) blocked = 'it is outside the window';
+      else if (!(top === el || el.contains(top))) {
+        const name = clean(top.getAttribute('aria-label') ?? (top as HTMLElement).innerText);
+        blocked = `it is covered by ${top.getAttribute('role') ?? `<${top.tagName.toLowerCase()}>`}${name !== '' ? ` "${name}"` : ''}`;
+      }
+    }
+  }
+  return { control, disabled, blocked };
+}
+
 function isDarkNow(): boolean {
   return document.documentElement.classList.contains('dark');
 }
@@ -235,7 +316,26 @@ const controlFinder: Finder = (root, tier) =>
 
 type Scoping = { ok: true; scopes: Scope[] | undefined; inText: string; note: string } | { ok: false; outcome: StepOutcome };
 
-type TextSeen = { state: 'element' | 'line' | 'absent' | 'unreadable'; sample: string; reason: string };
+type TextTarget = { kind: 'default' } | { kind: 'full' } | { kind: 'region'; scope: Scope };
+
+type TextLook =
+  | { ok: true; probe: TextProbeResult; found: TextFound[]; label: string; lines: Map<TextFound, string> }
+  | { ok: false; reason: string };
+
+const SEEN: ReadonlySet<string> = new Set(['drawn', 'reader', 'label']);
+const NOT_SURE_GONE: ReadonlySet<string> = new Set(['drawn', 'reader', 'label', 'unsure']);
+
+function foundNotes(found: TextFound): string {
+  const notes: string[] = [];
+  if (found.state === 'reader' || found.state === 'label') notes.push(found.reason);
+  if (found.ariaHidden && found.state === 'drawn') notes.push('it is drawn, but hidden from screen readers (aria-hidden)');
+  return notes.length > 0 ? `; ${notes.join('; ')}` : '';
+}
+
+function foundPlace(found: TextFound, scopeLabel: string): string {
+  const where = found.where !== '' ? found.where : scopeLabel;
+  return `in ${where}, ${found.what}`;
+}
 
 function pieceText(piece: ContrastPiece): string {
   const shownRatio = Math.floor(piece.ratio * 100) / 100;
@@ -347,12 +447,12 @@ export class Session {
     return `${url.pathname}${url.search}`;
   }
 
-  private async settle(timeoutMs: number): Promise<void> {
+  private async settle(timeoutMs: number): Promise<boolean> {
     await this.p.waitForFunction(settled, undefined, { timeout: timeoutMs, polling: POLL_MS });
-    await this.quiet(Math.min(timeoutMs, QUIET_CAP_MS));
+    return this.quiet(Math.min(timeoutMs, QUIET_CAP_MS));
   }
 
-  private async quiet(capMs: number): Promise<void> {
+  private async quiet(capMs: number): Promise<boolean> {
     const deadline = Date.now() + capMs;
     let seen = -1;
     let quietSince = Date.now();
@@ -362,14 +462,28 @@ export class Session {
         seen = now;
         quietSince = Date.now();
       } else if (Date.now() - quietSince >= QUIET_MS) {
-        return;
+        return true;
       }
       await this.p.waitForTimeout(POLL_MS);
     }
+    return false;
   }
 
-  private async afterAction(): Promise<void> {
-    await this.settle(this.options.timeoutMs).catch(() => undefined);
+  private async afterAction(): Promise<After> {
+    const timeoutMs = this.options.timeoutMs;
+    const calm = await this.settle(timeoutMs).catch(() => false);
+    const root = await this.p.evaluate(appRootState).catch(() => 'missing' as const);
+    if (root === 'empty') return { blank: true, note: '' };
+    if (calm) return { blank: false, note: '' };
+    const why = root === 'loading' ? 'it still shows the loading skeleton' : 'it kept changing';
+    return { blank: false, note: `; the page did not settle within ${seconds(timeoutMs)} after this step (${why})` };
+  }
+
+  private blank(what: string): StepOutcome {
+    return fail(
+      `The app went blank after ${what}: its root element holds nothing, which is how a crash looks (at ${this.safeWhere()}).`,
+      'Read the console with the console step and look at the failure screenshot.',
+    );
   }
 
   private async resetApp(): Promise<void> {
@@ -402,6 +516,12 @@ export class Session {
       return await this.dispatch(step, index, fileBase);
     } catch (error) {
       const message = error instanceof Error ? error.message.split('\n')[0] : String(error);
+      if (/ERR_CONNECTION_REFUSED/.test(message)) {
+        return fail(
+          `The dev server at ${this.options.baseUrl} refused the connection: it went away during the run.`,
+          'Run again. If another drive run or npm run drive -- stop ended the server, wait for that first.',
+        );
+      }
       if (/Timeout .*exceeded/i.test(message) && /waitForFunction/i.test(message)) {
         return fail(
           `The page did not settle: it still shows the loading skeleton, or the app did not start (at ${this.safeWhere()}).`,
@@ -441,9 +561,9 @@ export class Session {
           ? this.dragFiles(step.label, step.files, fileBase, step.nth, step.region)
           : this.drop(step.label, step.files, fileBase, step.nth, step.region);
       case 'wait-text':
-        return this.expectText(step.text, this.options.timeoutMs, 'wait', step.region);
+        return this.expectText(step.text, this.options.timeoutMs, 'wait', step.region, step.full === true);
       case 'expect-text':
-        return this.expectText(step.text, this.expectMs, 'expect', step.region);
+        return this.expectText(step.text, this.expectMs, 'expect', step.region, step.full === true);
       case 'expect-no-text':
         return this.expectNoText(step.text, step.region);
       case 'expect-url':
@@ -475,6 +595,8 @@ export class Session {
         return this.theme(step.scheme);
       case 'console':
         return this.consoleStep(index);
+      case 'expect-no-console-errors':
+        return this.expectNoConsoleErrors();
       case 'reload':
         return this.reload();
     }
@@ -503,14 +625,14 @@ export class Session {
       mkdirSync(reachBase, { recursive: true });
       for (const file of feature.files) writeFileSync(path.join(reachBase, file.name), file.bytes());
     }
-    for (const line of feature.reach) {
-      const parsed = parseStep(line);
-      if (!parsed.ok) return fail(`The map's way to reach ${feature.name} has a broken step "${line}": ${parsed.error}`, 'Fix the entry in scripts/drive/feature-map.ts.');
-      const outcome =
-        parsed.step.kind === 'open' ? pass(`at ${await this.navigate(parsed.step.target)}`) : await this.run(parsed.step, index, reachBase);
-      if (!outcome.ok) {
-        return fail(`Reaching ${feature.name}, the step "${line}" failed: ${outcome.problem}${profileNote}`, outcome.next);
-      }
+    const reached = await this.reachFeature(feature, feature.reach, index, reachBase);
+    if (!reached.ok) return fail(`${reached.problem}${profileNote}`, reached.next);
+    const at = new URL(this.p.url()).pathname;
+    if (feature.route !== '*' && at !== feature.route) {
+      return fail(
+        `${feature.name} does not look right: the map's steps should end at ${feature.route}, but the app is at ${this.where()}.${profileNote}`,
+        `If the app moved the feature on purpose, update its route in scripts/drive/feature-map.ts; if not, this is a regression. See the entry with: npm run drive -- describe ${feature.id}`,
+      );
     }
     for (const line of feature.checks) {
       const parsed = parseStep(line);
@@ -531,6 +653,34 @@ export class Session {
     );
   }
 
+  async reachFeature(feature: Feature, reach: readonly string[], index: number, reachBase: string = DRIVE_TREE): Promise<StepOutcome> {
+    for (const line of reach) {
+      const parsed = parseStep(line);
+      if (!parsed.ok) return fail(`The map's way to reach ${feature.name} has a broken step "${line}": ${parsed.error}`, 'Fix the entry in scripts/drive/feature-map.ts.');
+      const outcome =
+        parsed.step.kind === 'open' ? pass(`at ${await this.navigate(parsed.step.target)}`) : await this.run(parsed.step, index, reachBase);
+      if (!outcome.ok) return fail(`Reaching ${feature.name}, the step "${line}" failed: ${outcome.problem}`, outcome.next);
+    }
+    return pass(`at ${this.where()}`);
+  }
+
+  async freshApp(): Promise<void> {
+    await this.resetApp();
+    await this.ensureLoaded();
+  }
+
+  private async clickProblem(locator: Locator, target: string, error: unknown): Promise<StepOutcome> {
+    const message = error instanceof Error ? error.message.split('\n')[0] : String(error);
+    if (!/Timeout .*exceeded/i.test(message)) throw error;
+    const disabled = await locator.isDisabled({ timeout: 500 }).catch(() => false);
+    if (disabled) return fail(`${target} is disabled, so it cannot be clicked.`, `Check it with: expect-disabled ${quote(target.replace(/^\S+ "|"$/g, ''))}`);
+    const covered = await locator.evaluate(coverProbe, undefined, { timeout: 500 }).catch(() => null);
+    if (covered !== null) {
+      return fail(`${target} stayed covered by ${covered} for ${seconds(this.options.timeoutMs)}, so a click would not reach it.`, 'Close what covers it first (press Escape, or click its close button), or look at the failure screenshot.');
+    }
+    return fail(`Clicking ${target} did not happen within ${seconds(this.options.timeoutMs)}: it never became still, visible and enabled.`, 'Look at the failure screenshot; if the page is slow, raise --timeout.');
+  }
+
   private async click(name: string, nth: number | undefined, times: number, region: string | undefined): Promise<StepOutcome> {
     const scoped = await this.scoping(region, this.options.timeoutMs);
     if (!scoped.ok) return scoped.outcome;
@@ -543,15 +693,21 @@ export class Session {
     }
     const target = (await accessibleName(found.locator)) ?? (await found.locator.evaluate(describeElement));
     const how = found.how === 'exact' ? '' : ` (${found.how} match)`;
-    if (times > 1) return this.clickFast(found.locator, target, times, `${found.where}${how}${scoped.note}`);
-    await found.locator.click({ timeout: this.options.timeoutMs });
-    const details = await found.locator.evaluate(detailsState).catch(() => ({ isSummary: false, open: false }));
-    await this.afterAction();
-    if (details.isSummary) {
-      const now = await found.locator.evaluate(detailsState).catch(() => details);
-      return pass(`${now.open ? 'opened' : 'closed'} the details row ${target} in ${found.where}${how}${scoped.note}`);
+    const counted = nth !== undefined ? ` (#${nth} read as the ${ordinalWord(nth)} match in page order; quote the name if #${nth} is part of it)` : '';
+    if (times > 1) return this.clickFast(found.locator, target, times, `${found.where}${how}${scoped.note}${counted}`);
+    const before = await found.locator.evaluate(detailsState, undefined, { timeout: 1000 }).catch(() => ({ isSummary: false, open: false }));
+    try {
+      await found.locator.click({ timeout: this.options.timeoutMs });
+    } catch (error) {
+      return this.clickProblem(found.locator, target, error);
     }
-    return pass(`clicked ${target} in ${found.where}${how}${scoped.note}`);
+    const after = await this.afterAction();
+    if (after.blank) return this.blank(`clicking ${target}`);
+    if (before.isSummary) {
+      const now = await found.locator.evaluate(detailsState, undefined, { timeout: 1000 }).catch(() => null);
+      if (now !== null) return pass(`${now.open ? 'opened' : 'closed'} the details row ${target} in ${found.where}${how}${scoped.note}${counted}${after.note}`);
+    }
+    return pass(`clicked ${target} in ${found.where}${how}${scoped.note}${counted}${after.note}`);
   }
 
   private async clickFast(locator: Locator, target: string, times: number, where: string): Promise<StepOutcome> {
@@ -567,7 +723,8 @@ export class Session {
     const y = box.y + box.height / 2;
     for (let i = 0; i < times; i++) await this.p.mouse.click(x, y);
     const record = await this.p.evaluate(readClicks, CLICKS_KEY).catch(() => null);
-    await this.afterAction();
+    const after = await this.afterAction();
+    if (after.blank) return this.blank(`${times} clicks on ${target}`);
     if (record === null) {
       return fail(`Sent ${times} clicks to ${target}, but the page reloaded before the driver could read what they did.`, 'Check the result with snapshot or db.');
     }
@@ -584,10 +741,15 @@ export class Session {
     if (record.landed === 0) {
       return fail(`${summary}.`, 'Nothing was clicked. Check that the control is enabled with expect-enabled, or look at the failure screenshot.');
     }
-    return pass(summary);
+    return pass(`${summary}; x${times} was read as ${times} clicks (quote the name if x${times} is part of it)${after.note}`);
   }
 
-  private async findField(label: string, nth: number | undefined, region: string | undefined, step: string): Promise<{ ok: true; locator: Locator; where: string } | { ok: false; outcome: StepOutcome }> {
+  private async findField(
+    label: string,
+    nth: number | undefined,
+    region: string | undefined,
+    step: string,
+  ): Promise<{ ok: true; locator: Locator; where: string; name: string } | { ok: false; outcome: StepOutcome }> {
     const scoped = await this.scoping(region, this.options.timeoutMs);
     if (!scoped.ok) return scoped;
     const found = await findOne(this.p, label, fieldFinder, this.options.timeoutMs, { nth, scopes: scoped.scopes });
@@ -599,7 +761,12 @@ export class Session {
         outcome: fail(notFound(found, `you can type in has the label ${quote(label)} in`, near), 'Run snapshot to see the field labels, then use the exact one.'),
       };
     }
-    return { ok: true, locator: found.locator, where: `${found.where}${scoped.note}` };
+    return { ok: true, locator: found.locator, where: `${found.where}${scoped.note}`, name: await this.controlName(found.locator, found.how, label) };
+  }
+
+  private async controlName(locator: Locator, how: Tier['how'], asked: string): Promise<string> {
+    const name = (await accessibleName(locator)) ?? (await locator.evaluate(describeElement, undefined, { timeout: 1000 }).catch(() => quote(asked)));
+    return how === 'exact' ? name : `${name} (${how} match for ${quote(asked)})`;
   }
 
   private async textFieldProblem(locator: Locator, label: string): Promise<StepOutcome | null> {
@@ -611,50 +778,101 @@ export class Session {
     return null;
   }
 
+  private async editProblem(locator: Locator, name: string, label: string, verb: string): Promise<StepOutcome | null> {
+    if (await locator.isDisabled({ timeout: 1000 }).catch(() => false)) {
+      return fail(`${name} is disabled, so it cannot be ${verb}.`, `Check that it is disabled with: expect-disabled ${quote(label)}`);
+    }
+    if (!(await locator.isEditable({ timeout: 1000 }).catch(() => false))) {
+      return fail(`${name} is read-only, so it cannot be ${verb}.`, `Check what it holds with: expect-value ${quote(label)} <value>`);
+    }
+    return null;
+  }
+
+  private async focusProblem(locator: Locator, name: string): Promise<StepOutcome | null> {
+    await locator.focus({ timeout: this.options.timeoutMs });
+    const focused = await locator.evaluate((el) => el === document.activeElement || el.contains(document.activeElement), undefined, { timeout: 1000 }).catch(() => false);
+    if (focused) return null;
+    return fail(
+      `${name} did not take the focus (focus is on ${await this.p.evaluate(activeDescription)}), so keystrokes would land somewhere else; nothing was typed.`,
+      'Click the field first, or look at the failure screenshot for what holds the focus.',
+    );
+  }
+
+  private async readField(locator: Locator): Promise<{ value: string; unreadable: boolean } | null> {
+    return locator.evaluate(fieldValue, undefined, { timeout: 1000 }).catch(() => null);
+  }
+
   private async fill(label: string, value: string, nth: number | undefined, region: string | undefined): Promise<StepOutcome> {
     const field = await this.findField(label, nth, region, 'fill');
     if (!field.ok) return field.outcome;
-    const problem = await this.textFieldProblem(field.locator, label);
+    const problem = (await this.textFieldProblem(field.locator, label)) ?? (await this.editProblem(field.locator, field.name, label, 'filled'));
     if (problem !== null) return problem;
     await field.locator.fill(value, { timeout: this.options.timeoutMs });
-    await this.afterAction();
-    const now = await field.locator.inputValue().catch(() => value);
-    return pass(`${quote(label)} holds ${quote(now)} in ${field.where}`);
+    const after = await this.afterAction();
+    if (after.blank) return this.blank(`filling ${field.name}`);
+    const read = await this.readField(field.locator);
+    if (read === null || read.unreadable) {
+      return fail(`Filled ${field.name} with ${quote(value)}, but could not read the field back${read?.unreadable ? ': it shows something that is not a number' : ''}.`, `Check what it holds with: expect-value ${quote(label)} ${quote(value)}`);
+    }
+    if (read.value !== value) {
+      return fail(
+        `Filled ${field.name} with ${quote(value)}, but the field changed the text to ${quote(read.value)}.`,
+        `If that is expected, check it with: expect-value ${quote(label)} ${quote(read.value)}`,
+      );
+    }
+    return pass(`${field.name} holds ${quote(read.value)} in ${field.where}${after.note}`);
   }
 
   private async typeInto(label: string, text: string, nth: number | undefined, region: string | undefined): Promise<StepOutcome> {
     const field = await this.findField(label, nth, region, 'type');
     if (!field.ok) return field.outcome;
-    const problem = await this.textFieldProblem(field.locator, label);
+    const problem = (await this.textFieldProblem(field.locator, label)) ?? (await this.editProblem(field.locator, field.name, label, 'typed into'));
     if (problem !== null) return problem;
-    const before = await field.locator.inputValue().catch(() => '');
-    await field.locator.focus({ timeout: this.options.timeoutMs });
+    const before = (await this.readField(field.locator))?.value ?? '';
+    const unfocused = await this.focusProblem(field.locator, field.name);
+    if (unfocused !== null) return unfocused;
     if (!(await field.locator.evaluate(caretToEnd))) await this.p.keyboard.press('End');
     await this.p.keyboard.type(text);
-    await this.afterAction();
-    const now = await field.locator.inputValue().catch(() => '');
-    return pass(`typed ${quote(text)} into ${quote(label)} in ${field.where}, key by key; it held ${quote(before)} and now holds ${quote(now)}`);
+    const after = await this.afterAction();
+    if (after.blank) return this.blank(`typing into ${field.name}`);
+    const read = await this.readField(field.locator);
+    if (read === null) return fail(`Typed ${quote(text)} into ${field.name}, but could not read the field back.`, `Check what it holds with: expect-value ${quote(label)} <value>`);
+    if (read.unreadable) {
+      return pass(`typed ${quote(text)} into ${field.name} in ${field.where}, key by key; it held ${quote(before)} and now shows text that is not a number, which the browser does not give as its value${after.note}`);
+    }
+    if (read.value === before) {
+      return fail(`Typed ${quote(text)} into ${field.name}, but it still holds ${quote(before)}: the field did not take the keys.`, 'Look at the failure screenshot; the field may refuse these characters or be full.');
+    }
+    if (read.value !== `${before}${text}`) {
+      return fail(
+        `Typed ${quote(text)} into ${field.name}, which held ${quote(before)}; it now holds ${quote(read.value)}, not ${quote(`${before}${text}`)}.`,
+        `If the field is right to change the text, check it with: expect-value ${quote(label)} ${quote(read.value)}`,
+      );
+    }
+    return pass(`typed ${quote(text)} into ${field.name} in ${field.where}, key by key; it held ${quote(before)} and now holds ${quote(read.value)}${after.note}`);
   }
 
   private async clearField(label: string, nth: number | undefined, region: string | undefined): Promise<StepOutcome> {
     const field = await this.findField(label, nth, region, 'clear');
     if (!field.ok) return field.outcome;
-    const problem = await this.textFieldProblem(field.locator, label);
+    const problem = (await this.textFieldProblem(field.locator, label)) ?? (await this.editProblem(field.locator, field.name, label, 'cleared'));
     if (problem !== null) return problem;
-    const before = await field.locator.inputValue().catch(() => '');
-    await field.locator.focus({ timeout: this.options.timeoutMs });
+    const before = (await this.readField(field.locator))?.value ?? '';
+    const unfocused = await this.focusProblem(field.locator, field.name);
+    if (unfocused !== null) return unfocused;
     await field.locator.evaluate(selectAllIn);
     await this.p.keyboard.press('Backspace');
-    await this.afterAction();
-    const read = await field.locator.evaluate(fieldValue).catch(() => null);
+    const after = await this.afterAction();
+    if (after.blank) return this.blank(`clearing ${field.name}`);
+    const read = await this.readField(field.locator);
     const now = read === null || read.unreadable ? null : read.value;
     if (now !== '') {
       return fail(
-        `Selecting everything in ${quote(label)} and pressing Backspace left it holding ${quote(now ?? 'something the driver cannot read')}.`,
+        `Selecting everything in ${field.name} and pressing Backspace left it holding ${quote(now ?? 'something the driver cannot read')}.`,
         'The field may put text back on its own. Look at the failure screenshot.',
       );
     }
-    return pass(`emptied ${quote(label)} in ${field.where} with select-all and Backspace; it held ${quote(before)}`);
+    return pass(`emptied ${field.name} in ${field.where} with select-all and Backspace; it held ${quote(before)}${after.note}`);
   }
 
   private async press(key: string): Promise<StepOutcome> {
@@ -687,6 +905,7 @@ export class Session {
       const near = await namesNear(found.scopes, ['combobox', 'listbox', 'radiogroup', 'tablist'], label);
       return fail(notFound(found, `you can choose in has the label ${quote(label)} in`, near), 'Run snapshot to see the labels, then use the exact one.');
     }
+    const control = await this.controlName(found.locator, found.how, label);
     const kind = await found.locator.evaluate(choiceKind);
     const noOption = (names: string[]) =>
       fail(
@@ -703,8 +922,9 @@ export class Session {
           : undefined);
       if (chosen === undefined) return noOption(names);
       await found.locator.selectOption({ label: chosen }, { timeout: this.options.timeoutMs });
-      await this.afterAction();
-      return pass(`chose ${quote(chosen)} in ${quote(label)}${scoped.inText}`);
+      const after = await this.afterAction();
+      if (after.blank) return this.blank(`choosing ${quote(chosen)} in ${control}`);
+      return pass(`chose ${quote(chosen)} in ${control}${scoped.inText}${after.note}`);
     }
     if (kind === 'radio' || kind === 'tab' || kind === 'listbox') {
       const role = kind === 'listbox' ? 'option' : kind;
@@ -712,8 +932,9 @@ export class Session {
       if (Array.isArray(target)) return noOption(target);
       const name = (await accessibleName(target)) ?? (await target.evaluate(describeElement));
       await target.click({ timeout: this.options.timeoutMs });
-      await this.afterAction();
-      return pass(`chose ${name} in ${quote(label)}${scoped.inText}`);
+      const after = await this.afterAction();
+      if (after.blank) return this.blank(`choosing ${name} in ${control}`);
+      return pass(`chose ${name} in ${control}${scoped.inText}${after.note}`);
     }
     await found.locator.click({ timeout: this.options.timeoutMs });
     await this.p.getByRole('option').filter({ visible: true }).first().waitFor({ timeout: this.options.timeoutMs }).catch(() => undefined);
@@ -724,8 +945,9 @@ export class Session {
     }
     const name = (await accessibleName(target)) ?? (await target.evaluate(describeElement));
     await target.click({ timeout: this.options.timeoutMs });
-    await this.afterAction();
-    return pass(`chose ${name} in ${quote(label)}${scoped.inText}`);
+    const after = await this.afterAction();
+    if (after.blank) return this.blank(`choosing ${name} in ${control}`);
+    return pass(`chose ${name} in ${control}${scoped.inText}${after.note}`);
   }
 
   private async drop(label: string, files: readonly string[], fileBase: string, nth: number | undefined, region: string | undefined): Promise<StepOutcome> {
@@ -734,6 +956,13 @@ export class Session {
     const scoped = await this.scoping(region, this.options.timeoutMs);
     if (!scoped.ok) return scoped.outcome;
     const via = '(a file input, not drag-and-drop)';
+    const handTo = async (input: Locator, how: string): Promise<StepOutcome> => {
+      const inputName = await input.evaluate(fileInputName, undefined, { timeout: 1000 }).catch(() => 'file input');
+      await input.setInputFiles(paths, { timeout: this.options.timeoutMs });
+      const after = await this.afterAction();
+      if (after.blank) return this.blank(`handing ${names} to ${inputName}`);
+      return pass(`handed ${names} to ${inputName}${how}${scoped.inText} ${via}${after.note}`);
+    };
     const direct = await findOne(
       this.p,
       label,
@@ -741,11 +970,7 @@ export class Session {
       0,
       { visibleOnly: false, nth, scopes: scoped.scopes },
     );
-    if (direct.kind === 'one') {
-      await direct.locator.setInputFiles(paths, { timeout: this.options.timeoutMs });
-      await this.afterAction();
-      return pass(`handed ${names} to the file input ${quote(label)}${scoped.inText} ${via}`);
-    }
+    if (direct.kind === 'one') return handTo(direct.locator, direct.how === 'exact' ? '' : ` (${direct.how} match for ${quote(label)})`);
     const named = await findOne(
       this.p,
       label,
@@ -753,34 +978,33 @@ export class Session {
       this.options.timeoutMs,
       { nth, scopes: scoped.scopes },
     );
-    if (named.kind === 'one') {
-      const nearby = named.locator.locator('xpath=ancestor-or-self::*[.//input[@type="file"]][1]').locator('input[type="file"]');
-      if ((await nearby.count()) > 0) {
-        await nearby.first().setInputFiles(paths, { timeout: this.options.timeoutMs });
-        await this.afterAction();
-        return pass(`handed ${names} to the file input beside ${quote(label)}${scoped.inText} ${via}`);
-      }
-      const chooser = this.p.waitForEvent('filechooser', { timeout: 3_000 }).catch(() => null);
-      await named.locator.click({ timeout: this.options.timeoutMs });
-      const opened = await chooser;
-      if (opened !== null) {
-        await opened.setFiles(paths);
-        await this.afterAction();
-        return pass(`handed ${names} to the file picker ${quote(label)} opened${scoped.inText} (a file picker, not drag-and-drop)`);
-      }
-      return fail(`${quote(label)} has no file input beside it and opened no file picker.`, 'Run snapshot to find the browse button or drop area, then use its name.');
-    }
-    if (region === undefined) {
-      const inputs = this.p.locator('input[type="file"]');
-      if ((await inputs.count()) === 1) {
-        await inputs.setInputFiles(paths, { timeout: this.options.timeoutMs });
-        await this.afterAction();
-        return pass(`handed ${names} to the only file input on the page (nothing is named ${quote(label)}) ${via}`);
-      }
-    }
     if (named.kind === 'many' || named.kind === 'too-few') return ambiguous(named, label, 'drop');
+    if (named.kind === 'none') {
+      const known = await this.p.evaluate(fileInputsOnPage).catch(() => [] as string[]);
+      return fail(
+        `Nothing that takes files is named ${quote(label)} in ${named.where}.${known.length > 0 ? ` The file inputs here: ${known.join('; ')}.` : ' There is no file input here.'}`,
+        'Use the name of one of those inputs or the drop area that holds it; run snapshot to see the names.',
+      );
+    }
+    const area = await this.controlName(named.locator, named.how, label);
+    const inside = named.locator.locator('input[type="file"]');
+    if ((await inside.count()) > 0) return handTo(inside.first(), ` inside ${area}`);
+    const labelled = named.locator.locator('xpath=ancestor-or-self::label[1]');
+    if ((await labelled.count()) > 0) {
+      const control = labelled.locator('input[type="file"]');
+      if ((await control.count()) > 0) return handTo(control.first(), ` in the same label as ${area}`);
+    }
+    const chooser = this.p.waitForEvent('filechooser', { timeout: 3_000 }).catch(() => null);
+    await named.locator.click({ timeout: this.options.timeoutMs });
+    const opened = await chooser;
+    if (opened !== null) {
+      await opened.setFiles(paths);
+      const after = await this.afterAction();
+      if (after.blank) return this.blank(`handing ${names} to the file picker ${area} opened`);
+      return pass(`handed ${names} to the file picker ${area} opened${scoped.inText} (a file picker, not drag-and-drop)${after.note}`);
+    }
     return fail(
-      `Nothing that takes files is named ${quote(label)} in ${named.where}.`,
+      `${area} holds no file input and opened no file picker when clicked, so it does not take files.`,
       'Run snapshot to find the browse button or drop area, then use its name.',
     );
   }
@@ -788,9 +1012,10 @@ export class Session {
   private async dragFiles(label: string, files: readonly string[], fileBase: string, nth: number | undefined, region: string | undefined): Promise<StepOutcome> {
     const paths = files.map((f) => path.resolve(fileBase, f));
     const total = paths.reduce((sum, file) => sum + statSync(file).size, 0);
-    if (total > MAX_DROP_BYTES) {
+    const cap = this.options.maxDropBytes ?? MAX_DROP_BYTES;
+    if (total > cap) {
       return fail(
-        `The files add up to ${grouped(Math.round(total / 1024))} KB, more than the ${MAX_DROP_BYTES / 1024 / 1024} MB drag-and-drop can carry into the page.`,
+        `The files add up to ${grouped(Math.round(total / 1024))} KB, more than the ${grouped(Math.round(cap / 1024))} KB drag-and-drop can carry into the page.`,
         'Drop smaller files, or use drop without --drag to hand them to the file input.',
       );
     }
@@ -815,6 +1040,8 @@ export class Session {
       base64: readFileSync(file).toString('base64'),
     }));
     const result = await found.locator.evaluate(dragDrop, payload);
+    const after = result.accepted && result.handled ? await this.afterAction() : { blank: false, note: '' };
+    if (after.blank) return this.blank(`dropping files on ${area}`);
     const names = payload.map((f) => f.name).join(', ');
     if (!result.accepted) {
       return fail(
@@ -828,38 +1055,65 @@ export class Session {
         'This is a finding in the app: its drop handler should call preventDefault.',
       );
     }
-    await this.afterAction();
-    return pass(`dropped ${names} on ${area}${scoped.inText} with drag-and-drop events (dragenter, dragover accepted, drop handled), so the app's own drop handler ran`);
+    return pass(`dropped ${names} on ${area}${scoped.inText} with drag-and-drop events (dragenter, dragover accepted, drop handled), so the app's own drop handler ran${after.note}`);
   }
 
-  private async textSeen(text: string, scope: Scope | null): Promise<TextSeen> {
-    const root = scope?.root ?? this.p.locator('body');
-    if (scope !== null && (await root.count().catch(() => 0)) === 0) {
-      return { state: 'unreadable', sample: '', reason: `${scope.label} went away (the page drew it again)` };
+  private async lookFor(text: string, target: TextTarget): Promise<TextLook> {
+    let root: Locator;
+    let mode: 'default' | 'full' | 'region';
+    let label: string;
+    if (target.kind === 'region') {
+      root = target.scope.root;
+      mode = 'region';
+      label = target.scope.label;
+      if ((await root.count().catch(() => 0)) === 0) return { ok: false, reason: `${label} went away (the page drew it again)` };
+    } else {
+      const [top] = target.kind === 'default' ? await scopesOf(this.p) : [null];
+      if (top !== null && top.kind === 'dialog' && top.modal) {
+        root = top.root;
+        mode = 'full';
+        label = top.label;
+      } else {
+        root = this.p.locator('body');
+        mode = target.kind;
+        label = target.kind === 'full' ? 'the whole page' : 'the page outside the sidebar';
+      }
     }
-    const element = root.getByText(text).or(root.getByLabel(text)).filter({ visible: true }).and(root.locator(':not(option):not(select)'));
-    const count = await element.count().catch(() => null);
-    if (count === null) return { state: 'unreadable', sample: '', reason: 'the page could not be searched' };
-    if (count > 0) {
-      const sample = await element.first().innerText({ timeout: 1000 }).catch(() => text);
-      return { state: 'element', sample: sample.replace(/\s+/g, ' ').trim().slice(0, 80), reason: '' };
+    const probe = await root.evaluate(textProbe, { needle: text, mode, styleId: FORCE_STYLE }, { timeout: 2000 }).catch(() => null);
+    if (probe === null) return { ok: false, reason: mode === 'region' ? `${label} went away (the page drew it again)` : 'the page could not be searched' };
+    const lines = new Map<TextFound, string>();
+    let snapshot: string | null = null;
+    const found: TextFound[] = [];
+    for (const item of probe.found) {
+      if (!item.crosses) {
+        found.push(item);
+        continue;
+      }
+      snapshot ??= collapseChoices(await root.ariaSnapshot({ timeout: 2000 }).catch(() => ''));
+      const line = snapshotLinesWith(snapshot, item.exact ? text : item.matched, item.exact)[0];
+      if (line === undefined) continue;
+      lines.set(item, line.slice(0, 120));
+      found.push(item);
     }
-    const raw = await root.ariaSnapshot({ timeout: 2000 }).catch(() => null);
-    if (raw === null) return { state: 'unreadable', sample: '', reason: 'the page could not be read as a snapshot' };
-    const lines = snapshotLinesWith(collapseChoices(raw), text);
-    if (lines.length > 0) return { state: 'line', sample: lines[0].slice(0, 120), reason: '' };
-    return { state: 'absent', sample: '', reason: '' };
+    return { ok: true, probe, found, label, lines };
   }
 
-  private async watchText(text: string, region: string | undefined, timeoutMs: number, done: (seen: TextSeen) => boolean): Promise<{ ok: true; seen: TextSeen; scoped: Extract<Scoping, { ok: true }> } | { ok: false; outcome: StepOutcome }> {
+  private async watchText(
+    text: string,
+    region: string | undefined,
+    target: 'default' | 'full',
+    timeoutMs: number,
+    done: (look: Extract<TextLook, { ok: true }>) => boolean,
+  ): Promise<{ ok: true; look: TextLook; scoped: Extract<Scoping, { ok: true }> } | { ok: false; outcome: StepOutcome }> {
     let scoped = await this.scoping(region, timeoutMs);
     if (!scoped.ok) return scoped;
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      const seen = await this.textSeen(text, scoped.scopes?.[0] ?? null);
-      if (done(seen) || Date.now() >= deadline) return { ok: true, seen, scoped };
+      const scope = scoped.scopes?.[0];
+      const look = await this.lookFor(text, scope !== undefined ? { kind: 'region', scope } : { kind: target });
+      if ((look.ok && done(look)) || Date.now() >= deadline) return { ok: true, look, scoped };
       await this.p.waitForTimeout(TEXT_POLL_MS);
-      if (seen.state === 'unreadable' && region !== undefined) {
+      if (!look.ok && region !== undefined) {
         const again = await this.scoping(region, Math.max(0, deadline - Date.now()));
         if (!again.ok) return again;
         scoped = again;
@@ -867,38 +1121,91 @@ export class Session {
     }
   }
 
-  private async expectText(text: string, timeoutMs: number, mode: 'wait' | 'expect', region: string | undefined): Promise<StepOutcome> {
-    const watched = await this.watchText(text, region, timeoutMs, (seen) => seen.state === 'element' || seen.state === 'line');
+  private blankReason(probe: TextProbeResult, label: string): string | null {
+    if (probe.root === 'empty') return 'the page is blank: the app root holds nothing';
+    if (probe.root === 'loading') return 'the page is still loading (it shows the loading skeleton)';
+    if (probe.blank) return `${label} is blank`;
+    return null;
+  }
+
+  private async expectText(text: string, timeoutMs: number, mode: 'wait' | 'expect', region: string | undefined, full: boolean): Promise<StepOutcome> {
+    const seen = (look: Extract<TextLook, { ok: true }>) => look.found.some((f) => f.exact && SEEN.has(f.state));
+    const watched = await this.watchText(text, region, full ? 'full' : 'default', timeoutMs, seen);
     if (!watched.ok) return watched.outcome;
-    const { seen, scoped } = watched;
-    if (seen.state === 'element' || seen.state === 'line') {
-      const line = seen.state === 'line' ? `, on the printed line: ${seen.sample}` : '';
-      return pass(`found ${quote(text)}${scoped.inText}${scoped.note}${line}`);
+    const { look, scoped } = watched;
+    const later = mode === 'wait' ? 'Check the wording, or raise --timeout if the page is slow.' : 'Check the wording in the snapshot below. If the text arrives later, use wait-text.';
+    if (!look.ok) {
+      return fail(`${quote(text)} is not shown${scoped.inText} after ${seconds(timeoutMs)} (at ${this.where()}). The driver could not look: ${look.reason}.`, later);
     }
-    const why = seen.state === 'unreadable' ? ` The driver could not look: ${seen.reason}.` : '';
-    return fail(
-      `${quote(text)} is not shown${scoped.inText} after ${seconds(timeoutMs)} (at ${this.where()}).${why}`,
-      mode === 'wait'
-        ? 'Check the wording in the snapshot below, or raise --timeout if the page is slow.'
-        : 'Check the wording in the snapshot below. If the text arrives later, use wait-text.',
-    );
+    const inScope = scoped.inText !== '' ? scoped.inText : ` in ${look.label}`;
+    const hit = look.found.find((f) => f.exact && SEEN.has(f.state));
+    if (hit !== undefined) {
+      const line = look.lines.get(hit);
+      const across = line !== undefined ? `, across elements, on the printed line: ${line}` : '';
+      const loading = look.probe.root === 'loading' ? '; the page was still loading' : '';
+      return pass(`found ${quote(text)} ${foundPlace(hit, look.label)}${scoped.note}${across}${foundNotes(hit)}${loading}`);
+    }
+    const unseen = look.found.find((f) => f.exact);
+    if (unseen !== undefined) {
+      return fail(
+        `${quote(text)} is present ${foundPlace(unseen, look.label)}, but a person cannot see it: ${unseen.reason}.`,
+        'If the text should show, this is a real finding; look at the failure screenshot.',
+        undefined,
+        look.found.slice(1, 6).map((f) => `also ${f.exact ? '' : `as "${f.matched}" `}${foundPlace(f, look.label)}: ${f.state}${f.reason !== '' ? ` (${f.reason})` : ''}`),
+      );
+    }
+    const loose = look.found[0];
+    if (loose !== undefined) {
+      return fail(
+        `${quote(text)} is not shown${scoped.inText} as whole words in that case; the page shows ${quote(loose.matched)} ${foundPlace(loose, look.label)}${loose.state === 'drawn' ? '' : ` (${loose.reason})`}.`,
+        'Text checks match whole words in the case given. If that is the text you mean, write it exactly as shown.',
+      );
+    }
+    const blank = this.blankReason(look.probe, look.label);
+    if (blank !== null) return fail(`Could not look for ${quote(text)}${scoped.inText}: ${blank}, after ${seconds(timeoutMs)} (at ${this.where()}).`, 'Look at the failure screenshot; if the app is slow to start, raise --timeout.');
+    if (region === undefined && !full) {
+      const wide = await this.lookFor(text, { kind: 'full' });
+      const elsewhere = wide.ok ? wide.found.find((f) => f.exact && SEEN.has(f.state)) : undefined;
+      if (elsewhere !== undefined) {
+        return fail(
+          `${quote(text)} is not shown ${look.label === 'the page outside the sidebar' ? 'outside the sidebar' : `in ${look.label}`}; it is shown ${foundPlace(elsewhere, 'the page')}.`,
+          `To check it there, add full after the quoted text: ${mode === 'wait' ? 'wait-text' : 'expect-text'} ${quote(text)} full`,
+        );
+      }
+    }
+    return fail(`${quote(text)} is not shown${inScope} after ${seconds(timeoutMs)} (at ${this.where()}).`, later);
   }
 
   private async expectNoText(text: string, region: string | undefined): Promise<StepOutcome> {
-    const watched = await this.watchText(text, region, this.expectMs, (seen) => seen.state === 'absent');
+    const gone = (look: Extract<TextLook, { ok: true }>) =>
+      !look.found.some((f) => NOT_SURE_GONE.has(f.state)) && this.blankReason(look.probe, look.label) === null;
+    const watched = await this.watchText(text, region, 'full', this.expectMs, gone);
     if (!watched.ok) return watched.outcome;
-    const { seen, scoped } = watched;
-    if (seen.state === 'absent') return pass(`${quote(text)} is not shown${scoped.inText}${scoped.note}`);
-    if (seen.state === 'unreadable') {
+    const { look, scoped } = watched;
+    if (!look.ok) {
+      return fail(`The driver cannot say ${quote(text)} is gone${scoped.inText}: ${look.reason}, for ${seconds(this.expectMs)}.`, 'Run the step again once the page has settled, or check with snapshot.');
+    }
+    const visible = look.found.find((f) => NOT_SURE_GONE.has(f.state));
+    if (visible !== undefined) {
+      const as = visible.exact ? '' : ` as ${quote(visible.matched)}`;
+      const how =
+        visible.state === 'unsure'
+          ? `; a person may still see it: ${visible.reason}`
+          : visible.state === 'drawn'
+            ? ''
+            : `; ${visible.reason}`;
       return fail(
-        `The driver cannot say ${quote(text)} is gone${scoped.inText}: ${seen.reason}, for ${seconds(this.expectMs)}.`,
-        'Run the step again once the page has settled, or check with snapshot.',
+        `${quote(text)} is still shown${as} ${foundPlace(visible, look.label)} after ${seconds(this.expectMs)} (at ${this.where()})${how}.`,
+        'expect-no-text fails on any case and on part of a word. If the page is right to show it, change the step or point at a region with in; if not, this is a real finding.',
       );
     }
-    return fail(
-      `${quote(text)} is still shown${scoped.inText} after ${seconds(this.expectMs)}, in ${quote(seen.sample)} (at ${this.where()}).`,
-      'If the page is right to show it, change the step; if not, this is a real finding.',
-    );
+    const blank = this.blankReason(look.probe, look.label);
+    if (blank !== null) {
+      return fail(`Could not look for ${quote(text)}${scoped.inText}: ${blank}, after ${seconds(this.expectMs)} (at ${this.where()}).`, 'A blank or loading page shows no text at all, so it proves nothing. Look at the failure screenshot.');
+    }
+    const hidden = look.found[0];
+    const note = hidden !== undefined ? `; it is present but not visible: ${hidden.reason} (${hidden.what})` : '';
+    return pass(`${quote(text)} is not shown in ${look.label}${scoped.note}${note}`);
   }
 
   private async expectUrl(expected: string): Promise<StepOutcome> {
@@ -915,51 +1222,85 @@ export class Session {
     return fail(`The address is ${now}, not ${expected}, after ${seconds(this.expectMs)}.`, 'Check where the last click leads, or open the route directly.');
   }
 
+  private async wholeNameMissing(found: Extract<Found, { kind: 'none' }>, name: string, finder: Finder, scopes: Scope[] | undefined, what: string, roles: readonly string[]): Promise<StepOutcome> {
+    const partial = await partialCandidates(this.p, name, finder, scopes);
+    if (partial.length > 0) {
+      return fail(
+        `Nothing ${what} is named exactly ${quote(name)} in ${found.where}; expect- steps take the whole name, in any case. Names that hold it: ${partial.join('; ')}.`,
+        'Use the whole name as snapshot prints it.',
+      );
+    }
+    const near = await namesNear(found.scopes, roles, name);
+    return fail(notFound(found, `${what} is named ${quote(name)} in`, near), 'Run snapshot to see the names and states, then use the exact name.');
+  }
+
   private async expectState(kind: StateCheck, name: string, nth: number | undefined, region: string | undefined): Promise<StepOutcome> {
     const scoped = await this.scoping(region, this.expectMs);
     if (!scoped.ok) return scoped.outcome;
     const checkable = kind === 'expect-checked' || kind === 'expect-unchecked';
-    const found = await findOne(this.p, name, checkable ? checkableFinder : controlFinder, this.expectMs, { nth, scopes: scoped.scopes });
+    const finder = checkable ? checkableFinder : controlFinder;
+    const found = await findOne(this.p, name, finder, this.expectMs, { nth, scopes: scoped.scopes, wholeName: true });
     if (found.kind === 'many' || found.kind === 'too-few') return ambiguous(found, name, kind);
     if (found.kind === 'none') {
       const roles = checkable ? ['checkbox', 'radio', 'switch'] : [...CLICKABLE_ROLES, ...FIELD_ROLES];
-      const near = await namesNear(found.scopes, roles, name);
-      return fail(
-        notFound(found, `${checkable ? 'that can be ticked' : 'you can use'} is named ${quote(name)} in`, near),
-        'Run snapshot to see the names and states, then use the exact name.',
-      );
+      return this.wholeNameMissing(found, name, finder, scoped.scopes, checkable ? 'that can be ticked' : 'you can use', roles);
     }
-    const target = (await accessibleName(found.locator)) ?? (await found.locator.evaluate(describeElement));
+    const target = await this.controlName(found.locator, found.how, name);
     const where = `${found.where}${scoped.note}`;
-    const want = kind === 'expect-checked' ? 'checked' : kind === 'expect-unchecked' ? 'unchecked' : kind === 'expect-disabled' ? 'disabled' : 'enabled';
-    const read = async (): Promise<string> => {
-      if (checkable) return found.locator.evaluate(checkedState);
-      return (await found.locator.isDisabled({ timeout: 1000 })) ? 'disabled' : 'enabled';
+    if (checkable) {
+      const want = kind === 'expect-checked' ? 'checked' : 'unchecked';
+      const deadline = Date.now() + this.expectMs;
+      let state = await found.locator.evaluate(checkedState);
+      while (state !== want && state !== 'not checkable' && Date.now() < deadline) {
+        await this.p.waitForTimeout(POLL_MS);
+        state = await found.locator.evaluate(checkedState);
+      }
+      if (state === 'not checkable') return fail(`${target} in ${where} cannot be ticked or unticked: it has no checked state.`, 'Use expect-value or expect-text for this control.');
+      if (state !== want) return fail(`${target} in ${where} is ${state}, not ${want}, after ${seconds(this.expectMs)}.`, 'If the app is right, change the step; if not, this is a real finding.');
+      return pass(`${target} is ${want} in ${where}`);
+    }
+    const read = async (): Promise<Usability> => {
+      await found.locator.scrollIntoViewIfNeeded({ timeout: 1000 }).catch(() => undefined);
+      return found.locator.evaluate(usabilityProbe, undefined, { timeout: 1000 }).catch((): Usability => ({ control: true, disabled: false, blocked: 'it went away while being checked' }));
     };
+    const want = kind === 'expect-disabled' ? 'disabled' : 'enabled';
+    const settledOn = (u: Usability) => (want === 'disabled' ? u.disabled : !u.disabled && u.blocked === null);
     const deadline = Date.now() + this.expectMs;
-    let state = await read();
-    while (state !== want && state !== 'not checkable' && Date.now() < deadline) {
+    let usable = await read();
+    if (!usable.control) {
+      return fail(`${target} in ${where} is not a control, so it has no enabled or disabled state.`, 'Point at the button, link or field itself; run snapshot to see the names.');
+    }
+    while (!settledOn(usable) && Date.now() < deadline) {
       await this.p.waitForTimeout(POLL_MS);
-      state = await read();
+      usable = await read();
     }
-    if (state === 'not checkable') return fail(`${target} in ${where} cannot be ticked or unticked.`, 'Use expect-value or expect-text for this control.');
-    if (state !== want) {
-      return fail(`${target} in ${where} is ${state}, not ${want}, after ${seconds(this.expectMs)}.`, 'If the app is right, change the step; if not, this is a real finding.');
+    if (want === 'disabled') {
+      if (usable.disabled) return pass(`${target} is marked disabled in ${where}`);
+      const blocked = usable.blocked !== null ? `, though a person cannot use it now: ${usable.blocked}` : '';
+      return fail(`${target} in ${where} is not marked disabled (neither disabled nor aria-disabled) after ${seconds(this.expectMs)}${blocked}.`, 'If the app is right, change the step; if not, this is a real finding.');
     }
-    return pass(`${target} is ${want} in ${where}`);
+    if (usable.disabled) return fail(`${target} in ${where} is marked disabled, not enabled, after ${seconds(this.expectMs)}.`, 'If the app is right, change the step; if not, this is a real finding.');
+    if (usable.blocked !== null) {
+      return fail(`${target} in ${where} is not marked disabled, but a person cannot use it: ${usable.blocked}, after ${seconds(this.expectMs)}.`, 'Look at the failure screenshot to see what is in the way.');
+    }
+    return pass(`${target} is enabled in ${where}: not marked disabled, not inert, it takes pointer events and nothing covers it`);
   }
 
-  private async findValueField(label: string, nth: number | undefined, region: string | undefined, step: string): Promise<{ ok: true; locator: Locator; where: string } | { ok: false; outcome: StepOutcome }> {
+  private async findValueField(
+    label: string,
+    nth: number | undefined,
+    region: string | undefined,
+    step: string,
+  ): Promise<{ ok: true; locator: Locator; where: string; name: string } | { ok: false; outcome: StepOutcome }> {
     const scoped = await this.scoping(region, this.expectMs);
     if (!scoped.ok) return scoped;
     const finder: Finder = (root, tier) => fieldFinder(root, tier).or(byRoles(root, CHOICE_ROLES, tier));
-    const found = await findOne(this.p, label, finder, this.expectMs, { nth, scopes: scoped.scopes });
+    const found = await findOne(this.p, label, finder, this.expectMs, { nth, scopes: scoped.scopes, wholeName: true });
     if (found.kind === 'many' || found.kind === 'too-few') return { ok: false, outcome: ambiguous(found, label, step) };
     if (found.kind === 'none') {
-      const near = await namesNear(found.scopes, ['textbox', 'spinbutton', 'searchbox', 'combobox'], label);
-      return { ok: false, outcome: fail(notFound(found, `with a value has the label ${quote(label)} in`, near), 'Run snapshot to see the field labels, then use the exact one.') };
+      return { ok: false, outcome: await this.wholeNameMissing(found, label, finder, scoped.scopes, 'with a value', ['textbox', 'spinbutton', 'searchbox', 'combobox']) };
     }
-    return { ok: true, locator: found.locator, where: `${found.where}${scoped.note}` };
+    return { ok: true, locator: found.locator, where: `${found.where}${scoped.note}`, name: await this.controlName(found.locator, found.how, label) };
   }
 
   private async expectValue(label: string, value: string, nth: number | undefined, region: string | undefined): Promise<StepOutcome> {
@@ -974,12 +1315,12 @@ export class Session {
     }
     const shownValue = now.kind === 'select' ? `${quote(now.label)} (option value ${quote(now.value)})` : quote(now.value);
     if (now.unreadable) {
-      return fail(`${quote(label)} in ${field.where} shows something that is not a number, which the browser does not give as its value.`, 'Look at the failure screenshot to see what the box shows.');
+      return fail(`${field.name} in ${field.where} shows something that is not a number, which the browser does not give as its value.`, 'Look at the failure screenshot to see what the box shows.');
     }
     if (!matches(now)) {
-      return fail(`${quote(label)} in ${field.where} holds ${shownValue}, not ${quote(value)}, after ${seconds(this.expectMs)}.`, 'If the app is right, change the step; if not, this is a real finding.');
+      return fail(`${field.name} in ${field.where} holds ${shownValue}, not ${quote(value)}, after ${seconds(this.expectMs)}.`, 'If the app is right, change the step; if not, this is a real finding.');
     }
-    return pass(`${quote(label)} holds ${shownValue} in ${field.where}`);
+    return pass(`${field.name} holds ${shownValue} in ${field.where}`);
   }
 
   private async expectEmpty(label: string, nth: number | undefined, region: string | undefined): Promise<StepOutcome> {
@@ -987,7 +1328,7 @@ export class Session {
     if (!field.ok) return field.outcome;
     let now = await field.locator.evaluate(fieldValue);
     if (now.kind === 'other') {
-      return fail(`${quote(label)} in ${field.where} is not a text field or a native choice box, so the driver cannot tell whether it is empty.`, `Check what it shows with: expect-value ${quote(label)} <text>`);
+      return fail(`${field.name} in ${field.where} is not a text field or a native choice box, so the driver cannot tell whether it is empty.`, `Check what it shows with: expect-value ${quote(label)} <text>`);
     }
     const deadline = Date.now() + this.expectMs;
     while ((now.value !== '' || now.unreadable) && Date.now() < deadline) {
@@ -995,12 +1336,13 @@ export class Session {
       now = await field.locator.evaluate(fieldValue);
     }
     if (now.unreadable) {
-      return fail(`${quote(label)} in ${field.where} is not empty: it shows something that is not a number, which the browser does not give as its value.`, 'Look at the failure screenshot to see what the box shows.');
+      return fail(`${field.name} in ${field.where} is not empty: it shows something that is not a number, which the browser does not give as its value.`, 'Look at the failure screenshot to see what the box shows.');
     }
     if (now.value !== '') {
-      return fail(`${quote(label)} in ${field.where} holds ${quote(now.kind === 'select' ? now.label : now.value)}, not nothing, after ${seconds(this.expectMs)}.`, 'If the app is right, change the step; if not, this is a real finding.');
+      return fail(`${field.name} in ${field.where} holds ${quote(now.kind === 'select' ? now.label : now.value)}, not nothing, after ${seconds(this.expectMs)}.`, 'If the app is right, change the step; if not, this is a real finding.');
     }
-    return pass(`${quote(label)} is empty in ${field.where}`);
+    if (now.kind === 'select' && now.label !== '') return pass(`${field.name} has an empty value in ${field.where}: it shows ${quote(now.label)} (empty value)`);
+    return pass(`${field.name} is empty in ${field.where}`);
   }
 
   private async expectContrast(text: string, ratio: number | null, region: string | undefined): Promise<StepOutcome> {
@@ -1035,25 +1377,27 @@ export class Session {
     await this.quiet(QUIET_CAP_MS);
     const result = await this.p.evaluate(sidewaysProbe);
     const size = `${result.width} px wide`;
+    const offender = (box: { worst: { what: string; px: number } | null }) =>
+      box.worst === null ? '' : box.worst.what.endsWith('sets the page width') ? `; ${box.worst.what}, ${box.worst.px} px past the window` : `; the widest thing in it is ${box.worst.what}, ${box.worst.px} px past its right edge`;
     const details: string[] = [];
-    for (const scroller of result.scrollers) {
-      details.push(
-        `${scroller.where} can scroll sideways by ${scroller.px} px${scroller.worst ? `; the widest thing in it is ${scroller.worst.what}, ${scroller.worst.px} px past its right edge` : ''}`,
-      );
-    }
+    for (const scroller of result.scrollers) details.push(`${scroller.where} can scroll sideways by ${scroller.px} px${offender(scroller)}`);
+    for (const box of result.clipped) details.push(`${box.where} hides ${box.px} px of content past its right edge (overflow hidden)${offender(box)}`);
     for (const cut of result.cutOff.slice(0, 12)) details.push(`${cut.what} is cut off by the right edge of the window by ${cut.px} px`);
     if (result.cutOff.length > 12) details.push(`and ${result.cutOff.length - 12} more things are cut off`);
     const inner = result.inner.map((box) => `${box.what} scrolls sideways inside its own box by ${box.px} px (allowed: a box meant to scroll, and it fits in the window)`);
-    if (result.scrollers.length > 0 || result.cutOff.length > 0) {
-      const first = result.scrollers[0];
-      const headline = first
-        ? `${first.where} can scroll sideways by ${first.px} px at ${size}${first.worst ? `; the worst offender is ${first.worst.what}, ${first.worst.px} px past the edge` : ''}`
-        : `${result.cutOff[0].what} is cut off by the right edge of the window by ${result.cutOff[0].px} px at ${size}`;
+    if (details.length > 0) {
+      const scroller = result.scrollers[0];
+      const box = result.clipped[0];
+      const headline = scroller
+        ? `${scroller.where} can scroll sideways by ${scroller.px} px at ${size}${scroller.worst ? `; the worst offender is ${scroller.worst.what}, ${scroller.worst.px} px past the edge` : ''}`
+        : box
+          ? `${box.where} hides ${box.px} px of content past its right edge (overflow hidden) at ${size}${box.worst ? `; the worst offender is ${box.worst.what}, ${box.worst.px} px past the edge` : ''}`
+          : `${result.cutOff[0].what} is cut off by the right edge of the window by ${result.cutOff[0].px} px at ${size}`;
       const more = details.length > 1 ? ` (${details.length - 1} more listed below)` : '';
-      return fail(`${headline}${more}.`, 'Make the offender wrap or shrink, or put it in a box that scrolls sideways on its own.', undefined);
+      return fail(`${headline}${more}.`, 'Make the offender wrap or shrink, or put it in a box that scrolls sideways on its own; hiding the overflow only hides the problem.', undefined, details.slice(1));
     }
     const innerNote = inner.length > 0 ? `; ${inner.length} ${inner.length === 1 ? 'box scrolls' : 'boxes scroll'} sideways inside ${inner.length === 1 ? 'itself' : 'themselves'}, listed below` : '';
-    return pass(`nothing scrolls sideways at ${size}: ${result.checked.join(', ')} fit, and nothing shown passes the right edge${innerNote}`, inner.length > 0 ? inner : undefined);
+    return pass(`nothing scrolls sideways at ${size}: ${result.checked.join(', ')} fit, nothing is hidden past a right edge, and nothing shown passes the right edge of the window${innerNote}`, inner.length > 0 ? inner : undefined);
   }
 
   async snapshotText(scope: 'focus' | 'full', region?: Scope): Promise<{ where: string; text: string }> {
@@ -1090,7 +1434,11 @@ export class Session {
   }
 
   private async screenshot(file: string, full: boolean): Promise<StepOutcome> {
-    const target = path.isAbsolute(file) ? file : path.join(this.options.out, file);
+    const out = path.resolve(this.options.out);
+    const target = path.resolve(out, file);
+    if (!target.startsWith(`${out}${path.sep}`)) {
+      return fail(`Screenshots are saved in the evidence folder, and ${file} points outside it.`, 'Give a file name or a sub-folder, such as: screenshot shots/monthly.png');
+    }
     mkdirSync(path.dirname(target), { recursive: true });
     await this.quiet(QUIET_CAP_MS);
     const type = /\.jpe?g$/i.test(target) ? 'jpeg' : 'png';
@@ -1138,11 +1486,14 @@ export class Session {
         'Take screenshot without full for the window, or snapshot in "<region>" to read that part as text.',
       );
     }
-    await this.p.screenshot({ path: target, type, fullPage: true });
+    try {
+      await this.p.screenshot({ path: target, type, fullPage: true });
+    } finally {
+      await restore();
+    }
     const size = imageSize(readFileSync(target));
     const expectedHeight = Math.max(height, extent.documentHeight);
-    await restore();
-    if (size === null || size.height + 1 < expectedHeight || size.width + 1 < original.width) {
+    if (smallerThan(size, { width: original.width, height: expectedHeight })) {
       return fail(
         `The saved image is ${size === null ? 'unreadable' : `${size.width}x${size.height} px`}, smaller than the ${original.width}x${expectedHeight} px page, so it is not the whole page.`,
         'Run the step again; if it repeats, the driver needs a fix in scripts/drive/session.ts.',
@@ -1152,7 +1503,16 @@ export class Session {
     const grew = height !== original.height ? `; the window grew to ${original.width}x${height} for the shot and is back to ${original.width}x${original.height}` : '; nothing scrolls, so the window held it all';
     const scrolled = startHidden > 0 ? `, with the ${grouped(startHidden)} px the main area scrolls` : '';
     const sideways = extent.sideways > 1 ? `; the page also scrolls ${grouped(extent.sideways)} px sideways, which the image does not show` : '';
-    return pass(`saved ${shown(target)} (${sizeOf()}): the whole page${scrolled}${grew}${sideways}`, undefined, [target]);
+    const inside = extent.sidewaysInside;
+    const widestInside = Math.max(0, ...inside.map((box) => box.hidden));
+    const insideNote =
+      inside.length > 0
+        ? `; ${inside.length} ${inside.length === 1 ? 'box scrolls' : 'boxes scroll'} sideways inside ${inside.length === 1 ? 'itself' : 'themselves'} (${inside
+            .slice(0, 4)
+            .map((box) => box.what)
+            .join(', ')}${inside.length > 4 ? ` and ${inside.length - 4} more` : ''}, up to ${grouped(widestInside)} px), which the image does not show`
+        : '';
+    return pass(`saved ${shown(target)} (${sizeOf()}): the whole page${scrolled}${grew}${sideways}${insideNote}`, undefined, [target]);
   }
 
   private async theme(scheme: 'light' | 'dark'): Promise<StepOutcome> {
@@ -1184,12 +1544,36 @@ export class Session {
     return pass(`${errors} ${errors === 1 ? 'error' : 'errors'} and ${warnings} ${warnings === 1 ? 'warning' : 'warnings'} so far${distinct}, saved ${shown(file)}`, lines, [file]);
   }
 
+  consoleSummary(): ConsoleSummary {
+    const left = appConsole(this.consoleEntries);
+    const lines = formatConsole(left);
+    const pageErrors = left.filter((e) => e.level === 'pageerror').length;
+    const errors = left.filter((e) => e.level === 'error').length;
+    const warnings = left.length - errors - pageErrors;
+    const text = `${plural(pageErrors, 'page error')}, ${plural(errors, 'error')} and ${plural(warnings, 'warning')} from the app (known shim noise left out)`;
+    return { errors, warnings, pageErrors, lines, text };
+  }
+
+  private async expectNoConsoleErrors(): Promise<StepOutcome> {
+    const summary = this.consoleSummary();
+    const bad = formatConsole(appConsole(this.consoleEntries).filter((e) => e.level !== 'warning'));
+    if (summary.errors + summary.pageErrors > 0) {
+      return fail(`The app logged ${plural(summary.pageErrors, 'page error')} and ${plural(summary.errors, 'console error')} so far.`, 'Read each error listed below; fix the cause or, if it is known shim noise, add it to scripts/drive/console-noise.ts.', undefined, bad);
+    }
+    return pass(`no page errors and no console errors so far; ${plural(summary.warnings, 'warning')} (known shim noise left out)`);
+  }
+
   private async reload(): Promise<StepOutcome> {
-    await readSavedDatabase(this.p);
+    const saved = await readSavedDatabase(this.p);
+    const saves = saved.ok
+      ? 'after pending saves settled'
+      : /not saved a database yet/.test(saved.reason)
+        ? 'with no database saved yet'
+        : 'though pending saves did not settle first (the app kept writing), so a save may have been cut off';
     this.inflight.clear();
     await this.p.reload({ waitUntil: 'domcontentloaded', timeout: this.bootMs });
     await this.settle(this.bootMs);
-    return pass(`reloaded at ${this.where()} after pending saves settled`);
+    return pass(`reloaded at ${this.where()} ${saves}`);
   }
 
   async failureEvidence(index: number): Promise<FailureEvidence> {

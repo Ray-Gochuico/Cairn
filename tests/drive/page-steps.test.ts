@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { imageSize } from '../../scripts/drive/image-size';
-import { Session, type StepOutcome } from '../../scripts/drive/session';
+import { Session, type SessionOptions, type StepOutcome } from '../../scripts/drive/session';
 import { parseStep } from '../../scripts/drive/steps';
 
 const RUN = process.env.DRIVE_E2E === '1';
@@ -19,13 +19,15 @@ function shell(body: string, head = ''): string {
   return `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;font:16px sans-serif;background:#fff;color:#111}</style>${head}</head><body><div id="root">${body}</div></body></html>`;
 }
 
-function appShell(mainBody: string): string {
+function appShell(mainBody: string, side = 'Sidebar'): string {
   return shell(
-    `<div style="display:flex;flex-direction:column;height:100vh;overflow:hidden"><div style="display:flex;flex:1;min-height:0"><aside style="width:180px;overflow-y:auto;border-right:1px solid #ccc">Sidebar</aside><div style="flex:1;min-width:0;display:flex;flex-direction:column"><header style="height:40px">Header</header><main style="flex:1;min-width:0;overflow-y:auto">${mainBody}</main></div></div></div>`,
+    `<div style="display:flex;flex-direction:column;height:100vh;overflow:hidden"><div style="display:flex;flex:1;min-height:0"><aside style="width:180px;overflow-y:auto;border-right:1px solid #ccc">${side}</aside><div style="flex:1;min-width:0;display:flex;flex-direction:column"><header style="height:40px">Header</header><main style="flex:1;min-width:0;overflow-y:auto">${mainBody}</main></div></div></div>`,
   );
 }
 
-async function open(html: string, viewport = VIEWPORT): Promise<Session> {
+const SIDEBAR = '<nav aria-label="Primary"><a href="#">Spending</a> <a href="#">Net Worth</a> <a href="#">Settings</a></nav>';
+
+async function open(html: string, viewport = VIEWPORT, extra: Partial<SessionOptions> = {}): Promise<Session> {
   if (browser === null) throw new Error('no browser');
   context = await browser.newContext({ viewport });
   page = await context.newPage();
@@ -40,6 +42,7 @@ async function open(html: string, viewport = VIEWPORT): Promise<Session> {
     timeoutMs: 2_000,
     expectMs: 1_000,
     bootMs: 5_000,
+    ...extra,
   });
 }
 
@@ -150,7 +153,9 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const session = await open(
         shell(`<div style="width:100vw;height:100vh;overflow:hidden"><header style="display:flex"><span style="flex:none;width:1100px">A very long title</span><button style="flex:none;width:80px">Save</button></header></div>`),
       );
-      expect(failed(await step(session, 'expect-no-sideways-scroll'))).toMatch(/^button "Save" is cut off by the right edge of the window by 156 px/);
+      const outcome = await step(session, 'expect-no-sideways-scroll');
+      expect(failed(outcome)).toMatch(/hides 156 px of content past its right edge \(overflow hidden\) at 1024 px wide; the worst offender is button "Save", 156 px past the edge/);
+      expect(!outcome.ok && outcome.details?.join('\n')).toMatch(/button "Save" is cut off by the right edge of the window by 156 px/);
     });
 
     it('fails when an open dialog can scroll sideways', async () => {
@@ -160,6 +165,71 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         ),
       );
       expect(failed(await step(session, 'expect-no-sideways-scroll'))).toMatch(/dialog "Review transactions" can scroll sideways by 30\d px/);
+    });
+  });
+
+  describe('expect-no-sideways-scroll, content hidden past a right edge', () => {
+    it('fails a box that hides wide content behind overflow hidden inside the window', async () => {
+      const session = await open(
+        appShell(`<div style="margin-right:24px;overflow-x:hidden"><table style="width:1800px"><tr><td>Date</td><td style="text-align:right">Amount column far right</td></tr></table></div>`),
+      );
+      expect(failed(await step(session, 'expect-no-sideways-scroll'))).toMatch(/^<div> "Date Amount column far right" hides 9\d\d px of content past its right edge \(overflow hidden\) at 1024 px wide/);
+    });
+
+    it('fails a main area that hides its overflow', async () => {
+      const session = await open(
+        shell(`<div style="display:flex;height:100vh"><aside style="width:180px">Side</aside><main style="flex:1;min-width:0;overflow:hidden;margin-right:8px"><div style="width:1400px">Wide banner <button style="float:right">Save</button></div></main></div>`),
+      );
+      expect(failed(await step(session, 'expect-no-sideways-scroll'))).toMatch(/^the main area hides 5\d\d px of content past its right edge \(overflow hidden\)/);
+    });
+
+    it('leaves deliberate one-line truncation alone', async () => {
+      const session = await open(appShell(`<p style="width:200px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">A very long account name that is cut with an ellipsis on purpose</p>`));
+      passed(await step(session, 'expect-no-sideways-scroll'));
+    });
+
+    it('lists every offender under the failure and names what sets the page width', async () => {
+      const session = await open(shell(`<div style="position:absolute;left:1100px;width:200px;height:10px;opacity:0" aria-label="Far marker"></div><div style="width:100vw;overflow:hidden"><p style="white-space:nowrap;margin:0">${'Long unbroken words '.repeat(12)}</p></div>`));
+      const outcome = await step(session, 'expect-no-sideways-scroll');
+      expect(failed(outcome)).toMatch(/^the page can scroll sideways by 276 px at 1024 px wide; the worst offender is <div> "Far marker" \(not visible\) sets the page width, 276 px past the edge \(\d+ more listed below\)/);
+      expect(!outcome.ok && outcome.details?.join('\n')).toMatch(/text "Long unbroken words[^"]*" in <p> "Long unbroken words[^"]*" is cut off by the right edge of the window by 8\d\d px/);
+    });
+  });
+
+  describe('screenshot full and boxes that scroll sideways inside themselves', () => {
+    it('says the whole-page image does not show what boxes scroll sideways', async () => {
+      const session = await open(appShell(`<div style="height:1200px"><div aria-label="Positions table" style="overflow-x:auto;width:300px"><table style="width:900px"><tr><td>Wide</td></tr></table></div></div>`));
+      expect(passed(await step(session, 'screenshot inner.png full'))).toMatch(/; 1 box scrolls sideways inside itself \(<div> "Positions table"|"Positions table".*up to 600 px\), which the image does not show/);
+    });
+  });
+
+  describe('expect-contrast refuses what it cannot measure', () => {
+    it('refuses a veil drawn over the label from inside its own element', async () => {
+      const session = await open(shell(`<button style="position:relative;background:#fff;color:#111;border:1px solid #111;padding:8px 16px">Save changes<span style="position:absolute;inset:0;background:rgba(255,255,255,0.85)"></span></button>`));
+      expect(failed(await step(session, 'expect-contrast "Save changes"'))).toMatch(/Could not measure[\s\S]*something is drawn over "Save changes"/);
+    });
+
+    it('refuses a background layer drawn at less than full opacity', async () => {
+      const session = await open(shell(`<div style="position:relative;height:40px;background:#fff"><div style="position:absolute;inset:0;background:#000;opacity:0.05"></div><p style="position:relative;margin:0;color:#888">Sibling layer text</p></div>`));
+      expect(failed(await step(session, 'expect-contrast "Sibling layer text"'))).toMatch(/Could not measure[\s\S]*a layer behind the text \(<div>\) is drawn at 5% opacity/);
+    });
+
+    it('refuses an image behind, a filter, text outside the window, nothing opaque behind, and transparent text', async () => {
+      const pixel = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+      const session = await open(
+        `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;font:16px sans-serif;color:#111}</style></head><body><div id="root">
+          <div style="position:relative;background:#fff"><img src="${pixel}" style="position:absolute;inset:0;width:100%;height:100%"><p style="position:relative;margin:0">Over a photo</p></div>
+          <p style="background:#fff;filter:contrast(2)">Filtered words</p>
+          <p style="background:#fff;position:fixed;top:1500px;left:0">Far below</p>
+          <p>Nothing behind</p>
+          <p style="background:#fff;color:transparent">Clear words</p>
+        </div></body></html>`,
+      );
+      expect(failed(await step(session, 'expect-contrast "Over a photo"'))).toMatch(/an image \(<img>\) is drawn behind the text/);
+      expect(failed(await step(session, 'expect-contrast "Filtered words"'))).toMatch(/a filter or blend mode on <p> "Filtered words" changes the colours/);
+      expect(failed(await step(session, 'expect-contrast "Nothing behind"'))).toMatch(/nothing opaque is drawn behind the text/);
+      expect(failed(await step(session, 'expect-contrast "Clear words"'))).toMatch(/is transparent/);
+      expect(failed(await step(session, 'expect-contrast "Far below"'))).toMatch(/is outside the window/);
     });
   });
 
@@ -193,7 +263,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
 
     it('uses a ratio given in the step', async () => {
       const session = await open(swatches);
-      expect(failed(await step(session, 'expect-contrast "Big grey" 4.5'))).toMatch(/needs 4\.5\)[\s\S]*below the 4\.5:1/);
+      expect(failed(await step(session, 'expect-contrast "Big grey" 4.5:1'))).toMatch(/needs 4\.5\)[\s\S]*below the 4\.5:1/);
     });
 
     it('measures text split over several elements once per colour', async () => {
@@ -224,7 +294,98 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const session = await open(swatches);
       expect(failed(await step(session, 'expect-contrast "On a gradient"'))).toMatch(/Could not measure the contrast of "On a gradient"[\s\S]*image or gradient/);
       expect(failed(await step(session, 'expect-contrast Faded'))).toMatch(/Could not measure[\s\S]*50% opacity/);
-      expect(failed(await step(session, 'expect-contrast "Hidden under"'))).toMatch(/Could not measure[\s\S]*something else is drawn over/);
+      expect(failed(await step(session, 'expect-contrast "Hidden under"'))).toMatch(/Could not measure[\s\S]*something is drawn over/);
+    });
+  });
+
+  describe('text checks look where a person looks', () => {
+    it('leaves the sidebar out unless full is given, and says where the text is instead', async () => {
+      const session = await open(appShell('<h1>Settings</h1><p>Pick a theme.</p>', SIDEBAR));
+      const problem = failed(await step(session, 'expect-text Spending'));
+      expect(problem).toMatch(/"Spending" is not shown outside the sidebar; it is shown in the sidebar \(navigation "Primary"\), link "Spending"/);
+      expect(passed(await step(session, 'expect-text "Spending" full'))).toMatch(/found "Spending" in the sidebar \(navigation "Primary"\), link "Spending"/);
+      expect(passed(await step(session, 'expect-text Settings'))).toMatch(/found "Settings" in the main area, heading "Settings"/);
+    });
+
+    it('looks only inside an open modal dialog, not at the page behind it', async () => {
+      const session = await open(
+        shell(
+          `<main><p>Balance $5,000 behind</p></main><div style="position:fixed;inset:0;background:rgba(0,0,0,.8)"></div><div role="dialog" aria-modal="true" aria-label="Edit" style="position:fixed;top:50px;left:50px;background:#fff;border:1px solid"><p>Dialog body</p><button>Save</button></div>`,
+        ),
+      );
+      expect(failed(await step(session, 'expect-text "Balance $5,000 behind"'))).toMatch(/not shown in dialog "Edit"/);
+      expect(passed(await step(session, 'expect-text "Dialog body"'))).toMatch(/found "Dialog body" in dialog "Edit", paragraph "Dialog body"/);
+      expect(failed(await step(session, 'expect-no-text "Balance $5,000 behind"'))).toMatch(/still shown in the main area[\s\S]*a person may still see it: something see-through is drawn over it/);
+    });
+
+    it('matches whole words in the case given, and names the paragraph a match sits in', async () => {
+      const session = await open(appShell('<p>Reopens guided setup with your saved answers filled in.</p><p>AAPL Apple Inc</p>'));
+      expect(failed(await step(session, 'expect-text Saved'))).toMatch(/"Saved" is not shown as whole words in that case; the page shows "saved" in the main area, inside paragraph "Reopens guided setup/);
+      expect(failed(await step(session, 'expect-text apple'))).toMatch(/the page shows "Apple"/);
+      expect(failed(await step(session, 'expect-text guide'))).toMatch(/the page shows "guide" in the main area, inside paragraph/);
+      expect(passed(await step(session, 'expect-text saved'))).toMatch(/found "saved" in the main area, inside paragraph "Reopens guided setup with your saved answers filled in\."/);
+    });
+
+    it('fails expect-no-text on another case or part of a word, since a person still sees it', async () => {
+      const session = await open(appShell('<p role="alert">Could not save your changes</p>'));
+      expect(failed(await step(session, 'expect-no-text "could not save"'))).toMatch(/still shown as "Could not save" in the main area, inside alert/);
+      expect(passed(await step(session, 'expect-no-text "Import failed"'))).toMatch(/"Import failed" is not shown in the whole page/);
+    });
+  });
+
+  describe('text a person cannot see', () => {
+    const hidden = appShell(`<h1>Totals</h1>
+       <span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">Saved for screen readers</span>
+       <p style="opacity:0">Invisible ink</p>
+       <p style="color:transparent">Transparent words</p>
+       <p style="position:absolute;left:-9999px">Far off screen</p>
+       <div aria-hidden="true">Hidden from assistive tech</div>
+       <div style="height:20px;overflow:hidden"><p style="margin-top:60px">Clipped away</p></div>
+       <div style="position:relative"><p>Covered words</p><div style="position:absolute;inset:0;background:#fff"></div></div>
+       <div style="position:relative"><p>Veiled words</p><div style="position:absolute;inset:0;background:rgba(255,255,255,0.6)"></div></div>
+       <button aria-label="Delete row"><svg width="10" height="10"></svg></button>`);
+
+    it('fails expect-text on text that is present but not drawn for a person, saying why', async () => {
+      const session = await open(hidden);
+      expect(failed(await step(session, 'expect-text "Invisible ink"'))).toMatch(/present in the main area, paragraph "Invisible ink", but a person cannot see it: it is drawn at 0% opacity/);
+      expect(failed(await step(session, 'expect-text "Transparent words"'))).toMatch(/cannot see it: its text colour is transparent/);
+      expect(failed(await step(session, 'expect-text "Far off screen"'))).toMatch(/cannot see it: it is placed outside the page/);
+      expect(failed(await step(session, 'expect-text "Clipped away"'))).toMatch(/cannot see it: it is clipped away by <div>/);
+      expect(failed(await step(session, 'expect-text "Covered words"'))).toMatch(/cannot see it: it is covered by <div>/);
+      expect(failed(await step(session, 'expect-text "Veiled words"'))).toMatch(/cannot see it: something see-through is drawn over it/);
+    });
+
+    it('passes screen-reader-only text, aria-hidden text and accessible names only with a note that says so', async () => {
+      const session = await open(hidden);
+      expect(passed(await step(session, 'expect-text "Saved for screen readers"'))).toMatch(/; it is screen-reader-only text, clipped to a box too small to draw it/);
+      expect(passed(await step(session, 'expect-text "Hidden from assistive tech"'))).toMatch(/; it is drawn, but hidden from screen readers \(aria-hidden\)/);
+      expect(passed(await step(session, 'expect-text "Delete row"'))).toMatch(/; it is the accessible name of button "Delete row", not text drawn on screen/);
+    });
+
+    it('passes expect-no-text on text no person can see, and fails it on text a person or a screen reader still gets', async () => {
+      const session = await open(hidden);
+      for (const text of ['Invisible ink', 'Transparent words', 'Far off screen', 'Clipped away', 'Covered words']) {
+        expect(passed(await step(session, `expect-no-text "${text}"`)), text).toMatch(/is not shown in the whole page; it is present but not visible: /);
+      }
+      expect(failed(await step(session, 'expect-no-text "Saved for screen readers"'))).toMatch(/still shown[\s\S]*screen-reader-only/);
+      expect(failed(await step(session, 'expect-no-text "Delete row"'))).toMatch(/still shown[\s\S]*accessible name/);
+      expect(failed(await step(session, 'expect-no-text "Veiled words"'))).toMatch(/a person may still see it/);
+    });
+  });
+
+  describe('a blank or loading page proves nothing', () => {
+    it('fails expect-no-text on an empty app root and on the loading skeleton', async () => {
+      const blank = await open(shell(''));
+      expect(failed(await step(blank, 'expect-no-text "Could not save"'))).toMatch(/Could not look for "Could not save": the page is blank: the app root holds nothing/);
+      await context?.close();
+      const loading = await open(shell('<div role="status" aria-label="Loading page"></div>'));
+      expect(failed(await step(loading, 'expect-no-text "Could not save"'))).toMatch(/Could not look for "Could not save": the page is still loading/);
+    });
+
+    it('fails a click that leaves the app blank, and the expect-no-text after it', async () => {
+      const session = await open(shell(`<main><h1>Review</h1><button onclick="document.getElementById('root').innerHTML=''">Save</button></main>`));
+      expect(failed(await step(session, 'click Save'))).toMatch(/The app went blank after clicking button "Save"/);
+      expect(failed(await step(session, 'expect-no-text Review'))).toMatch(/Could not look for "Review": the page is blank/);
     });
   });
 
@@ -241,7 +402,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
 
     it('reports both clicks when the control stays enabled', async () => {
       const session = await open(shell(`<button onclick="window.saves=(window.saves||0)+1">Save</button>`));
-      expect(passed(await step(session, 'click Save x2'))).toMatch(/2 landed on the enabled control$/);
+      expect(passed(await step(session, 'click Save x2'))).toMatch(/2 landed on the enabled control; x2 was read as 2 clicks \(quote the name if x2 is part of it\)$/);
       expect(await pageNow().evaluate(() => (window as unknown as { saves: number }).saves)).toBe(2);
     });
 
@@ -303,11 +464,11 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
 
     it('expect-disabled and expect-enabled read native and aria-disabled controls', async () => {
       const session = await open(form);
-      expect(passed(await step(session, 'expect-disabled Commit (0 rows)'))).toMatch(/is disabled/);
-      expect(passed(await step(session, 'expect-disabled Archive'))).toMatch(/is disabled/);
+      expect(passed(await step(session, 'expect-disabled Commit (0 rows)'))).toMatch(/is marked disabled/);
+      expect(passed(await step(session, 'expect-disabled Archive'))).toMatch(/is marked disabled/);
       expect(passed(await step(session, 'expect-enabled Save'))).toMatch(/button "Save" is enabled/);
-      expect(failed(await step(session, 'expect-enabled Commit (0 rows)'))).toMatch(/is disabled, not enabled/);
-      expect(failed(await step(session, 'expect-disabled Save'))).toMatch(/is enabled, not disabled/);
+      expect(failed(await step(session, 'expect-enabled Commit (0 rows)'))).toMatch(/is marked disabled, not enabled/);
+      expect(failed(await step(session, 'expect-disabled Save'))).toMatch(/is not marked disabled/);
     });
   });
 
@@ -347,8 +508,8 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
 
     it('finds a card by a later line, a table row by a cell and a list item by its text, and says what it resolved', async () => {
       const session = await open(monthly);
-      expect(passed(await step(session, 'expect-text Confirm in "Taxable Brokerage"'))).toMatch(/in card "Taxable Brokerage · as of Nov 30, 2026" \(its 2nd line; it starts "\$277,500\.00"\)/);
-      expect(passed(await step(session, 'click Edit in "LAKESIDE BOOKS"'))).toMatch(/clicked button "Edit" in row "LAKESIDE BOOKS" \(its 2nd line; it starts "11\/12"\)/);
+      expect(passed(await step(session, 'expect-text Confirm in "Taxable Brokerage"'))).toMatch(/in card "\$277,500\.00" \(matched on its 2nd line "Taxable Brokerage · as of Nov 30, 2026"\)/);
+      expect(passed(await step(session, 'click Edit in "LAKESIDE BOOKS"'))).toMatch(/clicked button "Edit" in row "11\/12" \(matched on its 2nd line "LAKESIDE BOOKS"\)/);
       expect(passed(await step(session, 'click Save in "Sample Home"'))).toMatch(/clicked button "Save" in list item "Sample Home Save" \(the region name is a start match\)/);
       expect(passed(await step(session, 'click Save in "Partner Savings"'))).toMatch(/clicked button "Save Partner Savings balance" in card "Partner Savings" \(start match\)/);
     });
@@ -357,8 +518,19 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const session = await open(
         shell(`<div role="dialog" aria-modal="true" aria-label="Review transactions"><table><tr><td><input type="checkbox" aria-label="Include LAKESIDE BOOKS" checked></td><td><input aria-label="Date" value="2026-11-12"></td><td><input aria-label="Merchant" value="LAKESIDE BOOKS"></td><td><select aria-label="Category"><option>Home</option><option selected>Books</option></select></td></tr></table></div>`),
       );
-      expect(passed(await step(session, 'expect-checked "Include LAKESIDE BOOKS" in "LAKESIDE BOOKS"'))).toMatch(/in row "LAKESIDE BOOKS" \(its 2nd line; it starts "2026-11-12"\)/);
+      expect(passed(await step(session, 'expect-checked "Include LAKESIDE BOOKS" in "LAKESIDE BOOKS"'))).toMatch(/in row "2026-11-12" \(matched on its 2nd line "LAKESIDE BOOKS"\)/);
       expect(failed(await step(session, 'expect-text Home in "LAKESIDE BOOKS"'))).toMatch(/is not shown in row/);
+    });
+
+    it('names a section only by its own name or first line, so a row inside it does not stand in for it', async () => {
+      const session = await open(
+        shell(`<main><section><h2>Accounts</h2>
+          <div class="row"><div>Joint Checking</div><div>$1,200.00</div></div>
+          <div class="row"><div>Partner Savings</div><div>$5,000.00</div><div role="alert">Enter a number</div></div>
+         </section></main>`),
+      );
+      expect(failed(await step(session, 'expect-text "$5,000.00" in "Joint Checking"'))).toMatch(/No card, row, list item, section or dialog is named "Joint Checking"/);
+      expect(passed(await step(session, 'expect-text "$5,000.00" in "Accounts"'))).toMatch(/in section "Accounts"/);
     });
 
     it('fails and lists the candidates when no region or several regions match', async () => {
@@ -403,7 +575,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const session = await open(
         shell(`<main><div style="border:1px solid"><div>Behind card</div><button>Go</button></div></main><div role="dialog" aria-modal="true" aria-label="Review transactions"><table><tr><td>11/12</td><td>LAKESIDE BOOKS</td><td><input type="checkbox" aria-label="Include LAKESIDE BOOKS" checked></td></tr></table></div>`),
       );
-      expect(passed(await step(session, 'expect-checked "Include LAKESIDE BOOKS" in "LAKESIDE BOOKS"'))).toMatch(/in row "LAKESIDE BOOKS"/);
+      expect(passed(await step(session, 'expect-checked "Include LAKESIDE BOOKS" in "LAKESIDE BOOKS"'))).toMatch(/in row "11\/12" \(matched on its 2nd line "LAKESIDE BOOKS"\)/);
       expect(passed(await step(session, 'expect-text "LAKESIDE" in "Review transactions"'))).toMatch(/in dialog "Review transactions"/);
       expect(failed(await step(session, 'expect-text Go in "Behind card"'))).toMatch(/No card, row, list item, section or dialog is named "Behind card"/);
     });
@@ -412,7 +584,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
   describe('type and clear', () => {
     it('types after what the field holds, key by key', async () => {
       const session = await open(shell(`<label>Amount <input type="number" value="1"></label><label>Note <input value="Hello"></label>`));
-      expect(passed(await step(session, 'type Amount 2000'))).toMatch(/typed "2000" into "Amount"[\s\S]*it held "1" and now holds "12000"/);
+      expect(passed(await step(session, 'type Amount 2000'))).toMatch(/typed "2000" into spinbutton "Amount"[\s\S]*it held "1" and now holds "12000"/);
       expect(passed(await step(session, 'type Note " there"'))).toMatch(/now holds "Hello there"/);
     });
 
@@ -420,7 +592,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const session = await open(
         shell(`<label>Amount <input type="number" value="5"></label><label>Sticky <input value="7" oninput="if(this.value==='')this.value='0'"></label>`),
       );
-      expect(passed(await step(session, 'clear Amount'))).toMatch(/emptied "Amount"[\s\S]*it held "5"/);
+      expect(passed(await step(session, 'clear Amount'))).toMatch(/emptied spinbutton "Amount"[\s\S]*it held "5"/);
       expect(await pageNow().getByLabel('Amount').inputValue()).toBe('');
       expect(failed(await step(session, 'clear Sticky'))).toMatch(/left it holding "0"/);
     });
@@ -430,6 +602,163 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const outcome = await step(session, 'type Agree yes');
       expect(failed(outcome)).toMatch(/checkbox or radio button/);
       expect(!outcome.ok && outcome.next).toMatch(/click "Agree"/);
+    });
+  });
+
+  describe('typing into fields a person cannot edit', () => {
+    const fields = shell(`<main><label>Note <input value="hello"></label>
+       <label>Amount <input value="5" disabled></label>
+       <label>Locked <input value="" disabled></label>
+       <label>Fixed <input value="7" readonly></label></main>`);
+
+    it('refuses to type into or clear a disabled or read-only field, and leaves the focused field alone', async () => {
+      const session = await open(fields);
+      passed(await step(session, 'type Note !'));
+      expect(failed(await step(session, 'type Amount 9'))).toMatch(/textbox "Amount" is disabled, so it cannot be typed into/);
+      expect(failed(await step(session, 'clear Locked'))).toMatch(/textbox "Locked" is disabled, so it cannot be cleared/);
+      expect(failed(await step(session, 'type Fixed 1'))).toMatch(/textbox "Fixed" is read-only, so it cannot be typed into/);
+      expect(await pageNow().getByLabel('Note').inputValue()).toBe('hello!');
+    });
+
+    it('names the problem in plain words when fill meets a disabled or read-only field', async () => {
+      const session = await open(fields);
+      const disabled = await step(session, 'fill Amount 9');
+      expect(failed(disabled)).toMatch(/textbox "Amount" is disabled, so it cannot be filled/);
+      expect(!disabled.ok && disabled.next).toMatch(/expect-disabled "Amount"/);
+      expect(failed(await step(session, 'fill Fixed 9'))).toMatch(/textbox "Fixed" is read-only, so it cannot be filled/);
+    });
+
+    it('fails type when the field takes none of the keys, and fill when the field holds something else', async () => {
+      const session = await open(shell(`<main><label>Digits <input oninput="this.value=this.value.replace(/\\D/g,'')"></label><label>Capped <input maxlength="3"></label></main>`));
+      expect(failed(await step(session, 'fill Digits abc'))).toMatch(/Filled textbox "Digits" with "abc", but the field changed the text to ""/);
+      expect(failed(await step(session, 'fill Capped 123456'))).toMatch(/changed the text to "123"/);
+      passed(await step(session, 'fill Capped 123'));
+      expect(failed(await step(session, 'type Capped 99'))).toMatch(/it still holds "123": the field did not take the keys/);
+    });
+
+    it('refuses to type when the field does not take the focus', async () => {
+      const session = await open(shell(`<main><label>Note <input value="a"></label><label>Grabby <input value="b" onfocus="document.getElementById('other').focus()"></label><input id="other" aria-label="Other"></main>`));
+      expect(failed(await step(session, 'type Grabby x'))).toMatch(/textbox "Grabby" did not take the focus \(focus is on field "Other"\)/);
+      expect(await pageNow().getByLabel('Other').inputValue()).toBe('');
+    });
+  });
+
+  describe('naming the control a step used', () => {
+    const form = shell(`<main><label>Minimum Amount Due <input value="12000"></label>
+       <label>Old note text <input value=""></label>
+       <label>Category for row 2 <select><option>Home</option><option selected>Groceries</option></select></label>
+       <label><input type="checkbox" checked> Include in totals (legacy)</label>
+       <button disabled>Save and close</button></main>`);
+
+    it('says when an action matched part of a label, naming the control it changed', async () => {
+      const session = await open(form);
+      expect(passed(await step(session, 'fill note hello'))).toMatch(/^textbox "Old note text" \(partial match for "note"\) holds "hello"/);
+      expect(passed(await step(session, 'type Amount 1'))).toMatch(/typed "1" into textbox "Minimum Amount Due" \(partial match for "Amount"\)/);
+      expect(passed(await step(session, 'select Category Home'))).toMatch(/chose "Home" in combobox "Category for row 2" \(start match for "Category"\)/);
+    });
+
+    it('refuses part of a name in expect- steps and lists the names that hold it', async () => {
+      const session = await open(form);
+      expect(failed(await step(session, 'expect-value Amount 12000'))).toMatch(/Nothing with a value is named exactly "Amount"[\s\S]*Names that hold it: textbox "Minimum Amount Due"/);
+      expect(failed(await step(session, 'expect-empty note'))).toMatch(/named exactly "note"[\s\S]*textbox "Old note text"/);
+      expect(failed(await step(session, 'expect-checked Include'))).toMatch(/named exactly "Include"/);
+      expect(failed(await step(session, 'expect-disabled Save'))).toMatch(/named exactly "Save"[\s\S]*button "Save and close"/);
+      expect(passed(await step(session, 'expect-value "minimum amount due" 12000'))).toMatch(/textbox "Minimum Amount Due" \(any case match for "minimum amount due"\) holds "12000"/);
+    });
+
+    it('says a choice box with an empty value is empty only while showing what it shows', async () => {
+      const session = await open(shell(`<main><label>Category <select><option value="">— uncategorized —</option><option>Home</option></select></label><div role="combobox" aria-label="Owner" tabindex="0">Avery</div></main>`));
+      expect(passed(await step(session, 'expect-empty Category'))).toMatch(/combobox "Category" has an empty value in the main area: it shows "— uncategorized —" \(empty value\)/);
+      expect(failed(await step(session, 'expect-empty Owner'))).toMatch(/combobox "Owner" in the main area is not a text field or a native choice box/);
+    });
+  });
+
+  describe('expect-enabled means a person can use it', () => {
+    it('fails on a box that is not a control, one inside an inert part, one that takes no pointer events, and one that is covered', async () => {
+      const session = await open(
+        shell(`<main><div aria-label="Totals panel">Totals here</div><div inert><button>Archive</button></div>
+         <button style="pointer-events:none">Ghost</button>
+         <div style="position:relative"><button>Covered</button><div style="position:absolute;inset:0;background:#fff"></div></div>
+         <button>Fine</button></main>`),
+      );
+      expect(failed(await step(session, 'expect-enabled "Totals panel"'))).toMatch(/is not a control, so it has no enabled or disabled state/);
+      expect(failed(await step(session, 'expect-enabled Ghost'))).toMatch(/a person cannot use it: it takes no pointer events/);
+      expect(failed(await step(session, 'expect-enabled Covered'))).toMatch(/a person cannot use it: it is covered by <div>/);
+      expect(passed(await step(session, 'expect-enabled Fine'))).toMatch(/button "Fine" is enabled in the main area: not marked disabled, not inert, it takes pointer events and nothing covers it/);
+      const inert = await step(session, 'expect-enabled Archive');
+      expect(failed(inert)).toMatch(/Nothing you can use is named exactly "Archive"|inside an inert part of the page/);
+    });
+
+    it('fails expect-checked on a control that has no checked state', async () => {
+      const session = await open(shell(`<main><div role="switch" aria-label="Sync" tabindex="0">Sync</div></main>`));
+      expect(failed(await step(session, 'expect-checked Sync'))).toMatch(/switch "Sync" in the main area cannot be ticked or unticked: it has no checked state/);
+    });
+  });
+
+  describe('drop hands files only to the input the step names', () => {
+    const csv = () => {
+      const file = path.join(out, 'x.csv');
+      writeFileSync(file, 'a,b\n');
+      return file;
+    };
+
+    it('refuses an unrelated input elsewhere and lists the inputs there are', async () => {
+      const file = csv();
+      const session = await open(
+        shell(`<main><button>Export CSV</button><section><h2>Restore</h2><input type="file" id="r" aria-label="Restore from a file" onchange="window.got='restore:'+this.files[0].name"></section></main>`),
+      );
+      expect(failed(await step(session, `drop "Export CSV" ${file}`))).toMatch(/button "Export CSV" holds no file input and opened no file picker/);
+      expect(failed(await step(session, `drop "No such thing" ${file}`))).toMatch(/Nothing that takes files is named "No such thing"[\s\S]*The file inputs here: file input "Restore from a file"/);
+      expect(await pageNow().evaluate(() => (window as unknown as { got?: string }).got)).toBeUndefined();
+    });
+
+    it('names the input it used inside the drop area', async () => {
+      const file = csv();
+      const session = await open(
+        shell(`<main><div role="button" aria-label="Import transactions: drop PDFs or CSVs here, or browse"><p>Drop here</p><input type="file" aria-label="Transactions PDF or CSV" style="display:none"></div></main>`),
+      );
+      expect(passed(await step(session, `drop "Import transactions" ${file}`))).toMatch(
+        /handed x\.csv to the file input "Transactions PDF or CSV" inside button "Import transactions: drop PDFs or CSVs here, or browse" \(start match for "Import transactions"\)/,
+      );
+    });
+
+    it('refuses a drag bigger than drag-and-drop can carry', async () => {
+      const file = csv();
+      const session = await open(shell(`<div role="button" aria-label="Drop area" ondragover="event.preventDefault()" ondrop="event.preventDefault()">Drop</div>`), VIEWPORT, { maxDropBytes: 2 });
+      expect(failed(await step(session, `drop --drag "Drop area" ${file}`))).toMatch(/The files add up to 0 KB, more than the 0 KB drag-and-drop can carry/);
+    });
+  });
+
+  describe('clicks the driver cannot be sure of', () => {
+    it('fails two fast clicks on a covered button before sending them', async () => {
+      const session = await open(shell(`<div style="position:relative"><button onclick="window.saves=(window.saves||0)+1">Save</button><div style="position:absolute;inset:0;background:#fff"></div></div>`));
+      expect(failed(await step(session, 'click Save x2'))).toMatch(/button "Save" is covered by <div>, so a click would not reach it/);
+      expect(await pageNow().evaluate(() => (window as unknown as { saves?: number }).saves)).toBeUndefined();
+    });
+
+    it('says in plain words when a click stays covered', async () => {
+      const session = await open(shell(`<div style="position:relative"><button>Save</button><div style="position:absolute;inset:0;background:#fff"></div></div>`));
+      expect(failed(await step(session, 'click Save'))).toMatch(/button "Save" stayed covered by <div> for 2 s, so a click would not reach it/);
+    });
+
+    it('says when #n was read as a count', async () => {
+      const session = await open(shell(`<button>Plan</button><button>Plan</button>`));
+      expect(passed(await step(session, 'click Plan #2'))).toMatch(/\(#2 read as the 2nd match in page order; quote the name if #2 is part of it\)/);
+    });
+  });
+
+  describe('expect-url and theme', () => {
+    it('fails expect-url on another address', async () => {
+      const session = await open(shell('<main>Hi</main>'));
+      expect(failed(await step(session, 'expect-url /monthly'))).toMatch(/The address is .*, not \/monthly/);
+    });
+
+    it('fails theme when the app keeps its own theme, and passes when it follows the system', async () => {
+      const fixed = await open(shell('<main>Fixed</main>'));
+      expect(failed(await step(fixed, 'theme dark'))).toMatch(/the app stayed light: its own theme setting is not System/);
+      await context?.close();
+      const follows = await open(shell(`<main>Follows</main><script>const m=matchMedia('(prefers-color-scheme: dark)');const f=()=>document.documentElement.classList.toggle('dark',m.matches);m.addEventListener('change',f);f();</script>`));
+      expect(passed(await step(follows, 'theme dark'))).toMatch(/the app follows the dark color scheme/);
     });
   });
 

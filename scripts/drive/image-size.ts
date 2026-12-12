@@ -39,3 +39,7 @@ function jpegSize(bytes: Uint8Array): PixelSize | null {
 export function imageSize(bytes: Uint8Array): PixelSize | null {
   return pngSize(bytes) ?? jpegSize(bytes);
 }
+
+export function smallerThan(size: PixelSize | null, expected: PixelSize): boolean {
+  return size === null || size.height + 1 < expected.height || size.width + 1 < expected.width;
+}
