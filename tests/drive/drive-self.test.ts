@@ -169,6 +169,30 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'))).toMatchObject({ result: 'failed', failedExpectations: [9], console: { file: 'console.txt' } });
   }, 300_000);
 
+  it('holds the PDF review save in flight with delay-writes, so the second fast click meets the lock and each row is saved once', async () => {
+    const out = outDir('in-flight');
+    const run = await drive([
+      '--keep',
+      '--out',
+      out,
+      'open',
+      'statement-review',
+      'delay-writes',
+      '400',
+      'click',
+      'Save',
+      'x2',
+      'expect-no-text',
+      'Review transactions',
+      'db',
+      "SELECT count(*) AS saved FROM transactions WHERE source_pdf_filename = 'sample-statement.pdf'",
+    ]);
+    expect(run.code).toBe(0);
+    expect(run.out).toMatch(/^ok +2 +delay-writes 400 +-> +every database write and stubbed file write now waits 400 ms/m);
+    expect(run.out).toMatch(/^ok +3 +click Save x2 +-> +sent 2 clicks to button "Save" in dialog "Review transactions" with no wait between them: 1 landed on the enabled control, 1 did not/m);
+    expect(JSON.parse(readFileSync(path.join(out, '05-db.json'), 'utf8'))).toEqual([{ saved: 4 }]);
+  }, 300_000);
+
   it('runs a setup file then a check file as one run, and replays it from its own evidence', async () => {
     scratch ??= mkdtempSync(path.join(os.tmpdir(), 'drive-self-'));
     const folder = path.join(scratch, 'steps');

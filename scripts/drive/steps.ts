@@ -1,4 +1,5 @@
 import { checkSelectOnly } from './select-guard';
+import { MAX_WRITE_DELAY_MS } from './shim-hooks/marks';
 
 export const STEP_GUIDE = [
   {
@@ -101,6 +102,11 @@ export const STEP_GUIDE = [
     does: 'Check that the app has logged no console errors and thrown no page errors so far, leaving out the known browser-shim noise.',
   },
   { name: 'reload', usage: 'reload', does: 'Wait until every write the app made has reached its saved copy, then reload the page.' },
+  {
+    name: 'delay-writes',
+    usage: 'delay-writes <ms>',
+    does: 'Hold every database write and stubbed file write that long before it runs, so a step can act while a save is in flight; 0 ends it, and so does open of a feature or reload.',
+  },
 ] as const;
 
 export type StepName = (typeof STEP_GUIDE)[number]['name'];
@@ -132,7 +138,8 @@ export type Step =
   | { kind: 'theme'; scheme: 'light' | 'dark' }
   | { kind: 'console' }
   | { kind: 'expect-no-console-errors' }
-  | { kind: 'reload' };
+  | { kind: 'reload' }
+  | { kind: 'delay-writes'; ms: number };
 
 export type TextStepName = 'wait-text' | 'expect-text' | 'expect-no-text';
 
@@ -660,6 +667,14 @@ export function parseStep(line: string): ParsedStep {
     case 'expect-no-sideways-scroll':
     case 'expect-no-console-errors':
       return noArguments(name, rest);
+    case 'delay-writes': {
+      const value = rest.trim();
+      if (value === '') return needs('delay-writes', 'a number of milliseconds');
+      if (!/^\d+$/.test(value)) return { ok: false, error: `delay-writes takes a whole number of milliseconds, such as 1500 (got "${value}"). Write it as: ${usageOf('delay-writes')}` };
+      const ms = Number(value);
+      if (ms > MAX_WRITE_DELAY_MS) return { ok: false, error: `delay-writes takes from 0 to ${MAX_WRITE_DELAY_MS} milliseconds (got ${value}).` };
+      return { ok: true, step: { kind: 'delay-writes', ms } };
+    }
   }
 }
 

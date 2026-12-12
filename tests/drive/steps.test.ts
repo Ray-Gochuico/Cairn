@@ -308,6 +308,17 @@ describe('parseStep, expect-contrast ratios and counted clicks', () => {
   });
 });
 
+describe('parseStep, delay-writes', () => {
+  it('reads a delay in milliseconds, 0 to end it, within the cap', () => {
+    expect(step('delay-writes 1500')).toEqual({ kind: 'delay-writes', ms: 1500 });
+    expect(step('delay-writes 0')).toEqual({ kind: 'delay-writes', ms: 0 });
+    expect(error('delay-writes')).toMatch(/delay-writes needs a number of milliseconds[\s\S]*delay-writes <ms>/);
+    expect(error('delay-writes 1.5s')).toMatch(/whole number of milliseconds/);
+    expect(error('delay-writes 30001')).toMatch(/from 0 to 30000/);
+    expect(isExpectation(step('delay-writes 10'))).toBe(false);
+  });
+});
+
 describe('misspeltStep', () => {
   it('names the step one dropped, added or swapped letter away', () => {
     expect(misspeltStep('clik')).toBe('click');

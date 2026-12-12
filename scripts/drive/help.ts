@@ -8,7 +8,7 @@ export const EXIT = { passed: 0, failed: 1, usage: 2, environment: 3 } as const;
 export const EXAMPLES: readonly string[] = [
   'npm run drive -- open spending expect-text "Green Basket Market" snapshot screenshot spending.png',
   'npm run drive -- --clock 2026-12-11T09:00 open "Monthly check-in" clear "balance for Joint Checking" click "Save Joint Checking balance" expect-text "Enter a number" in "Joint Checking"',
-  'npm run drive -- open statement-review click Save x2 expect-no-text "Review transactions" "db SELECT count(*) FROM transactions"',
+  'npm run drive -- open statement-review delay-writes 400 click Save x2 expect-no-text "Review transactions" "db SELECT count(*) FROM transactions"',
   'npm run drive -- --keep-going open monthly-check-in resize 1024x700 theme dark expect-no-sideways-scroll expect-contrast "Enter last month\'s balances" 4.5:1 screenshot monthly.png full',
   'npm run drive -- --file setup.steps --file check.steps --claim "A balance-only account is asked for at the close"',
   'npm run drive -- --profile empty open /setup snapshot',
@@ -117,7 +117,8 @@ export function usageText(): string {
     '  The driver\'s server swaps the browser shim\'s database and file modules for thin wrappers in',
     '  scripts/drive/shim-hooks. They pass every call through unchanged and count each write and',
     '  each saved copy, so db and reload read the saved database only once it holds every write the',
-    '  app made; the app\'s own code is not changed.',
+    '  app made, and delay-writes can hold those writes so a step acts while a save is in flight.',
+    '  The app\'s own code is not changed.',
     '',
     'Opening:',
     '  open <feature> starts that feature on a clean app: storage is cleared, the profile is',

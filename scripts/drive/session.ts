@@ -47,6 +47,7 @@ import {
 import { DEV_STAMP_PATH } from '../dev-servers';
 import { DriveEnvironmentError } from './server';
 import { formatRows, queryCopy, readSavedDatabase } from './shim-db';
+import { MARKS_KEY, MARKS_VERSION } from './shim-hooks/marks';
 import { collapseChoices, snapshotLinesWith } from './snapshot-text';
 import { parseStep, type StateCheck, type Step } from './steps';
 import { DRIVE_TREE, invocationDir, shown } from './tree';
@@ -284,6 +285,14 @@ function usabilityProbe(el: Element): Usability {
     }
   }
   return { control, disabled, blocked };
+}
+
+function setWriteDelay(args: { key: string; version: number; ms: number }): 'set' | 'missing' | 'old' {
+  const marks = (window as unknown as Record<string, { version: number; delayMs: number } | undefined>)[args.key];
+  if (marks === undefined) return 'missing';
+  if (marks.version !== args.version) return 'old';
+  marks.delayMs = args.ms;
+  return 'set';
 }
 
 function isDarkNow(): boolean {
@@ -599,6 +608,8 @@ export class Session {
         return this.expectNoConsoleErrors();
       case 'reload':
         return this.reload();
+      case 'delay-writes':
+        return this.delayWrites(step.ms);
     }
   }
 
@@ -1578,6 +1589,19 @@ export class Session {
     await this.p.reload({ waitUntil: 'domcontentloaded', timeout: this.bootMs });
     await this.settle(this.bootMs);
     return pass(`reloaded at ${this.where()} ${saves}`);
+  }
+
+  private async delayWrites(ms: number): Promise<StepOutcome> {
+    const set = await this.p.evaluate(setWriteDelay, { key: MARKS_KEY, version: MARKS_VERSION, ms });
+    if (set === 'missing') {
+      return fail(
+        'The page has no save marks from the driver, so writes cannot be held: the app was not served through scripts/drive/shim-hooks.',
+        'If the dev server started before the driver had them, stop it with npm run drive -- stop, then run again.',
+      );
+    }
+    if (set === 'old') return fail('The page carries save marks from older driver code, so writes cannot be held.', 'Stop the dev server with npm run drive -- stop, then run again.');
+    if (ms === 0) return pass('database writes and stubbed file writes run at once again');
+    return pass(`every database write and stubbed file write now waits ${grouped(ms)} ms before it runs, until delay-writes 0, the next open of a feature or a reload; db waits for held writes`);
   }
 
   async failureEvidence(index: number): Promise<FailureEvidence> {

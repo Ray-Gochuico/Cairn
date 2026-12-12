@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { imageSize } from '../../scripts/drive/image-size';
 import { Session, type SessionOptions, type StepOutcome } from '../../scripts/drive/session';
 import { parseStep } from '../../scripts/drive/steps';
-import { MARKS_KEY, MARKS_VERSION, installShimMarks } from '../../scripts/drive/shim-hooks/marks';
+import { MARKS_KEY, MARKS_VERSION, afterHold, installShimMarks, written } from '../../scripts/drive/shim-hooks/marks';
 import { readSavedDatabase } from '../../scripts/drive/shim-db';
 
 const RUN = process.env.DRIVE_E2E === '1';
@@ -88,17 +88,22 @@ function emulateShim(): void {
         };
       };
     });
-  const write = () => {
+  const rawWrite = async () => {
     memory += 1;
     if (timer !== null) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
       void persist(marks.tag('finance.db', new Uint8Array([memory])));
     }, 250);
+  };
+  const write = () => {
+    void rawWrite();
     marks.wrote('finance.db');
   };
+  const hooks = (window as unknown as Record<string, { written(m: unknown, r: string, run: () => Promise<void>): Promise<void> }>).__driveHooks;
   (window as unknown as Record<string, unknown>).emu = {
     write,
+    heldWrite: () => hooks.written(marks, 'finance.db', rawWrite),
     memory: () => memory,
     burst: (everyMs: number, forMs: number) => {
       let left = Math.floor(forMs / everyMs);
@@ -117,6 +122,7 @@ async function shimSession(body = '<main>Saved page</main>'): Promise<Session> {
   context = await browser.newContext({ viewport: VIEWPORT });
   await context.route('http://drive.test/**', (route) => route.fulfill({ contentType: 'text/html', body: shell(body) }));
   await context.addInitScript(installShimMarks, { key: MARKS_KEY, version: MARKS_VERSION, database: 'finance-app-shim', store: 'sqlite' });
+  await context.addInitScript({ content: `${afterHold.toString()}\n${written.toString()}\nwindow.__driveHooks = { afterHold, written };` });
   await context.addInitScript(emulateShim);
   page = await context.newPage();
   await page.goto('http://drive.test/');
@@ -877,6 +883,45 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const read = await readSavedDatabase(pageNow(), 2_500);
       expect(read.ok).toBe(true);
       if (read.ok) expect(read.bytes[0]).toBe(read.marks.record.writes);
+    });
+  });
+
+
+  describe('delay-writes holds a save in flight', () => {
+    const saves = `<main><button id="unguarded">Save unguarded</button> <button id="guarded">Save guarded</button><p id="rows">0 rows</p></main>
+      <script>
+        const show = () => { document.getElementById('rows').textContent = emu.memory() + ' rows'; };
+        document.getElementById('unguarded').onclick = async () => { await emu.heldWrite(); show(); };
+        document.getElementById('guarded').onclick = async (event) => { const button = event.currentTarget; button.disabled = true; await emu.heldWrite(); show(); button.disabled = false; };
+      </script>`;
+
+    it('lets the second click land while the first save is still in flight, so a missing guard saves twice and a guard refuses it', async () => {
+      const session = await shimSession(saves);
+      expect(passed(await step(session, 'delay-writes 800'))).toMatch(/every database write and stubbed file write now waits 800 ms before it runs/);
+      expect(passed(await step(session, 'click "Save unguarded" x2'))).toMatch(/2 landed on the enabled control/);
+      const twice = await readSavedDatabase(pageNow(), 5_000);
+      expect(twice.ok && twice.bytes[0]).toBe(2);
+      expect(passed(await step(session, 'click "Save guarded" x2'))).toMatch(/1 landed on the enabled control, 1 did not \((1 found it disabled|it was disabled straight after the first)\)/);
+      const once = await readSavedDatabase(pageNow(), 5_000);
+      expect(once.ok && once.bytes[0]).toBe(3);
+      expect(passed(await step(session, 'delay-writes 0'))).toMatch(/run at once again/);
+    });
+
+    it('makes a db read wait while a write is held, and says so when the wait runs out', async () => {
+      const session = await shimSession(saves);
+      await step(session, 'delay-writes 1500');
+      await pageNow().evaluate(() => {
+        void (window as unknown as { emu: { heldWrite(): Promise<void> } }).emu.heldWrite();
+      });
+      const early = await readSavedDatabase(pageNow(), 300);
+      expect(!early.ok && early.reason).toMatch(/1 write was still held by delay-writes/);
+      const late = await readSavedDatabase(pageNow(), 3_000);
+      expect(late.ok && late.bytes[0]).toBe(1);
+    });
+
+    it('refuses on a page without the driver save marks, since nothing would be held', async () => {
+      const session = await open(shell('<main>Plain page</main>'));
+      expect(failed(await step(session, 'delay-writes 500'))).toMatch(/no save marks from the driver, so writes cannot be held/);
     });
   });
 
