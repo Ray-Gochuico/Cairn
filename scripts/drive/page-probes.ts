@@ -226,6 +226,13 @@ export interface SidewaysBox {
   worst: SidewaysFinding | null;
 }
 
+export interface PartialField {
+  what: string;
+  px: number;
+  value: string;
+  axis: 'right' | 'bottom';
+}
+
 export interface SidewaysResult {
   width: number;
   scrollers: SidewaysBox[];
@@ -233,6 +240,35 @@ export interface SidewaysResult {
   cutOff: SidewaysFinding[];
   inner: SidewaysFinding[];
   checked: string[];
+}
+
+export function partialFieldsIn(scope: Element): { checked: number; partial: PartialField[] } {
+  const norm = (text: string | null | undefined): string => (text ?? '').replace(/\s+/g, ' ').trim();
+  const clip = (text: string, max = 40): string => (text.length > max ? `${text.slice(0, max - 3)}...` : text);
+  const TEXT_TYPES = ['', 'text', 'search', 'email', 'url', 'tel', 'password', 'number'];
+  const fields = Array.from(scope.querySelectorAll('input, textarea')).filter((el) => {
+    if (el instanceof HTMLInputElement && !TEXT_TYPES.includes(el.type.toLowerCase())) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 1 || rect.height <= 1) return false;
+    const check = (el as Element & { checkVisibility?: (o: object) => boolean }).checkVisibility;
+    return check ? check.call(el, { checkVisibilityCSS: true, visibilityProperty: true }) : true;
+  }) as Array<HTMLInputElement | HTMLTextAreaElement>;
+  const nameOf = (el: HTMLInputElement | HTMLTextAreaElement): string => {
+    const byId = (el.getAttribute('aria-labelledby') ?? '')
+      .split(/\s+/)
+      .map((id) => (id === '' ? '' : (document.getElementById(id)?.textContent ?? '')))
+      .join(' ');
+    const label = norm(el.getAttribute('aria-label')) || norm(byId) || norm(Array.from(el.labels ?? []).map((l) => Array.from(l.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(' ')).join(' ')) || norm(el.getAttribute('placeholder')) || norm(el.getAttribute('name'));
+    return label !== '' ? `textbox "${clip(label)}"` : 'a textbox with no name';
+  };
+  const partial: PartialField[] = [];
+  for (const el of fields) {
+    const across = Math.round(el.scrollWidth - el.clientWidth);
+    const down = el instanceof HTMLTextAreaElement ? Math.round(el.scrollHeight - el.clientHeight) : 0;
+    if (across > 1) partial.push({ what: nameOf(el), px: across, value: clip(el.value), axis: 'right' });
+    else if (down > 1) partial.push({ what: nameOf(el), px: down, value: clip(el.value), axis: 'bottom' });
+  }
+  return { checked: fields.length, partial };
 }
 
 export function sidewaysProbe(): SidewaysResult {
@@ -352,8 +388,9 @@ export function sidewaysProbe(): SidewaysResult {
     if (overflow === 'auto' || overflow === 'scroll') scrollers.push({ where, px: hidden, worst: worstIn(el, clientRight(el), el.scrollLeft) });
     else if (overflow === 'hidden' || overflow === 'clip') clipped.push({ where, px: hidden, worst: worstIn(el, clientRight(el), el.scrollLeft) });
   }
+  const fieldSet = new Set<Element>(Array.from(document.querySelectorAll('input, textarea')));
   for (const el of elements) {
-    if (strictSet.has(el)) continue;
+    if (strictSet.has(el) || fieldSet.has(el)) continue;
     const style = styleOf(el);
     if (style.overflowX !== 'hidden' && style.overflowX !== 'clip') continue;
     if (style.textOverflow === 'ellipsis' || el.clientWidth <= 2 || el.clientHeight <= 2) continue;

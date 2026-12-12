@@ -75,6 +75,11 @@ export const STEP_GUIDE = [
     does: 'Check that the page, the main area and an open dialog cannot scroll sideways, and nothing shown is cut off at the right edge of the window.',
   },
   {
+    name: 'expect-whole-values',
+    usage: 'expect-whole-values',
+    does: 'Check that every text field shown in the open dialog, the main area or a region shows its whole value, with nothing past its right edge.',
+  },
+  {
     name: 'expect-db',
     usage: 'expect-db <value> <SELECT ...>',
     does: 'Check that the SELECT gives exactly one row with one column holding the value (a number, text, or null), within 5 seconds.',
@@ -146,6 +151,7 @@ export type Step =
   | ({ kind: 'expect-empty'; label: string } & Pointed)
   | { kind: 'expect-contrast'; text: string; ratio?: number; region?: string }
   | { kind: 'expect-no-sideways-scroll' }
+  | { kind: 'expect-whole-values'; region?: string }
   | { kind: 'snapshot'; scope: 'focus' | 'full'; region?: string; name?: string }
   | { kind: 'db'; sql: string; name?: string }
   | { kind: 'expect-db'; expected: string | null; sql: string }
@@ -182,6 +188,7 @@ export const SCOPED_STEPS: ReadonlySet<string> = new Set([
   'expect-disabled',
   'expect-enabled',
   'expect-contrast',
+  'expect-whole-values',
   'snapshot',
 ]);
 
@@ -201,6 +208,7 @@ export const EXPECTATION_STEPS: ReadonlySet<string> = new Set([
   'expect-db',
   'expect-rows',
   'expect-same-rows',
+  'expect-whole-values',
 ]);
 
 export const isExpectation = (step: Step): boolean => EXPECTATION_STEPS.has(step.kind);
@@ -719,6 +727,9 @@ export function parseStep(line: string): ParsedStep {
       if (!check.ok) return { ok: false, error: check.reason };
       return { ok: true, step: withNamed({ kind: 'db' as const, sql: check.sql }, { name: named.name }) };
     }
+    case 'expect-whole-values':
+      if (rest.trim() !== '') return { ok: false, error: 'expect-whole-values takes nothing, or in "<region>". Write it as: expect-whole-values or expect-whole-values in "Review transactions"' };
+      return { ok: true, step: withNamed({ kind: 'expect-whole-values' as const }, { region }) };
     case 'expect-db':
       return expectDbStep(rest);
     case 'expect-rows':

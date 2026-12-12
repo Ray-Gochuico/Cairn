@@ -240,6 +240,7 @@ describe('parseStep, the steps added in round 2', () => {
         'expect-unchecked',
         'expect-url',
         'expect-value',
+        'expect-whole-values',
       ].sort(),
     );
     expect(isExpectation(step('expect-text Saved'))).toBe(true);
@@ -346,6 +347,15 @@ describe('parseStep, database expectations and named evidence', () => {
     expect(step('snapshot as card in "Joint Checking"')).toEqual({ kind: 'snapshot', scope: 'focus', region: 'Joint Checking', name: 'card' });
     expect(error('db as Before SELECT 1')).toMatch(/lower-case letters, digits and dashes/);
     expect(error('db as before')).toMatch(/db needs a SELECT after the name/);
+  });
+});
+
+describe('parseStep, expect-whole-values', () => {
+  it('takes no argument or a region, and is an expectation', () => {
+    expect(step('expect-whole-values')).toEqual({ kind: 'expect-whole-values' });
+    expect(step('expect-whole-values in "Review transactions"')).toEqual({ kind: 'expect-whole-values', region: 'Review transactions' });
+    expect(error('expect-whole-values please')).toMatch(/takes nothing, or in "<region>"/);
+    expect(isExpectation(step('expect-whole-values'))).toBe(true);
   });
 });
 

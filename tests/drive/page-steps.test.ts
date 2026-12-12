@@ -281,6 +281,25 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+
+  describe('text fields that show only part of their value', () => {
+    const rows = appShell(`<label>Merchant name for row 2 <input style="width:120px" value="HARBORVIEW GROCERY AND DELI MARKET #2214"></label> <label>Amount <input style="width:120px" value="45.67"></label>`);
+
+    it('keeps the layout verdict about the page, and lists a field that holds more than it shows in its own words', async () => {
+      const session = await open(rows);
+      const outcome = await step(session, 'expect-no-sideways-scroll');
+      expect(passed(outcome)).toMatch(/nothing scrolls sideways at 1024 px wide[\s\S]*1 text field shows only part of its value, listed below; check fields with expect-whole-values/);
+      expect(outcome.ok && outcome.details).toContainEqual(expect.stringMatching(/^field: textbox "Merchant name for row 2" shows only part of its value: \d+ px of it is past its right edge/));
+    });
+
+    it('expect-whole-values fails on such a field and passes when every value fits', async () => {
+      const session = await open(rows);
+      expect(failed(await step(session, 'expect-whole-values'))).toMatch(/^textbox "Merchant name for row 2" shows only part of its value: \d+ px of it is past its right edge \("HARBORVIEW GROCERY/);
+      expect(passed(await step(session, 'fill "Merchant name for row 2" HARBORVIEW'))).toMatch(/holds "HARBORVIEW"/);
+      expect(passed(await step(session, 'expect-whole-values'))).toMatch(/every text field shown in the main area shows its whole value \(2 checked\)/);
+    });
+  });
+
   describe('screenshot full and boxes that scroll sideways inside themselves', () => {
     it('says the whole-page image does not show what boxes scroll sideways', async () => {
       const session = await open(appShell(`<div style="height:1200px"><div aria-label="Positions table" style="overflow-x:auto;width:300px"><table style="width:900px"><tr><td>Wide</td></tr></table></div></div>`));

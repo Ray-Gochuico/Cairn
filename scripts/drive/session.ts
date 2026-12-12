@@ -35,12 +35,14 @@ import {
   dragDrop,
   extentProbe,
   fieldValue,
+  partialFieldsIn,
   readClicks,
   selectAllIn,
   sidewaysProbe,
   textProbe,
   type ContrastPiece,
   type Extent,
+  type PartialField,
   type TextFound,
   type TextProbeResult,
 } from './page-probes';
@@ -356,6 +358,10 @@ function pieceText(piece: ContrastPiece, placed: boolean): string {
   return `${shownRatio.toFixed(2)}:1 for "${piece.text}" (${piece.fg} on ${piece.bg}, ${Math.round(piece.fontPx * 10) / 10} px weight ${piece.weight}, ${piece.large ? 'large' : 'normal'} text, needs ${piece.needed}${faded}${place})`;
 }
 
+function partialFieldText(field: PartialField): string {
+  return `${field.what} shows only part of its value: ${field.px} px of it is past its ${field.axis} edge ("${field.value}")`;
+}
+
 function mergePieces(pieces: readonly ContrastPiece[]): ContrastPiece[] {
   const merged = new Map<string, { piece: ContrastPiece; nodes: Map<number, string> }>();
   for (const piece of pieces) {
@@ -638,6 +644,8 @@ export class Session {
         return this.expectContrast(step.text, step.ratio ?? null, step.region);
       case 'expect-no-sideways-scroll':
         return this.expectNoSidewaysScroll();
+      case 'expect-whole-values':
+        return this.expectWholeValues(step.region);
       case 'snapshot':
         return this.snapshotStep(step.scope, index, step.region, step.name);
       case 'db':
@@ -1446,6 +1454,7 @@ export class Session {
   private async expectNoSidewaysScroll(): Promise<StepOutcome> {
     await this.quiet(QUIET_CAP_MS);
     const result = await this.p.evaluate(sidewaysProbe);
+    const fields = (await this.p.locator('body').evaluate(partialFieldsIn)).partial;
     const size = `${result.width} px wide`;
     const offender = (box: { worst: { what: string; px: number } | null }) =>
       box.worst === null ? '' : box.worst.what.endsWith('sets the page width') ? `; ${box.worst.what}, ${box.worst.px} px past the window` : `; the widest thing in it is ${box.worst.what}, ${box.worst.px} px past its right edge`;
@@ -1455,6 +1464,9 @@ export class Session {
     for (const cut of result.cutOff.slice(0, 12)) details.push(`${cut.what} is cut off by the right edge of the window by ${cut.px} px`);
     if (result.cutOff.length > 12) details.push(`and ${result.cutOff.length - 12} more things are cut off`);
     const inner = result.inner.map((box) => `${box.what} scrolls sideways inside its own box by ${box.px} px (allowed: a box meant to scroll, and it fits in the window)`);
+    const fieldLines = fields.map((field) => `field: ${partialFieldText(field)}`);
+    const fieldNote =
+      fields.length > 0 ? `; ${plural(fields.length, 'text field')} ${fields.length === 1 ? 'shows' : 'show'} only part of ${fields.length === 1 ? 'its value' : 'their values'}, listed below; check fields with expect-whole-values` : '';
     if (details.length > 0) {
       const scroller = result.scrollers[0];
       const box = result.clipped[0];
@@ -1464,10 +1476,34 @@ export class Session {
           ? `${box.where} hides ${box.px} px of content past its right edge (overflow hidden) at ${size}${box.worst ? `; the worst offender is ${box.worst.what}, ${box.worst.px} px past the edge` : ''}`
           : `${result.cutOff[0].what} is cut off by the right edge of the window by ${result.cutOff[0].px} px at ${size}`;
       const more = details.length > 1 ? ` (${details.length - 1} more listed below)` : '';
-      return fail(`${headline}${more}.`, 'Make the offender wrap or shrink, or put it in a box that scrolls sideways on its own; hiding the overflow only hides the problem.', undefined, details.slice(1));
+      return fail(`${headline}${more}${fieldNote}.`, 'Make the offender wrap or shrink, or put it in a box that scrolls sideways on its own; hiding the overflow only hides the problem.', undefined, [...details.slice(1), ...fieldLines]);
     }
     const innerNote = inner.length > 0 ? `; ${inner.length} ${inner.length === 1 ? 'box scrolls' : 'boxes scroll'} sideways inside ${inner.length === 1 ? 'itself' : 'themselves'}, listed below` : '';
-    return pass(`nothing scrolls sideways at ${size}: ${result.checked.join(', ')} fit, nothing is hidden past a right edge, and nothing shown passes the right edge of the window${innerNote}`, inner.length > 0 ? inner : undefined);
+    const notes = [...inner, ...fieldLines];
+    return pass(
+      `nothing scrolls sideways at ${size}: ${result.checked.join(', ')} fit, nothing is hidden past a right edge, and nothing shown passes the right edge of the window${innerNote}${fieldNote}`,
+      notes.length > 0 ? notes : undefined,
+    );
+  }
+
+  private async expectWholeValues(region: string | undefined): Promise<StepOutcome> {
+    await this.quiet(QUIET_CAP_MS);
+    const scoped = await this.scoping(region, this.expectMs);
+    if (!scoped.ok) return scoped.outcome;
+    const scope = scoped.scopes?.[0] ?? (await scopesOf(this.p))[0];
+    const deadline = Date.now() + this.expectMs;
+    let result = await scope.root.evaluate(partialFieldsIn);
+    while (result.partial.length > 0 && Date.now() < deadline) {
+      await this.p.waitForTimeout(TEXT_POLL_MS);
+      result = await scope.root.evaluate(partialFieldsIn);
+    }
+    if (result.partial.length > 0) {
+      const [first, ...rest] = result.partial;
+      const more = rest.length > 0 ? ` (${rest.length} more listed below)` : '';
+      return fail(`${partialFieldText(first)}${more}, in ${scope.label}${scoped.note}.`, 'Widen the field or let it wrap, so a person can read the whole value without moving the caret.', undefined, rest.map(partialFieldText));
+    }
+    if (result.checked === 0) return fail(`No text field is shown in ${scope.label}${scoped.note}, so there was nothing to check.`, 'Point at the region that holds the fields, or check what is shown with snapshot.');
+    return pass(`every text field shown in ${scope.label}${scoped.note} shows its whole value (${result.checked} checked)`);
   }
 
   async snapshotText(scope: 'focus' | 'full', region?: Scope): Promise<{ where: string; text: string }> {
