@@ -17,6 +17,7 @@ export interface StepRecord {
   summary: string;
   next?: string;
   details: string[];
+  warnings?: string[];
   files: EvidenceFile[];
   failure?: { at: string; where: string; screenshot: EvidenceFile | null; snapshot: string | null; excerpt: string[]; outlined?: string | null };
 }
@@ -88,7 +89,7 @@ ol.steps > li.passed { border-left-color: var(--ok); } ol.steps > li.failed { bo
 .badge { display: inline-block; font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; padding: 1px 6px; border-radius: 4px; margin-right: 6px; }
 .badge.passed { color: var(--ok); background: var(--ok-bg); } .badge.failed { color: var(--bad); background: var(--card); border: 1px solid var(--bad); } .badge.not-run { color: var(--idle); background: var(--idle-bg); }
 .number { color: var(--muted); margin-right: 6px; font-variant-numeric: tabular-nums; }
-.did { margin: 6px 0 2px; } .saw { margin: 2px 0; } .next { margin: 2px 0; color: var(--bad); }
+.did { margin: 6px 0 2px; } .saw { margin: 2px 0; } .next { margin: 2px 0; color: var(--bad); } .warn { margin: 2px 0; font-weight: 600; }
 .label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; margin-right: 6px; }
 figure { margin: 10px 0 4px; } figure img { max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 4px; display: block; background: #fff; }
 figcaption { color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
@@ -162,6 +163,7 @@ function stepItem(step: StepRecord): string {
   );
   parts.push(`<p class="did"><span class="label">did</span><code>${escapeHtml(step.line)}</code>${step.source !== 'command line' ? ` <span class="label">from ${escapeHtml(step.source)}</span>` : ''}</p>`);
   if (step.result !== 'not run') parts.push(`<p class="saw"><span class="label">saw</span>${escapeHtml(step.summary)}</p>`);
+  for (const warning of step.warnings ?? []) parts.push(`<p class="warn"><span class="label">warning</span>${escapeHtml(warning)}</p>`);
   if (step.next) parts.push(`<p class="next"><span class="label">next</span>${escapeHtml(step.next)}</p>`);
   if (step.details.length > 0) {
     const body = `<pre>${escapeHtml(step.details.join('\n'))}</pre>`;
@@ -210,7 +212,7 @@ export function reportHtml(record: RunRecord): string {
       : `<ul class="seen">${expectations
           .map(
             (s) =>
-              `<li><span class="badge ${s.result === 'not run' ? 'not-run' : s.result}">${escapeHtml(s.result)}</span><a href="#step-${s.index}">step ${s.index}</a>: <code>${escapeHtml(s.line)}</code><br>${escapeHtml(s.result === 'not run' ? 'did not run' : s.summary)}</li>`,
+              `<li><span class="badge ${s.result === 'not run' ? 'not-run' : s.result}">${escapeHtml(s.result)}</span><a href="#step-${s.index}">step ${s.index}</a>: <code>${escapeHtml(s.line)}</code><br>${escapeHtml(s.result === 'not run' ? 'did not run' : s.summary)}${(s.warnings ?? []).map((w) => `<br><strong>warning:</strong> ${escapeHtml(w)}`).join('')}</li>`,
           )
           .join('\n')}</ul>`;
   return `<!doctype html>

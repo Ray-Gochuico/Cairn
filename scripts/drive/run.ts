@@ -325,11 +325,16 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       const step = records[item.index - 1];
       step.files = (outcome.files ?? []).map((file) => evidenceFile(out, file));
       step.details = outcome.details ?? [];
+      step.warnings = outcome.warnings ?? [];
+      const warn = () => {
+        for (const warning of step.warnings ?? []) say(`${'warn'.padEnd(STATUS_WIDTH)} ${number}  ${warning}`);
+      };
       if (outcome.ok) {
         passedCount += 1;
         step.result = 'passed';
         step.summary = outcome.summary;
         say(`${'ok'.padEnd(STATUS_WIDTH)} ${number}  ${short(item.line)}  ->  ${outcome.summary}`);
+        warn();
         if (!(options.quiet && QUIET_KINDS.has(item.step.kind))) for (const line of outcome.details ?? []) detail(`| ${line}`);
         continue;
       }
@@ -337,6 +342,7 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       step.summary = outcome.problem;
       step.next = outcome.next;
       say(`${'fail'.padEnd(STATUS_WIDTH)} ${number}  ${short(item.line)}  ->  ${outcome.problem}`);
+      warn();
       for (const line of outcome.details ?? []) detail(`- ${line}`);
       detail(`next: ${outcome.next}`);
       if (REFUSED.test(outcome.problem) && (await probe(server)).kind === 'free') {
@@ -378,7 +384,9 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
     if (serverGone) {
       if (record.failedExpectations.length > 0) ending = `${ending} Expectations that failed before it: ${failedList}.`;
     } else if (exitCode === EXIT.passed) {
-      ending = `${'done'.padEnd(STATUS_WIDTH)} ${planned.length} ${planned.length === 1 ? 'step' : 'steps'} passed in ${took} s.`;
+      const warned = records.filter((r) => (r.warnings ?? []).length > 0).map((r) => r.index);
+      const warnedText = warned.length > 0 ? ` Read the warning${warned.length === 1 ? '' : 's'} on step${warned.length === 1 ? '' : 's'} ${warned.join(', ')}.` : '';
+      ending = `${'done'.padEnd(STATUS_WIDTH)} ${planned.length} ${planned.length === 1 ? 'step' : 'steps'} passed in ${took} s.${warnedText}`;
     } else if (record.stoppedAt === null) {
       const count = record.failedExpectations.length;
       ending = `${'done'.padEnd(STATUS_WIDTH)} ${planned.length} steps ran in ${took} s; ${count} ${count === 1 ? 'expectation' : 'expectations'} failed: ${failedList}.`;

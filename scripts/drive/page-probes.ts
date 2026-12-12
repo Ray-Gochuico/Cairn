@@ -48,8 +48,32 @@ export function regionProbe(target: Element, args: RegionArgs): RegionResult {
       const kind = style.getPropertyValue(`border-${side.toLowerCase()}-style`);
       return width > 0 && kind !== 'none' && kind !== 'hidden';
     });
-    return boxed ? 'card' : null;
+    return boxed || ringed(style.boxShadow) ? 'card' : null;
   };
+  function ringed(shadow: string): boolean {
+    if (shadow === '' || shadow === 'none') return false;
+    const layers: string[] = [];
+    let depth = 0;
+    let current = '';
+    for (const ch of shadow) {
+      if (ch === '(') depth += 1;
+      if (ch === ')') depth -= 1;
+      if (ch === ',' && depth === 0) {
+        layers.push(current);
+        current = '';
+      } else current += ch;
+    }
+    layers.push(current);
+    return layers.some((layer) => {
+      const color = layer.match(/(rgba?|hsla?|oklch|oklab|lab|lch|color)\([^)]*\)|#[0-9a-f]{3,8}\b|\b[a-z]+\b(?<!inset|px)/i)?.[0] ?? '';
+      const alpha = color.match(/^rgba\([^)]*,\s*([\d.]+)\)$/i)?.[1] ?? color.match(/\/\s*([\d.]+%?)\s*\)$/)?.[1];
+      if (color.toLowerCase() === 'transparent' || (alpha !== undefined && parseFloat(alpha) === 0)) return false;
+      const lengths = (layer.replace(color, '').match(/-?[\d.]+px/g) ?? []).map(parseFloat);
+      if (lengths.length < 4) return false;
+      const [x, y, blur, spread] = lengths;
+      return x === 0 && y === 0 && blur === 0 && spread >= 1;
+    });
+  }
   const ownName = (el: Element, kind: string): string => {
     const label = norm(el.getAttribute('aria-label'));
     if (label !== '') return label;

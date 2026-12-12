@@ -698,17 +698,36 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
 
     it('finds a card by a later line, a table row by a cell and a list item by its text, and says what it resolved', async () => {
       const session = await open(monthly);
-      expect(passed(await step(session, 'expect-text Confirm in "Taxable Brokerage"'))).toMatch(/in card "\$277,500\.00" \(matched on its 2nd line "Taxable Brokerage · as of Nov 30, 2026"\)/);
-      expect(passed(await step(session, 'click Edit in "LAKESIDE BOOKS"'))).toMatch(/clicked button "Edit" in row "11\/12" \(matched on its 2nd line "LAKESIDE BOOKS"\)/);
+      const later = await step(session, 'expect-text Confirm in "Taxable Brokerage"');
+      expect(passed(later)).toMatch(/in card "\$277,500\.00"/);
+      expect(passed(later)).not.toMatch(/matched on its/);
+      expect(later.warnings).toEqual(['the region "Taxable Brokerage" was found by the 2nd line of card "$277,500.00" ("Taxable Brokerage · as of Nov 30, 2026"), not by its first line; the step used that card. If you meant another box, name it by its own first line.']);
+      const row = await step(session, 'click Edit in "LAKESIDE BOOKS"');
+      expect(passed(row)).toMatch(/clicked button "Edit" in row "11\/12"/);
+      expect(row.warnings?.[0]).toMatch(/^the region "LAKESIDE BOOKS" was found by the 2nd line of row "11\/12" \("LAKESIDE BOOKS"\)/);
       expect(passed(await step(session, 'click Save in "Sample Home"'))).toMatch(/clicked button "Save" in list item "Sample Home Save" \(the region name is a start match\)/);
       expect(passed(await step(session, 'click Save in "Partner Savings"'))).toMatch(/clicked button "Save Partner Savings balance" in card "Partner Savings" \(start match\)/);
+    });
+
+    it('counts a box drawn with a ring as a card, so an outer card does not stand in for it by a later line', async () => {
+      const session = await open(
+        shell(`<main><div style="border:1px solid #ccc;padding:8px">
+          <div>Accounts</div>
+          <div style="box-shadow:0 0 0 1px #ddd;padding:4px;margin:4px">Partner Savings<br>Enter a number</div>
+          <div style="box-shadow:rgba(0,0,0,0) 0 0 0 0, #ddd 0 0 0 1px, rgba(0,0,0,.05) 0 1px 2px 0;padding:4px;margin:4px">Joint Checking<br>Saved</div>
+        </div></main>`),
+      );
+      expect(failed(await step(session, 'expect-text Saved in "Partner Savings"'))).toMatch(/"Saved" is not shown in card "Partner Savings"/);
+      const ringed = await step(session, 'expect-text Saved in "Joint Checking"');
+      expect(passed(ringed)).toMatch(/in card "Joint Checking"/);
+      expect(ringed.warnings).toBeUndefined();
     });
 
     it('names a table row by what its input boxes hold', async () => {
       const session = await open(
         shell(`<div role="dialog" aria-modal="true" aria-label="Review transactions"><table><tr><td><input type="checkbox" aria-label="Include LAKESIDE BOOKS" checked></td><td><input aria-label="Date" value="2026-11-12"></td><td><input aria-label="Merchant" value="LAKESIDE BOOKS"></td><td><select aria-label="Category"><option>Home</option><option selected>Books</option></select></td></tr></table></div>`),
       );
-      expect(passed(await step(session, 'expect-checked "Include LAKESIDE BOOKS" in "LAKESIDE BOOKS"'))).toMatch(/in row "2026-11-12" \(matched on its 2nd line "LAKESIDE BOOKS"\)/);
+      expect(passed(await step(session, 'expect-checked "Include LAKESIDE BOOKS" in "LAKESIDE BOOKS"'))).toMatch(/in row "2026-11-12"/);
       expect(failed(await step(session, 'expect-text Home in "LAKESIDE BOOKS"'))).toMatch(/is not shown in row/);
     });
 
@@ -765,7 +784,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const session = await open(
         shell(`<main><div style="border:1px solid"><div>Behind card</div><button>Go</button></div></main><div role="dialog" aria-modal="true" aria-label="Review transactions"><table><tr><td>11/12</td><td>LAKESIDE BOOKS</td><td><input type="checkbox" aria-label="Include LAKESIDE BOOKS" checked></td></tr></table></div>`),
       );
-      expect(passed(await step(session, 'expect-checked "Include LAKESIDE BOOKS" in "LAKESIDE BOOKS"'))).toMatch(/in row "11\/12" \(matched on its 2nd line "LAKESIDE BOOKS"\)/);
+      expect(passed(await step(session, 'expect-checked "Include LAKESIDE BOOKS" in "LAKESIDE BOOKS"'))).toMatch(/in row "11\/12"/);
       expect(passed(await step(session, 'expect-text "LAKESIDE" in "Review transactions"'))).toMatch(/in dialog "Review transactions"/);
       expect(failed(await step(session, 'expect-text Go in "Behind card"'))).toMatch(/No card, row, list item, section or dialog is named "Behind card"/);
     });

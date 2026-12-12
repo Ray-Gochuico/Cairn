@@ -85,8 +85,8 @@ export interface SessionOptions {
 }
 
 export type StepOutcome =
-  | { ok: true; summary: string; details?: string[]; files?: string[] }
-  | { ok: false; problem: string; next: string; files?: string[]; details?: string[] };
+  | { ok: true; summary: string; details?: string[]; files?: string[]; warnings?: string[] }
+  | { ok: false; problem: string; next: string; files?: string[]; details?: string[]; warnings?: string[] };
 
 export interface ConsoleSummary {
   errors: number;
@@ -418,6 +418,8 @@ export class Session {
   private readonly dbResults = new Map<string, { step: number; name: string | undefined; sql: string; rows: Row[] }>();
   private readonly outside = new Map<string, number>();
   private focus: { locator: Locator; label: string } | null = null;
+  private warnings: string[] = [];
+  private depth = 0;
   private readonly blockedUrls = new Set<string>();
 
   constructor(options: SessionOptions) {
@@ -602,11 +604,23 @@ export class Session {
   }
 
   private aim(locator: Locator, label: string): void {
-    this.focus = { locator, label: label.replace(/ \((?:matched on its|[a-z ]+ match for) .*\)$/, '') };
+    this.focus = { locator, label: label.replace(/ \([a-z ]+ match for .*\)$/, '') };
   }
 
   async run(step: Step, index: number, fileBase: string = invocationDir()): Promise<StepOutcome> {
     this.focus = null;
+    const top = this.depth === 0;
+    if (top) this.warnings = [];
+    this.depth += 1;
+    try {
+      const outcome = await this.runOnce(step, index, fileBase);
+      return top && this.warnings.length > 0 ? { ...outcome, warnings: [...this.warnings] } : outcome;
+    } finally {
+      this.depth -= 1;
+    }
+  }
+
+  private async runOnce(step: Step, index: number, fileBase: string): Promise<StepOutcome> {
     try {
       if (step.kind !== 'open') await this.ensureLoaded();
       return await this.dispatch(step, index, fileBase);
@@ -713,6 +727,7 @@ export class Session {
     const found = await resolveRegion(this.p, region, timeoutMs);
     if (!found.ok) return { ok: false, outcome: fail(found.problem, found.next) };
     this.aim(found.scope.root, found.scope.label);
+    if (found.warning !== null && !this.warnings.includes(found.warning)) this.warnings.push(found.warning);
     return { ok: true, scopes: [found.scope], inText: ` in ${found.scope.label}`, note: found.note };
   }
 

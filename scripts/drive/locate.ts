@@ -108,7 +108,7 @@ export async function scopesOf(page: Page): Promise<Scope[]> {
   return facts.modal ? [dialog] : [dialog, ...pageScopes];
 }
 
-export type RegionFound = { ok: true; scope: Scope; note: string } | { ok: false; problem: string; next: string };
+export type RegionFound = { ok: true; scope: Scope; note: string; warning: string | null } | { ok: false; problem: string; next: string };
 
 let regionCounter = 0;
 
@@ -125,11 +125,15 @@ export async function resolveRegion(page: Page, name: string, timeoutMs: number)
     if (last.status === 'one') {
       const label = `${last.kind} "${last.label}"`;
       const shownLine = last.first.length > 50 ? `${last.first.slice(0, 47)}...` : last.first;
-      const where = last.line > 1 ? `${label} (matched on its ${last.line === 2 ? '2nd' : '3rd'} line "${shownLine}")` : label;
+      const warning =
+        last.line > 1
+          ? `the region "${name}" was found by the ${last.line === 2 ? '2nd' : '3rd'} line of ${label} ("${shownLine}"), not by its first line; the step used that ${last.kind}. If you meant another box, name it by its own first line.`
+          : null;
       return {
         ok: true,
-        scope: { kind: 'region', label: where, root: page.locator(`[${REGION_ATTR}="${token}"]`), modal: false },
+        scope: { kind: 'region', label, root: page.locator(`[${REGION_ATTR}="${token}"]`), modal: false },
         note: last.how === 'exact' ? '' : ` (the region name is a ${last.how} match)`,
+        warning,
       };
     }
     if (Date.now() >= deadline) break;
