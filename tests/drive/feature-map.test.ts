@@ -4,7 +4,7 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SECTIONS } from '../../src/components/layout/Sidebar';
 import { FEATURES, FEATURE_BY_ID } from '../../scripts/drive/feature-map';
-import { describeByQuery, featureList } from '../../scripts/drive/feature-format';
+import { describeByQuery, featureList, featureSearch, findFeature, searchFeatures } from '../../scripts/drive/feature-format';
 import { parseStep, type Step } from '../../scripts/drive/steps';
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -211,3 +211,77 @@ describe('feature map entries', () => {
     if (!missing.ok) expect(missing.error).toMatch(/monthly-check-in[\s\S]*features <word>/);
   });
 });
+
+describe('feature lookups by id, name and sidebar label', () => {
+  it('finds a feature by the name the list prints and by the sidebar label, in any case', () => {
+    const byName = findFeature('Monthly check-in');
+    expect(byName.ok && byName.feature.id).toBe('monthly-check-in');
+    const anyCase = findFeature('review transactions (from a pdf statement)');
+    expect(anyCase.ok && anyCase.feature.id).toBe('statement-review');
+    const hub = findFeature('Setup');
+    expect(hub.ok && hub.feature.id).toBe('setup');
+    const sidebar = findFeature('learn');
+    expect(sidebar.ok && sidebar.feature.id).toBe('learn');
+    expect(sidebar.ok && sidebar.how).toBe('id');
+    const label = findFeature('LEARN');
+    expect(label.ok && label.feature.id).toBe('learn');
+    expect(label.ok && label.how).toBe('sidebar label');
+  });
+
+  it('still opens a renamed entry by its former id', () => {
+    const former = findFeature('lever-loans');
+    expect(former.ok && former.feature.id).toBe('what-if-loans');
+    const csv = findFeature('import-review');
+    expect(csv.ok && csv.feature.id).toBe('csv-import');
+  });
+
+  it('refuses what it cannot find, with a suggestion and the search command', () => {
+    const missing = findFeature('statement');
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.error).toMatch(/statement-review[\s\S]*features <word>/);
+  });
+
+  it('searches ids, names, routes and sidebar labels for every word given', () => {
+    expect(searchFeatures('statement').map((f) => f.id)).toEqual(expect.arrayContaining(['statement-review', 'settings-statements']));
+    expect(searchFeatures('csv').map((f) => f.id)).toEqual(expect.arrayContaining(['csv-import', 'export-csv']));
+    expect(searchFeatures('check-in').map((f) => f.id)).toContain('monthly-check-in');
+    expect(searchFeatures('balance history').map((f) => f.id)).toEqual(['balance-history']);
+    expect(featureSearch('no-such-thing')).toMatch(/No feature mentions "no-such-thing"/);
+  });
+});
+
+describe('the entries added in round 2', () => {
+  it('maps the surfaces the round-1 verifier found missing, the protected concentration views each on its own', () => {
+    for (const id of [
+      'statement-review',
+      'person-view',
+      'update-balance',
+      'balance-history',
+      'export-csv',
+      'reimbursements',
+      'per-company-exposure',
+      'sector-exposure',
+      'concentration-health',
+      'setup',
+    ]) {
+      expect(FEATURE_BY_ID.has(id), id).toBe(true);
+    }
+  });
+
+  it('builds the PDF statement at run time instead of keeping a binary file in the repo', () => {
+    const review = FEATURE_BY_ID.get('statement-review');
+    expect(review?.files?.map((f) => f.name)).toEqual(['sample-statement.pdf']);
+    const bytes = review?.files?.[0].bytes() ?? new Uint8Array();
+    expect(new TextDecoder().decode(bytes.slice(0, 8))).toBe('%PDF-1.4');
+    expect(new TextDecoder().decode(bytes)).toContain('(LAKESIDE BOOKS) Tj');
+    expect(existsSync(path.join(ROOT, 'sample-statement.pdf'))).toBe(false);
+  });
+
+  it('names features with the words on screen, not builder words', () => {
+    for (const feature of FEATURES) {
+      expect(feature.name, feature.id).not.toMatch(/\blever\b|metric pills|Import review/i);
+      expect(feature.id, feature.id).not.toMatch(/^lever-/);
+    }
+  });
+});
+
