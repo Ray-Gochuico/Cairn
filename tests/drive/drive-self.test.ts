@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { FEATURES } from '../../scripts/drive/feature-map';
+import { imageSize } from '../../scripts/drive/image-size';
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const RUN = process.env.DRIVE_E2E === '1';
@@ -83,7 +84,7 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     const out = outDir('fail');
     const run = await drive(['--keep', '--out', out, 'open', '/spending', 'expect-text', 'No Such Merchant', 'snapshot']);
     expect(run.code).toBe(1);
-    expect(run.out).toMatch(/^fail +2 +expect-text "No Such Merchant" +-> +"No Such Merchant" is not on the page/m);
+    expect(run.out).toMatch(/^fail +2 +expect-text "No Such Merchant" +-> +"No Such Merchant" is not shown after/m);
     expect(run.out).toMatch(/what the page shows instead \(the main area at \/spending\)/);
     expect(run.out).toMatch(/failure screenshot: .*failure-step-02\.png/);
     expect(run.out).toMatch(/^stop +step 2 of 3 failed after 1 passed/m);
@@ -97,6 +98,94 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(run.code).toBe(2);
     expect(run.out).toBe('');
     expect(run.err).toMatch(/Nothing ran[\s\S]*step 2[\s\S]*starts with DELETE/);
+  }, 60_000);
+
+  it('saves a PDF review with two fast clicks, keeps going past a failed expectation and writes a page to review', async () => {
+    const out = outDir('round-2');
+    const run = await drive([
+      '--keep',
+      '--keep-going',
+      '--quiet',
+      '--clock',
+      '2026-12-11T09:00',
+      '--claim',
+      'A second Save stores nothing twice',
+      '--out',
+      out,
+      'open',
+      'statement-review',
+      'click',
+      'Save',
+      'x2',
+      'expect-no-text',
+      'Review transactions',
+      'db',
+      "SELECT merchant, count(*) AS copies FROM transactions WHERE source_pdf_filename = 'sample-statement.pdf' GROUP BY merchant HAVING copies > 1",
+      'open',
+      '/monthly',
+      'resize',
+      '1024x700',
+      'expect-no-sideways-scroll',
+      'expect-text',
+      'Enter a number',
+      'in',
+      'Joint Checking',
+      'snapshot',
+      'in',
+      'Joint Checking',
+      'screenshot',
+      'monthly.png',
+      'full',
+    ]);
+    expect(run.code).toBe(1);
+    expect(run.out).toMatch(/^ok +2 +click Save x2 +-> +sent 2 clicks to button "Save" in dialog "Review transactions" with no wait between them: 1 landed on the enabled control/m);
+    expect(run.out).toMatch(/^ok +4 +db .* +-> +0 rows, saved/m);
+    expect(run.out).toMatch(/^ok +7 +expect-no-sideways-scroll +-> +nothing scrolls sideways at 1024 px wide/m);
+    expect(run.out).toMatch(/^fail +8 +expect-text "Enter a number" in "Joint Checking" +-> +"Enter a number" is not shown in card "Joint Checking"/m);
+    expect(run.out).toMatch(/--keep-going: this expectation failed; the run goes on to the next step\./);
+    expect(run.out).toMatch(/^ok +9 +snapshot in "Joint Checking" +-> +card "Joint Checking" at \/monthly, \d+ lines, saved .*09-snapshot\.txt$/m);
+    expect(run.out).not.toMatch(/^ +\| .*balance for Joint Checking/m);
+    expect(run.out).toMatch(/^done +10 steps ran in [\d.]+ s; 1 expectation failed: step 8 \(expect-text "Enter a number" in "Joint Checking"\)\./m);
+    const shot = imageSize(readFileSync(path.join(out, 'monthly.png')));
+    expect(shot?.width).toBe(1024);
+    expect(shot?.height ?? 0).toBeGreaterThan(700);
+    expect(run.out).toContain(`(${shot?.width}x${shot?.height} px): the whole page`);
+    expect(readFileSync(path.join(out, '09-snapshot.txt'), 'utf8')).toContain('balance for Joint Checking');
+    const html = readFileSync(path.join(out, 'index.html'), 'utf8');
+    expect(html).toContain('<h1>A second Save stores nothing twice</h1>');
+    expect(html).toContain('<li id="step-8" class="failed">');
+    expect(html).toContain('src="monthly.png"');
+    expect(readFileSync(path.join(out, 'command.txt'), 'utf8')).toContain("npm run drive -- --keep --keep-going --quiet --clock 2026-12-11T09:00 --claim 'A second Save stores nothing twice'");
+    expect(readFileSync(path.join(out, 'replay.steps'), 'utf8')).toContain('click Save x2');
+    expect(readdirSync(path.join(out, 'files', 'statement-review'))).toEqual(['sample-statement.pdf']);
+    expect(JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'))).toMatchObject({ result: 'failed', failedExpectations: [8] });
+  }, 300_000);
+
+  it('runs a setup file then a check file as one run, and replays it from its own evidence', async () => {
+    scratch ??= mkdtempSync(path.join(os.tmpdir(), 'drive-self-'));
+    const folder = path.join(scratch, 'steps');
+    mkdirSync(folder, { recursive: true });
+    const setup = path.join(folder, 'setup.steps');
+    const check = path.join(folder, 'check.steps');
+    writeFileSync(setup, '# open the page\nopen spending\n');
+    writeFileSync(check, 'drop --drag "Import transactions" ../e2e-fixture.csv\nwait-text "2 rows parsed"\n');
+    writeFileSync(path.join(scratch, 'e2e-fixture.csv'), readFileSync(path.join(ROOT, 'e2e/fixtures/transactions.csv')));
+    const out = outDir('files');
+    const run = await drive(['--keep', '--out', out, '--file', setup, '--file', check]);
+    expect(run.code).toBe(0);
+    expect(run.out).toMatch(/^ok +2 +drop --drag "Import transactions" \.\.\/e2e-fixture\.csv +-> +dropped e2e-fixture\.csv on .* with drag-and-drop events/m);
+    expect(readdirSync(path.join(out, 'files'))).toEqual(['e2e-fixture.csv']);
+    const replayOut = outDir('replayed');
+    const replay = await drive(['--keep', '--out', replayOut, '--file', path.join(out, 'replay.steps')]);
+    expect(replay.code).toBe(0);
+    expect(replay.out).toMatch(/^done +3 steps passed/m);
+  }, 300_000);
+
+  it('refuses a misspelt step word before anything runs', async () => {
+    const run = await drive(['--out', outDir('misspelt'), 'open', 'spending', 'clik', 'Save']);
+    expect(run.code).toBe(2);
+    expect(run.out).toBe('');
+    expect(run.err).toMatch(/^clik is not a step\. Did you mean click\?/);
   }, 60_000);
 
   it('opens every seed-profile feature in the map and passes its checks', async () => {
