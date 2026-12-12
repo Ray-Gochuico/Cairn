@@ -427,6 +427,7 @@ export class Session {
   private warnings: string[] = [];
   private depth = 0;
   private readonly blockedUrls = new Set<string>();
+  private readonly unblocked = new Map<string, number>();
   private closing: Promise<string | null> | null = null;
 
   constructor(options: SessionOptions) {
@@ -477,6 +478,13 @@ export class Session {
       page.on('websocket', (socket) => {
         if (outsideWs(new URL(socket.url()))) this.countOutside(socket.url(), true);
       });
+    } else {
+      const outsideWs = outsideSocket(this.options.baseUrl);
+      page.on('websocket', (socket) => {
+        if (!outsideWs(new URL(socket.url()))) return;
+        const host = new URL(socket.url()).host;
+        this.unblocked.set(host, (this.unblocked.get(host) ?? 0) + 1);
+      });
     }
     page.on('pageerror', (error) => {
       this.consoleEntries.push({ level: 'pageerror', text: error.message, url: '' });
@@ -510,6 +518,9 @@ export class Session {
       outside: [...this.outside]
         .map(([host, seen]) => ({ host, count: seen.count, ...(seen.sockets > 0 ? { sockets: seen.sockets } : {}) }))
         .sort((a, b) => b.count - a.count || a.host.localeCompare(b.host)),
+      ...(this.unblocked.size > 0
+        ? { unblocked: [...this.unblocked].map(([host, count]) => ({ host, count, sockets: count })).sort((a, b) => b.count - a.count || a.host.localeCompare(b.host)) }
+        : {}),
     };
   }
 

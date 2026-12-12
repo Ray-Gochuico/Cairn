@@ -1331,9 +1331,45 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(run.otherUpgrades).toBe(0);
       expect(run.seenOther).not.toContain('message hello');
       expect(run.session.networkSummary().outside).toEqual([{ host: run.otherHost, count: 1, sockets: 1 }]);
+      expect(run.session.networkSummary().unblocked ?? []).toEqual([]);
       expect(networkLine(run.session.networkSummary())).toBe(
         `blocked 1 request to 1 outside host (${run.otherHost} 1, a WebSocket); only http, https and WebSocket connections to ${new URL(run.session.options.baseUrl).origin} were let through. Let them through with --allow-network.`,
       );
+    });
+
+    const workerPage = (otherPort: number) => () =>
+      shell(`<main>Worker</main><script>
+        const code = "const s = new WebSocket('ws://127.0.0.1:${otherPort}/'); s.onmessage = (e) => postMessage('message ' + e.data); s.onerror = () => postMessage('error'); s.onclose = () => postMessage('close');";
+        const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+        window.fromWorker = new Promise((resolve) => { worker.onmessage = (event) => resolve(event.data); setTimeout(() => resolve('nothing'), 1500); });
+      </script>`);
+
+    it('counts a WebSocket a worker opens, which the browser route cannot block, and says it went through', async () => {
+      if (browser === null) throw new Error('no browser');
+      const other = await listen(() => shell('<main>Other</main>'));
+      const own = await listen(workerPage(other.port));
+      try {
+        context = await browser.newContext({ viewport: VIEWPORT });
+        const opened = await context.newPage();
+        globalPage(opened);
+        const base = `http://127.0.0.1:${own.port}/`;
+        const session = Session.attach(opened, { baseUrl: base, out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000, allowNetwork: false });
+        await session.guardNetwork(context);
+        await opened.goto(base);
+        await opened.evaluate(() => (window as unknown as { fromWorker: Promise<string> }).fromWorker);
+        await opened.waitForTimeout(200);
+        const host = `127.0.0.1:${other.port}`;
+        const summary = session.networkSummary();
+        const reached = other.upgrades();
+        expect(summary.unblocked ?? []).toEqual(reached > 0 ? [{ host, count: reached, sockets: reached }] : []);
+        expect(reached).toBeGreaterThan(0);
+        const line = networkLine(summary);
+        expect(line).toContain(`apart from 1 WebSocket the driver could not block (${host} 1; a WebSocket a worker opens is out of its reach)`);
+        expect(line).not.toMatch(/^no request or WebSocket went to an outside host/);
+      } finally {
+        await closeListener(own);
+        await closeListener(other);
+      }
     });
 
     it('lets a WebSocket to another origin through with allowNetwork and counts it', async () => {

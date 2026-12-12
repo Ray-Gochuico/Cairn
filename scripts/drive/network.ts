@@ -10,6 +10,7 @@ export interface NetworkSummary {
   mode: 'blocked' | 'allowed';
   origin: string;
   outside: OutsideHost[];
+  unblocked?: OutsideHost[];
 }
 
 export const BLOCKED_BY_DRIVER = /net::ERR_BLOCKED_BY_CLIENT/;
@@ -36,7 +37,10 @@ export function networkLine(summary: NetworkSummary): string {
     if (total === 0) return 'no request or WebSocket went to an outside host, though --allow-network would have let them through';
     return `let ${plural(total, 'request')} to ${plural(summary.outside.length, 'outside host')} through (${hosts}), because of --allow-network`;
   }
-  const guarded = `only http, https and WebSocket connections to ${summary.origin} were let through`;
-  if (total === 0) return `no request or WebSocket went to an outside host; ${guarded}`;
+  const unblocked = summary.unblocked ?? [];
+  const leaked = unblocked.reduce((sum, o) => sum + o.count, 0);
+  const apart = leaked === 0 ? '' : `apart from ${plural(leaked, 'WebSocket')} the driver could not block (${unblocked.map((o) => `${o.host} ${o.count}`).join('; ')}; a WebSocket a worker opens is out of its reach), `;
+  const guarded = `${apart}only http, https and WebSocket connections to ${summary.origin} were let through`;
+  if (total === 0) return `${leaked === 0 ? 'no request or WebSocket went to an outside host' : 'nothing to an outside host was blocked'}; ${guarded}`;
   return `blocked ${plural(total, 'request')} to ${plural(summary.outside.length, 'outside host')} (${hosts}); ${guarded}. Let them through with --allow-network.`;
 }
