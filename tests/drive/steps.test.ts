@@ -34,7 +34,6 @@ describe('parseStep', () => {
   it('takes the rest of the line as the name or text, with or without quotes', () => {
     expect(step('click Save changes')).toEqual({ kind: 'click', name: 'Save changes' });
     expect(step('click "Save changes"')).toEqual({ kind: 'click', name: 'Save changes' });
-    expect(step("click 'Ray''s plan'")).toEqual({ kind: 'click', name: "'Ray''s plan'" });
     expect(step('wait-text Net worth is up')).toEqual({ kind: 'wait-text', text: 'Net worth is up' });
     expect(step('expect-text "Whole Foods"')).toEqual({ kind: 'expect-text', text: 'Whole Foods' });
     expect(step("expect-no-text Ray's")).toEqual({ kind: 'expect-no-text', text: "Ray's" });
@@ -166,12 +165,12 @@ describe('parseStep, the steps added in round 2', () => {
 
   it('reads expect-contrast with an optional ratio from 1 to 21', () => {
     expect(step('expect-contrast "Enter a number"')).toEqual({ kind: 'expect-contrast', text: 'Enter a number' });
-    expect(step('expect-contrast "Enter a number" 7')).toEqual({ kind: 'expect-contrast', text: 'Enter a number', ratio: 7 });
+    expect(step('expect-contrast "Enter a number" 7:1')).toEqual({ kind: 'expect-contrast', text: 'Enter a number', ratio: 7 });
     expect(step('expect-contrast Saved 4.5:1')).toEqual({ kind: 'expect-contrast', text: 'Saved', ratio: 4.5 });
     expect(step('expect-contrast "Step 3"')).toEqual({ kind: 'expect-contrast', text: 'Step 3' });
     expect(step('expect-contrast 2026')).toEqual({ kind: 'expect-contrast', text: '2026' });
-    expect(error('expect-contrast Total 2026')).toMatch(/between 1 and 21[\s\S]*quote the text/);
-    expect(error('expect-contrast')).toMatch(/expect-contrast <text> \[ratio\]/);
+    expect(error('expect-contrast Total 30:1')).toMatch(/between 1:1 and 21:1/);
+    expect(error('expect-contrast')).toMatch(/expect-contrast <text> \[ratio:1\]/);
   });
 
   it('reads expect-no-sideways-scroll with nothing after it', () => {
@@ -200,7 +199,7 @@ describe('parseStep, the steps added in round 2', () => {
     expect(step('snapshot in "Partner Savings"')).toEqual({ kind: 'snapshot', scope: 'focus', region: 'Partner Savings' });
     expect(step('fill "balance for X" 5 in "X"')).toEqual({ kind: 'fill', label: 'balance for X', value: '5', region: 'X' });
     expect(step('expect-checked "Flip signs" in "File 2 of 2"')).toEqual({ kind: 'expect-checked', name: 'Flip signs', region: 'File 2 of 2' });
-    expect(step('expect-contrast "Enter a number" 3 in "Joint Checking"')).toEqual({
+    expect(step('expect-contrast "Enter a number" 3:1 in "Joint Checking"')).toEqual({
       kind: 'expect-contrast',
       text: 'Enter a number',
       ratio: 3,
@@ -231,6 +230,7 @@ describe('parseStep, the steps added in round 2', () => {
         'expect-disabled',
         'expect-empty',
         'expect-enabled',
+        'expect-no-console-errors',
         'expect-no-sideways-scroll',
         'expect-no-text',
         'expect-text',
@@ -243,6 +243,68 @@ describe('parseStep, the steps added in round 2', () => {
     for (const line of ['click Save', 'fill A 1', 'type A 1', 'select A B', 'drop A a.csv', 'open spending', 'wait-text Saved', 'snapshot']) {
       expect(isExpectation(step(line)), line).toBe(false);
     }
+  });
+});
+
+describe('parseStep refuses quoting slips instead of guessing', () => {
+  it('refuses a text step whose quote is never closed', () => {
+    expect(error('expect-no-text "Could not save')).toMatch(/quote is not closed/);
+    expect(error('expect-text "Could not save')).toMatch(/quote is not closed/);
+    expect(error('wait-text Saved "now')).toMatch(/quote is not closed/);
+  });
+
+  it('refuses quoted text followed by more words, such as a region that is not quoted', () => {
+    expect(error('expect-no-text "Import failed" in Review')).toMatch(/more words follow[\s\S]*in "Review"/);
+    expect(error(`expect-no-text 'Import failed' "x"`)).toMatch(/more words follow/);
+    expect(error('expect-text "Import failed" now')).toMatch(/Quote the whole text/);
+    expect(error('click "Save" changes')).toMatch(/more words follow/);
+    expect(error("click 'Ray''s plan'")).toMatch(/more words follow/);
+    expect(error('expect-text Total "12"')).toMatch(/Quote the whole text/);
+  });
+
+  it('still reads correctly written text steps', () => {
+    expect(step('expect-no-text Import failed in "Review"')).toEqual({ kind: 'expect-no-text', text: 'Import failed', region: 'Review' });
+    expect(step(`expect-no-text "He said 'no'"`)).toEqual({ kind: 'expect-no-text', text: "He said 'no'" });
+    expect(step("expect-text Ray's plan")).toEqual({ kind: 'expect-text', text: "Ray's plan" });
+    expect(step("db SELECT name FROM t WHERE a = 'x' AND b = 'it''s'")).toEqual({ kind: 'db', sql: "SELECT name FROM t WHERE a = 'x' AND b = 'it''s'" });
+    expect(step(String.raw`db SELECT name FROM t WHERE path = 'C:\'`)).toEqual({ kind: 'db', sql: String.raw`SELECT name FROM t WHERE path = 'C:\'` });
+  });
+
+  it('refuses expect-no-text with an unquoted in that may be a region slip', () => {
+    expect(error('expect-no-text Import failed in Review')).toMatch(/quote[\s\S]*in "Review"/i);
+    expect(step('expect-no-text Sign in')).toEqual({ kind: 'expect-no-text', text: 'Sign in' });
+  });
+
+  it('reads full after quoted text as the whole page, sidebar included, and refuses it unquoted', () => {
+    expect(step('expect-text "Net Worth" full')).toEqual({ kind: 'expect-text', text: 'Net Worth', full: true });
+    expect(step('expect-no-text "Could not save" full')).toEqual({ kind: 'expect-no-text', text: 'Could not save', full: true });
+    expect(error('expect-no-text Could not save full')).toMatch(/quote the text/i);
+    expect(error('expect-text "Net Worth" full in "Primary"')).toMatch(/full or in/);
+  });
+});
+
+describe('parseStep keeps screenshots inside the evidence folder', () => {
+  it('takes a file name or a sub-folder', () => {
+    expect(step('screenshot shots/monthly.png')).toEqual({ kind: 'screenshot', file: 'shots/monthly.png', full: false });
+  });
+
+  it('refuses a path that leaves the evidence folder', () => {
+    expect(error('screenshot ../escape.png')).toMatch(/saved in the evidence folder/);
+    expect(error('screenshot shots/../../escape.png')).toMatch(/saved in the evidence folder/);
+    expect(error('screenshot /tmp/escape.png')).toMatch(/saved in the evidence folder/);
+  });
+});
+
+describe('parseStep, expect-contrast ratios and counted clicks', () => {
+  it('reads a ratio only when written as N:1, so text that ends in a number stays text', () => {
+    expect(step('expect-contrast Step 3')).toEqual({ kind: 'expect-contrast', text: 'Step 3' });
+    expect(step('expect-contrast Total 2026')).toEqual({ kind: 'expect-contrast', text: 'Total 2026' });
+    expect(error('expect-contrast "Big grey" 4.5')).toMatch(/4\.5:1/);
+  });
+
+  it('reads expect-no-console-errors with nothing after it', () => {
+    expect(step('expect-no-console-errors')).toEqual({ kind: 'expect-no-console-errors' });
+    expect(error('expect-no-console-errors now')).toMatch(/no arguments/);
   });
 });
 

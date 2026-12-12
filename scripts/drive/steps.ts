@@ -36,13 +36,13 @@ export const STEP_GUIDE = [
   },
   {
     name: 'expect-text',
-    usage: 'expect-text <text>',
-    does: 'Check that the text is shown, as visible text, an accessible label or within one line snapshot prints, within 5 seconds.',
+    usage: 'expect-text <text> [full]',
+    does: 'Check that a person can see the text, as whole words in the given case, within 5 seconds; full after quoted text searches the sidebar too.',
   },
   {
     name: 'expect-no-text',
-    usage: 'expect-no-text <text>',
-    does: 'Check that the text is not shown in any of those ways, allowing 5 seconds for it to go.',
+    usage: 'expect-no-text <text> [full]',
+    does: 'Check that a person cannot see the text in any case or as part of a word, allowing 5 seconds for it to go.',
   },
   {
     name: 'expect-url',
@@ -57,12 +57,16 @@ export const STEP_GUIDE = [
     does: 'Check exactly what the field holds, or the option the choice box shows.',
   },
   { name: 'expect-empty', usage: 'expect-empty <label> [#n]', does: 'Check that the field holds nothing.' },
-  { name: 'expect-disabled', usage: 'expect-disabled <name> [#n]', does: 'Check that the control cannot be used right now.' },
-  { name: 'expect-enabled', usage: 'expect-enabled <name> [#n]', does: 'Check that the control can be used.' },
+  { name: 'expect-disabled', usage: 'expect-disabled <name> [#n]', does: 'Check that the control is marked disabled (disabled or aria-disabled).' },
+  {
+    name: 'expect-enabled',
+    usage: 'expect-enabled <name> [#n]',
+    does: 'Check that the control is not marked disabled and a person can use it: not inert, taking pointer events and not covered.',
+  },
   {
     name: 'expect-contrast',
-    usage: 'expect-contrast <text> [ratio]',
-    does: 'Measure the contrast of the text against the colour drawn behind it; it fails below the ratio (4.5, or 3 for large text, unless given).',
+    usage: 'expect-contrast <text> [ratio:1]',
+    does: 'Measure the contrast of the text against the colour drawn behind it; it fails below the ratio (4.5:1, or 3:1 for large text, unless given as 7:1).',
   },
   {
     name: 'expect-no-sideways-scroll',
@@ -91,6 +95,11 @@ export const STEP_GUIDE = [
     usage: 'console',
     does: 'Print the app console errors and warnings so far, identical lines once with a count, leaving out the known browser-shim noise.',
   },
+  {
+    name: 'expect-no-console-errors',
+    usage: 'expect-no-console-errors',
+    does: 'Check that the app has logged no console errors and thrown no page errors so far, leaving out the known browser-shim noise.',
+  },
   { name: 'reload', usage: 'reload', does: 'Let pending saves reach the database, then reload the page.' },
 ] as const;
 
@@ -109,9 +118,7 @@ export type Step =
   | { kind: 'press'; key: string }
   | ({ kind: 'select'; label: string; option: string } & Pointed)
   | ({ kind: 'drop'; label: string; files: string[]; drag?: true } & Pointed)
-  | { kind: 'wait-text'; text: string; region?: string }
-  | { kind: 'expect-text'; text: string; region?: string }
-  | { kind: 'expect-no-text'; text: string; region?: string }
+  | { kind: TextStepName; text: string; region?: string; full?: true }
   | { kind: 'expect-url'; path: string }
   | ({ kind: StateCheck; name: string } & Pointed)
   | ({ kind: 'expect-value'; label: string; value: string } & Pointed)
@@ -124,7 +131,10 @@ export type Step =
   | { kind: 'resize'; width: number; height: number }
   | { kind: 'theme'; scheme: 'light' | 'dark' }
   | { kind: 'console' }
+  | { kind: 'expect-no-console-errors' }
   | { kind: 'reload' };
+
+export type TextStepName = 'wait-text' | 'expect-text' | 'expect-no-text';
 
 export type ParsedStep = { ok: true; step: Step } | { ok: false; error: string };
 
@@ -162,6 +172,7 @@ export const EXPECTATION_STEPS: ReadonlySet<string> = new Set([
   'expect-enabled',
   'expect-contrast',
   'expect-no-sideways-scroll',
+  'expect-no-console-errors',
 ]);
 
 export const isExpectation = (step: Step): boolean => EXPECTATION_STEPS.has(step.kind);
@@ -225,9 +236,32 @@ function tokenize(text: string): Tokens {
   return { ok: true, tokens };
 }
 
-function restText(text: string): string {
+type Rest = { ok: true; text: string } | { ok: false; error: string };
+
+const QUOTE_THE_WHOLE = 'Quote the whole text, or end the step with in and a quoted region';
+
+function restText(text: string): Rest {
   const trimmed = text.trim();
-  if (trimmed === '') return '';
+  if (trimmed === '') return { ok: true, text: '' };
+  const read = tokenize(trimmed);
+  if (!read.ok) return read;
+  const { tokens } = read;
+  if (tokens.length === 1 && tokens[0].quoted) return { ok: true, text: tokens[0].value };
+  const [first] = tokens;
+  if (first.quoted) {
+    const after = trimmed.slice(first.end).trim();
+    const region = after.match(/^in\s+(.+)$/);
+    const example = region ? `, such as: in "${region[1].replace(/^["']|["']$/g, '')}"` : '';
+    return { ok: false, error: `"${first.value}" is quoted, but more words follow it (${after}). ${QUOTE_THE_WHOLE}${example}.` };
+  }
+  if (tokens.some((t) => t.quoted)) {
+    return { ok: false, error: `The text mixes quoted and unquoted words (${trimmed}). ${QUOTE_THE_WHOLE}, such as: "${trimmed.replace(/["']/g, '')}".` };
+  }
+  return { ok: true, text: trimmed };
+}
+
+function sqlText(text: string): string {
+  const trimmed = text.trim();
   const read = tokenize(trimmed);
   if (read.ok && read.tokens.length === 1 && read.tokens[0].quoted) return read.tokens[0].value;
   return trimmed;
@@ -317,7 +351,8 @@ export function misspeltWordsIn(text: string): string[] {
 const ORDINAL_FIRST = /^#(\d+)(?:\s+|$)/;
 const ORDINAL_LAST = /^([\s\S]*\S)\s+#(\d+)$/;
 const REPEAT_LAST = /^([\s\S]*\S)\s+x(\d+)$/;
-const RATIO_LAST = /^([\s\S]*\S)\s+(\d+(?:\.\d+)?)(?::1)?$/;
+const RATIO_LAST = /^([\s\S]*\S)\s+(\d+(?:\.\d+)?):1$/;
+const BARE_NUMBER_LAST = /^\s*(\d+(?:\.\d+)?)$/;
 
 type Ordinal = { ok: true; nth?: number; rest: string } | { ok: false; error: string };
 
@@ -372,23 +407,27 @@ function labelled(name: LabelledName, rest: string, region: string | undefined, 
   const counted = leadingOrdinal(rest.slice(first.end));
   if (!counted.ok) return { ok: false, error: counted.error };
   if (counted.rest === '') return needs(name, what);
-  return { ok: true, step: withExtras(build(first.value, restText(counted.rest)), { nth: counted.nth, region }) };
+  const value = restText(counted.rest);
+  if (!value.ok) return value;
+  return { ok: true, step: withExtras(build(first.value, value.text), { nth: counted.nth, region }) };
 }
 
 function labelOnly(name: 'clear' | 'expect-empty', rest: string, region: string | undefined): ParsedStep {
   const counted = trailingOrdinal(rest);
   if (!counted.ok) return { ok: false, error: counted.error };
   const label = restText(counted.rest);
-  if (label === '') return needs(name, 'a label');
-  return { ok: true, step: withExtras({ kind: name, label } as Step, { nth: counted.nth, region }) };
+  if (!label.ok) return label;
+  if (label.text === '') return needs(name, 'a label');
+  return { ok: true, step: withExtras({ kind: name, label: label.text } as Step, { nth: counted.nth, region }) };
 }
 
 function named(name: StateCheck, rest: string, region: string | undefined): ParsedStep {
   const counted = trailingOrdinal(rest);
   if (!counted.ok) return { ok: false, error: counted.error };
   const target = restText(counted.rest);
-  if (target === '') return needs(name, 'a name');
-  return { ok: true, step: withExtras({ kind: name, name: target } as Step, { nth: counted.nth, region }) };
+  if (!target.ok) return target;
+  if (target.text === '') return needs(name, 'a name');
+  return { ok: true, step: withExtras({ kind: name, name: target.text } as Step, { nth: counted.nth, region }) };
 }
 
 function clickStep(rest: string, region: string | undefined): ParsedStep {
@@ -406,20 +445,50 @@ function clickStep(rest: string, region: string | undefined): ParsedStep {
   const counted = trailingOrdinal(remaining);
   if (!counted.ok) return { ok: false, error: counted.error };
   const target = restText(counted.rest);
-  if (target === '') return needs('click', 'a name');
-  return { ok: true, step: withExtras({ kind: 'click' as const, name: target }, { nth: counted.nth, region, times }) };
+  if (!target.ok) return target;
+  if (target.text === '') return needs('click', 'a name');
+  return { ok: true, step: withExtras({ kind: 'click' as const, name: target.text }, { nth: counted.nth, region, times }) };
 }
 
-function textStep(name: 'wait-text' | 'expect-text' | 'expect-no-text', rest: string, region: string | undefined): ParsedStep {
+function textStep(name: TextStepName, rest: string, region: string | undefined): ParsedStep {
+  const read = tokenize(rest.trim());
+  if (!read.ok) return read;
+  const { tokens } = read;
+  const last = tokens[tokens.length - 1];
+  if (tokens.length === 2 && tokens[0].quoted && !last.quoted && last.value === 'full') {
+    if (region !== undefined) return { ok: false, error: `${name} takes full or in "<region>", not both. full searches the whole page; in searches one region.` };
+    if (tokens[0].value.trim() === '') return needs(name, 'some text');
+    return { ok: true, step: { kind: name, text: tokens[0].value, full: true } };
+  }
+  if (tokens.length > 1 && !tokens[0].quoted && !last.quoted && last.value === 'full') {
+    const shownText = rest.trim().replace(/\s+full$/, '');
+    return {
+      ok: false,
+      error: `To search the whole page, quote the text before full, such as: ${name} "${shownText}" full. If full is part of the text, quote the whole text.`,
+    };
+  }
+  if (name === 'expect-no-text' && region === undefined && tokens.length > 2 && tokens.every((t) => !t.quoted)) {
+    const at = tokens.findIndex((t, i) => i > 0 && i < tokens.length - 1 && t.value === 'in');
+    if (at > 0) {
+      const before = tokens.slice(0, at).map((t) => t.value).join(' ');
+      const after = tokens.slice(at + 1).map((t) => t.value).join(' ');
+      return {
+        ok: false,
+        error: `Unquoted text with the word in followed by more words reads like a region slip. Quote the region: expect-no-text ${before} in "${after}", or quote the text if in is part of it: expect-no-text "${rest.trim()}".`,
+      };
+    }
+  }
   const text = restText(rest);
-  if (text === '') return needs(name, 'some text');
-  return { ok: true, step: withExtras({ kind: name, text }, { region }) };
+  if (!text.ok) return text;
+  if (text.text === '') return needs(name, 'some text');
+  return { ok: true, step: withExtras({ kind: name, text: text.text }, { region }) };
 }
 
 function contrastStep(rest: string, region: string | undefined): ParsedStep {
   const trimmed = rest.trim();
   const read = tokenize(trimmed);
   if (!read.ok) return { ok: false, error: read.error };
+  const [first] = read.tokens;
   const last = read.tokens[read.tokens.length - 1];
   let text = trimmed;
   let ratio: number | undefined;
@@ -427,16 +496,16 @@ function contrastStep(rest: string, region: string | undefined): ParsedStep {
   if (match && last !== undefined && !last.quoted && read.tokens.length > 1) {
     ratio = Number(match[2]);
     if (ratio < MIN_RATIO || ratio > MAX_RATIO) {
-      return {
-        ok: false,
-        error: `A contrast ratio is between ${MIN_RATIO} and ${MAX_RATIO} (got ${match[2]}). To check text that ends in a number, quote the text: expect-contrast "Step 3"`,
-      };
+      return { ok: false, error: `A contrast ratio is between ${MIN_RATIO}:1 and ${MAX_RATIO}:1 (got ${match[2]}:1).` };
     }
     text = match[1];
+  } else if (first?.quoted && read.tokens.length === 2 && !last.quoted && BARE_NUMBER_LAST.test(last.value)) {
+    return { ok: false, error: `Write a contrast ratio with :1 after it, such as: expect-contrast "${first.value}" ${last.value}:1` };
   }
   const target = restText(text);
-  if (target === '') return needs('expect-contrast', 'the text to measure');
-  return { ok: true, step: withExtras({ kind: 'expect-contrast' as const, text: target }, { region, ...(ratio === undefined ? {} : { ratio }) }) };
+  if (!target.ok) return target;
+  if (target.text === '') return needs('expect-contrast', 'the text to measure');
+  return { ok: true, step: withExtras({ kind: 'expect-contrast' as const, text: target.text }, { region, ...(ratio === undefined ? {} : { ratio }) }) };
 }
 
 function dropStep(rest: string, region: string | undefined): ParsedStep {
@@ -466,7 +535,7 @@ function dropStep(rest: string, region: string | undefined): ParsedStep {
   };
 }
 
-function noArguments(name: 'console' | 'reload' | 'expect-no-sideways-scroll', rest: string): ParsedStep {
+function noArguments(name: 'console' | 'reload' | 'expect-no-sideways-scroll' | 'expect-no-console-errors', rest: string): ParsedStep {
   if (rest.trim() !== '') return { ok: false, error: `${name} takes no arguments. Write it as: ${name}` };
   return { ok: true, step: { kind: name } };
 }
@@ -493,8 +562,9 @@ export function parseStep(line: string): ParsedStep {
   switch (name) {
     case 'open': {
       const target = restText(rest);
-      if (target === '') return needs('open', 'a feature or a route');
-      return { ok: true, step: { kind: 'open', target } };
+      if (!target.ok) return target;
+      if (target.text === '') return needs('open', 'a feature or a route');
+      return { ok: true, step: { kind: 'open', target: target.text } };
     }
     case 'click':
       return clickStep(rest, region);
@@ -504,8 +574,9 @@ export function parseStep(line: string): ParsedStep {
       return textStep(name, rest, region);
     case 'expect-url': {
       const path = restText(rest);
-      if (!path.startsWith('/')) return needs('expect-url', 'a path that starts with /');
-      return { ok: true, step: { kind: 'expect-url', path } };
+      if (!path.ok) return path;
+      if (!path.text.startsWith('/')) return needs('expect-url', 'a path that starts with /');
+      return { ok: true, step: { kind: 'expect-url', path: path.text } };
     }
     case 'fill':
       return labelled('fill', rest, region, (label, value) => ({ kind: 'fill', label, value }));
@@ -526,7 +597,9 @@ export function parseStep(line: string): ParsedStep {
     case 'expect-contrast':
       return contrastStep(rest, region);
     case 'press': {
-      const key = restText(rest);
+      const read = restText(rest);
+      if (!read.ok) return read;
+      const key = read.text;
       if (key === '') return needs('press', 'a key');
       if (/\s/.test(key)) {
         return { ok: false, error: `press takes one key or chord, such as Enter or Shift+Tab (got "${key}"). Use one press step per key.` };
@@ -542,7 +615,7 @@ export function parseStep(line: string): ParsedStep {
       return { ok: false, error: `snapshot takes nothing, the word full, or in "<region>". Write it as: snapshot, snapshot full or snapshot in "Joint Checking"` };
     }
     case 'db': {
-      const check = checkSelectOnly(restText(rest));
+      const check = checkSelectOnly(sqlText(rest));
       if (!check.ok) return { ok: false, error: check.reason };
       return { ok: true, step: { kind: 'db', sql: check.sql } };
     }
@@ -556,6 +629,12 @@ export function parseStep(line: string): ParsedStep {
       }
       if (extra !== undefined || (flag !== undefined && flag.value !== 'full')) {
         return { ok: false, error: `screenshot takes a file name and, optionally, the word full. Write it as: ${usageOf('screenshot')}` };
+      }
+      if (!staysInside(file.value)) {
+        return {
+          ok: false,
+          error: `Screenshots are saved in the evidence folder, so give a file name or a sub-folder, such as: screenshot shots/monthly.png (got "${file.value}").`,
+        };
       }
       return { ok: true, step: { kind: 'screenshot', file: file.value, full: flag !== undefined } };
     }
@@ -579,8 +658,24 @@ export function parseStep(line: string): ParsedStep {
     case 'console':
     case 'reload':
     case 'expect-no-sideways-scroll':
+    case 'expect-no-console-errors':
       return noArguments(name, rest);
   }
+}
+
+export function staysInside(file: string): boolean {
+  if (file.startsWith('/') || file.startsWith('\\') || /^[A-Za-z]:/.test(file)) return false;
+  const parts: string[] = [];
+  for (const part of file.split(/[\\/]+/)) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      if (parts.length === 0) return false;
+      parts.pop();
+    } else {
+      parts.push(part);
+    }
+  }
+  return parts.length > 0;
 }
 
 export function quoteArg(arg: string): string {
