@@ -90,7 +90,7 @@ describe('parseStep', () => {
     expect(step('theme dark')).toEqual({ kind: 'theme', scheme: 'dark' });
     expect(step('console')).toEqual({ kind: 'console' });
     expect(step('reload')).toEqual({ kind: 'reload' });
-    expect(error('snapshot everything')).toMatch(/snapshot, snapshot full or snapshot in/);
+    expect(error('snapshot everything')).toMatch(/snapshot, snapshot full, snapshot in/);
     expect(error('screenshot spending.gif')).toMatch(/\.png/);
     expect(error('resize big')).toMatch(/390x844/);
     expect(error('resize 10x10')).toMatch(/between/);
@@ -227,12 +227,15 @@ describe('parseStep, the steps added in round 2', () => {
       [
         'expect-checked',
         'expect-contrast',
+        'expect-db',
         'expect-disabled',
         'expect-empty',
         'expect-enabled',
         'expect-no-console-errors',
         'expect-no-sideways-scroll',
         'expect-no-text',
+        'expect-rows',
+        'expect-same-rows',
         'expect-text',
         'expect-unchecked',
         'expect-url',
@@ -305,6 +308,44 @@ describe('parseStep, expect-contrast ratios and counted clicks', () => {
   it('reads expect-no-console-errors with nothing after it', () => {
     expect(step('expect-no-console-errors')).toEqual({ kind: 'expect-no-console-errors' });
     expect(error('expect-no-console-errors now')).toMatch(/no arguments/);
+  });
+});
+
+describe('parseStep, database expectations and named evidence', () => {
+  it('reads expect-db with the value first, then the SELECT', () => {
+    expect(step('expect-db 12000 SELECT total_value FROM accounts WHERE id = 1')).toEqual({ kind: 'expect-db', expected: '12000', sql: 'SELECT total_value FROM accounts WHERE id = 1' });
+    expect(step(`expect-db "Joint Checking" SELECT name FROM accounts WHERE id = 1`)).toEqual({ kind: 'expect-db', expected: 'Joint Checking', sql: 'SELECT name FROM accounts WHERE id = 1' });
+    expect(step('expect-db null SELECT note FROM accounts WHERE id = 1')).toEqual({ kind: 'expect-db', expected: null, sql: 'SELECT note FROM accounts WHERE id = 1' });
+    expect(step('expect-db "null" SELECT note FROM accounts')).toEqual({ kind: 'expect-db', expected: 'null', sql: 'SELECT note FROM accounts' });
+    expect(error('expect-db SELECT count(*) FROM transactions = 4')).toMatch(/takes the value first, then the SELECT, such as: expect-db 4 SELECT count\(\*\) FROM transactions/);
+    expect(error('expect-db 4')).toMatch(/expect-db <value> <SELECT \.\.\.>/);
+    expect(error('expect-db 4 DELETE FROM transactions')).toMatch(/only reads/);
+    expect(isExpectation(step('expect-db 4 SELECT 1'))).toBe(true);
+  });
+
+  it('reads expect-rows with a count, then the SELECT', () => {
+    expect(step("expect-rows 0 SELECT 1 FROM transactions WHERE amount = 0")).toEqual({ kind: 'expect-rows', count: 0, sql: 'SELECT 1 FROM transactions WHERE amount = 0' });
+    expect(error('expect-rows four SELECT 1')).toMatch(/expect-rows takes a whole number of rows first/);
+    expect(error('expect-rows 2')).toMatch(/expect-rows <n> <SELECT \.\.\.>/);
+    expect(isExpectation(step('expect-rows 1 SELECT 1'))).toBe(true);
+  });
+
+  it('reads expect-same-rows with a db step name or number, and an optional SELECT', () => {
+    expect(step('expect-same-rows balances-before')).toEqual({ kind: 'expect-same-rows', ref: 'balances-before' });
+    expect(step('expect-same-rows 3')).toEqual({ kind: 'expect-same-rows', ref: 3 });
+    expect(step('expect-same-rows before SELECT name FROM accounts')).toEqual({ kind: 'expect-same-rows', ref: 'before', sql: 'SELECT name FROM accounts' });
+    expect(error('expect-same-rows')).toMatch(/expect-same-rows <db step name or number> \[SELECT \.\.\.\]/);
+    expect(error('expect-same-rows Before')).toMatch(/lower-case letters, digits and dashes/);
+    expect(isExpectation(step('expect-same-rows 3'))).toBe(true);
+  });
+
+  it('names a db or snapshot step with as, so its file keeps its name when steps are added', () => {
+    expect(step('db as balances-before SELECT name FROM accounts')).toEqual({ kind: 'db', name: 'balances-before', sql: 'SELECT name FROM accounts' });
+    expect(step('snapshot as before-save')).toEqual({ kind: 'snapshot', scope: 'focus', name: 'before-save' });
+    expect(step('snapshot as whole full')).toEqual({ kind: 'snapshot', scope: 'full', name: 'whole' });
+    expect(step('snapshot as card in "Joint Checking"')).toEqual({ kind: 'snapshot', scope: 'focus', region: 'Joint Checking', name: 'card' });
+    expect(error('db as Before SELECT 1')).toMatch(/lower-case letters, digits and dashes/);
+    expect(error('db as before')).toMatch(/db needs a SELECT after the name/);
   });
 });
 

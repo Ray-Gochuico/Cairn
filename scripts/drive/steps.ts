@@ -75,13 +75,28 @@ export const STEP_GUIDE = [
     does: 'Check that the page, the main area and an open dialog cannot scroll sideways, and nothing shown is cut off at the right edge of the window.',
   },
   {
+    name: 'expect-db',
+    usage: 'expect-db <value> <SELECT ...>',
+    does: 'Check that the SELECT gives exactly one row with one column holding the value (a number, text, or null), within 5 seconds.',
+  },
+  {
+    name: 'expect-rows',
+    usage: 'expect-rows <n> <SELECT ...>',
+    does: 'Check that the SELECT gives exactly n rows, within 5 seconds.',
+  },
+  {
+    name: 'expect-same-rows',
+    usage: 'expect-same-rows <db step name or number> [SELECT ...]',
+    does: 'Check that the rows now are the rows an earlier db step saved; without a SELECT it runs that step\'s SELECT again.',
+  },
+  {
     name: 'snapshot',
-    usage: 'snapshot [full]',
+    usage: 'snapshot [as <name>] [full]',
     does: 'Print the open dialog, the main area, a region or with full the whole page as text: headings, labels, values, buttons and their state.',
   },
   {
     name: 'db',
-    usage: 'db <SELECT ...>',
+    usage: 'db [as <name>] <SELECT ...>',
     does: 'Run one read-only SELECT against the saved copy of the app database, once every write the app made has reached it, and print the rows as JSON.',
   },
   {
@@ -131,8 +146,11 @@ export type Step =
   | ({ kind: 'expect-empty'; label: string } & Pointed)
   | { kind: 'expect-contrast'; text: string; ratio?: number; region?: string }
   | { kind: 'expect-no-sideways-scroll' }
-  | { kind: 'snapshot'; scope: 'focus' | 'full'; region?: string }
-  | { kind: 'db'; sql: string }
+  | { kind: 'snapshot'; scope: 'focus' | 'full'; region?: string; name?: string }
+  | { kind: 'db'; sql: string; name?: string }
+  | { kind: 'expect-db'; expected: string | null; sql: string }
+  | { kind: 'expect-rows'; count: number; sql: string }
+  | { kind: 'expect-same-rows'; ref: string | number; sql?: string }
   | { kind: 'screenshot'; file: string; full: boolean }
   | { kind: 'resize'; width: number; height: number }
   | { kind: 'theme'; scheme: 'light' | 'dark' }
@@ -180,6 +198,9 @@ export const EXPECTATION_STEPS: ReadonlySet<string> = new Set([
   'expect-contrast',
   'expect-no-sideways-scroll',
   'expect-no-console-errors',
+  'expect-db',
+  'expect-rows',
+  'expect-same-rows',
 ]);
 
 export const isExpectation = (step: Step): boolean => EXPECTATION_STEPS.has(step.kind);
@@ -272,6 +293,66 @@ function sqlText(text: string): string {
   const read = tokenize(trimmed);
   if (read.ok && read.tokens.length === 1 && read.tokens[0].quoted) return read.tokens[0].value;
   return trimmed;
+}
+
+export const EVIDENCE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const NAME_RULE = 'A name is 1 to 40 lower-case letters, digits and dashes, starting with a letter or digit, such as balances-before';
+
+type Named = { ok: true; name?: string; rest: string } | { ok: false; error: string };
+
+function evidenceName(rest: string): Named {
+  const match = rest.trim().match(/^as(?:\s+(\S+))?(?:\s+([\s\S]*))?$/);
+  if (!match) return { ok: true, rest };
+  const name = match[1] ?? '';
+  if (!EVIDENCE_NAME.test(name)) return { ok: false, error: `"${name}" cannot name evidence. ${NAME_RULE}.` };
+  return { ok: true, name, rest: match[2] ?? '' };
+}
+
+const LOOKS_LIKE_SQL = /^(select|with)$/i;
+
+function selectAfter(name: 'expect-db' | 'expect-rows' | 'expect-same-rows', rest: string): { ok: true; sql: string } | { ok: false; error: string } {
+  const check = checkSelectOnly(sqlText(rest));
+  return check.ok ? { ok: true, sql: check.sql } : { ok: false, error: `${check.reason} (${name} reads the database only)` };
+}
+
+function expectDbStep(rest: string): ParsedStep {
+  const read = tokenize(rest.trim());
+  if (!read.ok) return { ok: false, error: read.error };
+  const [first, second] = read.tokens;
+  if (first === undefined || second === undefined) return needs('expect-db', 'a value and a SELECT');
+  if (!first.quoted && LOOKS_LIKE_SQL.test(first.value)) {
+    const shownSql = rest.trim().replace(/\s+=\s+(\S+)$/, '');
+    const value = rest.trim().match(/\s=\s+(\S+)$/)?.[1] ?? '<value>';
+    return { ok: false, error: `expect-db takes the value first, then the SELECT, such as: expect-db ${value} ${shownSql}` };
+  }
+  const sql = selectAfter('expect-db', rest.trim().slice(first.end));
+  if (!sql.ok) return sql;
+  const expected = !first.quoted && first.value.toLowerCase() === 'null' ? null : first.value;
+  return { ok: true, step: { kind: 'expect-db', expected, sql: sql.sql } };
+}
+
+function expectRowsStep(rest: string): ParsedStep {
+  const trimmed = rest.trim();
+  const count = trimmed.match(/^(\S+)(?:\s+([\s\S]*))?$/);
+  if (!count || count[2] === undefined || count[2].trim() === '') return needs('expect-rows', 'a number of rows and a SELECT');
+  if (!/^\d+$/.test(count[1])) return { ok: false, error: `expect-rows takes a whole number of rows first (got "${count[1]}"). Write it as: ${usageOf('expect-rows')}` };
+  const sql = selectAfter('expect-rows', count[2]);
+  if (!sql.ok) return sql;
+  return { ok: true, step: { kind: 'expect-rows', count: Number(count[1]), sql: sql.sql } };
+}
+
+function expectSameRowsStep(rest: string): ParsedStep {
+  const trimmed = rest.trim();
+  const match = trimmed.match(/^(\S+)(?:\s+([\s\S]*))?$/);
+  if (!match) return needs('expect-same-rows', 'the name or number of an earlier db step');
+  const ref = /^\d+$/.test(match[1]) ? Number(match[1]) : match[1];
+  if (typeof ref === 'string' && !EVIDENCE_NAME.test(ref)) {
+    return { ok: false, error: `"${ref}" is not a db step name or number. ${NAME_RULE}; name a db step with: db as <name> SELECT ...` };
+  }
+  if (match[2] === undefined || match[2].trim() === '') return { ok: true, step: { kind: 'expect-same-rows', ref } };
+  const sql = selectAfter('expect-same-rows', match[2]);
+  if (!sql.ok) return sql;
+  return { ok: true, step: { kind: 'expect-same-rows', ref, sql: sql.sql } };
 }
 
 function usageOf(name: StepName): string {
@@ -398,6 +479,12 @@ function splitRegion(rest: string): Scoped {
 }
 
 const withExtras = <T extends object>(step: T, extras: { nth?: number; region?: string; times?: number; drag?: true; ratio?: number }): T => {
+  const out: Record<string, unknown> = { ...(step as Record<string, unknown>) };
+  for (const [key, value] of Object.entries(extras)) if (value !== undefined) out[key] = value;
+  return out as T;
+};
+
+const withNamed = <T extends object>(step: T, extras: { region?: string; name?: string }): T => {
   const out: Record<string, unknown> = { ...(step as Record<string, unknown>) };
   for (const [key, value] of Object.entries(extras)) if (value !== undefined) out[key] = value;
   return out as T;
@@ -616,16 +703,28 @@ export function parseStep(line: string): ParsedStep {
     case 'drop':
       return dropStep(rest, region);
     case 'snapshot': {
-      const scope = rest.trim();
-      if (scope === '') return { ok: true, step: withExtras({ kind: 'snapshot' as const, scope: 'focus' as const }, { region }) };
-      if (scope === 'full' && region === undefined) return { ok: true, step: { kind: 'snapshot', scope: 'full' } };
-      return { ok: false, error: `snapshot takes nothing, the word full, or in "<region>". Write it as: snapshot, snapshot full or snapshot in "Joint Checking"` };
+      const named = evidenceName(rest);
+      if (!named.ok) return named;
+      const scope = named.rest.trim();
+      const extras = { region, ...(named.name === undefined ? {} : { name: named.name }) };
+      if (scope === '') return { ok: true, step: withNamed({ kind: 'snapshot' as const, scope: 'focus' as const }, extras) };
+      if (scope === 'full' && region === undefined) return { ok: true, step: withNamed({ kind: 'snapshot' as const, scope: 'full' as const }, extras) };
+      return { ok: false, error: `snapshot takes nothing, the word full, or in "<region>", after an optional as <name>. Write it as: snapshot, snapshot full, snapshot in "Joint Checking" or snapshot as before-save` };
     }
     case 'db': {
-      const check = checkSelectOnly(sqlText(rest));
+      const named = evidenceName(rest);
+      if (!named.ok) return named;
+      if (named.name !== undefined && named.rest.trim() === '') return { ok: false, error: `db needs a SELECT after the name. Write it as: db as ${named.name} SELECT ...` };
+      const check = checkSelectOnly(sqlText(named.rest));
       if (!check.ok) return { ok: false, error: check.reason };
-      return { ok: true, step: { kind: 'db', sql: check.sql } };
+      return { ok: true, step: withNamed({ kind: 'db' as const, sql: check.sql }, { name: named.name }) };
     }
+    case 'expect-db':
+      return expectDbStep(rest);
+    case 'expect-rows':
+      return expectRowsStep(rest);
+    case 'expect-same-rows':
+      return expectSameRowsStep(rest);
     case 'screenshot': {
       const read = tokenize(rest);
       if (!read.ok) return { ok: false, error: read.error };

@@ -30,7 +30,7 @@ import { groupStepArgs, isExpectation, misspeltWordsIn, parseStep, parseStepFile
 import { DRIVE_TREE, fromInvocation, invocationDir, shown } from './tree';
 import { readTreeState, treeText } from './tree-state';
 
-interface StepSource {
+export interface StepSource {
   line: string;
   base: string;
   source: string;
@@ -42,7 +42,7 @@ interface PlannedStep extends StepSource {
 }
 
 const STATUS_WIDTH = 7;
-const QUIET_KINDS: ReadonlySet<string> = new Set(['snapshot', 'db', 'console']);
+const QUIET_KINDS: ReadonlySet<string> = new Set(['snapshot', 'console']);
 
 function readStepLines(options: RunOptions, args: readonly string[]): { ok: true; lines: StepSource[]; files: string[] } | { ok: false; error: string } {
   const lines: StepSource[] = [];
@@ -66,10 +66,30 @@ function readStepLines(options: RunOptions, args: readonly string[]): { ok: true
   return { ok: true, lines, files };
 }
 
-function preflight(lines: readonly StepSource[]): { planned: PlannedStep[]; problems: string[]; dropped: string[] } {
+function evidenceProblem(step: Step, index: number, named: Map<string, { index: number; kind: string }>, planned: readonly PlannedStep[]): string | null {
+  if ((step.kind === 'db' || step.kind === 'snapshot') && step.name !== undefined) {
+    const earlier = named.get(step.name);
+    if (earlier !== undefined) return `The name ${step.name} is already used by step ${earlier.index}; each db and snapshot name is used once in a run.`;
+    named.set(step.name, { index, kind: step.kind });
+  }
+  if (step.kind !== 'expect-same-rows') return null;
+  if (typeof step.ref === 'number') {
+    const target = planned.find((p) => p.index === step.ref);
+    if (step.ref >= index || target === undefined) return `expect-same-rows ${step.ref} needs a db step before it, and step ${step.ref} ${step.ref >= index ? 'comes later' : 'is not a step that parsed'}.`;
+    if (target.step.kind !== 'db') return `expect-same-rows ${step.ref} needs a db step, and step ${step.ref} is ${target.step.kind}.`;
+    return null;
+  }
+  const target = named.get(step.ref);
+  if (target === undefined) return `No db step before this one is named ${step.ref}. Name one with: db as ${step.ref} SELECT ...`;
+  if (target.kind !== 'db') return `${step.ref} names a snapshot (step ${target.index}); expect-same-rows compares with a db step.`;
+  return null;
+}
+
+export function preflight(lines: readonly StepSource[]): { planned: PlannedStep[]; problems: string[]; dropped: string[] } {
   const planned: PlannedStep[] = [];
   const problems: string[] = [];
   const dropped: string[] = [];
+  const named = new Map<string, { index: number; kind: string }>();
   lines.forEach((item, i) => {
     const index = i + 1;
     const where = item.source === 'command line' ? '' : ` from ${item.source}`;
@@ -80,6 +100,11 @@ function preflight(lines: readonly StepSource[]): { planned: PlannedStep[]; prob
       return;
     }
     const { step } = parsed;
+    const evidence = evidenceProblem(step, index, named, planned);
+    if (evidence !== null) {
+      problems.push(`step ${index}${where} (${item.line}): ${evidence}`);
+      return;
+    }
     if (step.kind === 'open' && !step.target.startsWith('/')) {
       const found = findFeature(step.target);
       if (!found.ok) {

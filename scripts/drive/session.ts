@@ -46,7 +46,8 @@ import {
 } from './page-probes';
 import { DEV_STAMP_PATH } from '../dev-servers';
 import { DriveEnvironmentError } from './server';
-import { formatRows, queryCopy, readSavedDatabase } from './shim-db';
+import { oneValue, rowsDifference, sameValue, showExpected, showValue, type Row } from './db-checks';
+import { formatRows, queryCopy, readSavedDatabase, type SaveMarks } from './shim-db';
 import { MARKS_KEY, MARKS_VERSION } from './shim-hooks/marks';
 import { collapseChoices, snapshotLinesWith } from './snapshot-text';
 import { parseStep, type StateCheck, type Step } from './steps';
@@ -369,6 +370,7 @@ export class Session {
   private loaded = false;
   private readonly consoleEntries: ConsoleEntry[] = [];
   private readonly inflight = new Set<unknown>();
+  private readonly dbResults = new Map<string, { step: number; name: string | undefined; sql: string; rows: Row[] }>();
 
   constructor(options: SessionOptions) {
     this.options = options;
@@ -591,9 +593,15 @@ export class Session {
       case 'expect-no-sideways-scroll':
         return this.expectNoSidewaysScroll();
       case 'snapshot':
-        return this.snapshotStep(step.scope, index, step.region);
+        return this.snapshotStep(step.scope, index, step.region, step.name);
       case 'db':
-        return this.db(step.sql, index);
+        return this.db(step.sql, index, step.name);
+      case 'expect-db':
+        return this.expectDb(step.expected, step.sql, index);
+      case 'expect-rows':
+        return this.expectRows(step.count, step.sql, index);
+      case 'expect-same-rows':
+        return this.expectSameRows(step.ref, step.sql, index);
       case 'screenshot':
         return this.screenshot(step.file, step.full);
       case 'resize':
@@ -1420,26 +1428,110 @@ export class Session {
     return { where: first.kind === 'page' ? 'the whole page' : first.label, text: collapseChoices(await first.root.ariaSnapshot()) };
   }
 
-  private async snapshotStep(scope: 'focus' | 'full', index: number, region: string | undefined): Promise<StepOutcome> {
+  private async snapshotStep(scope: 'focus' | 'full', index: number, region: string | undefined, name: string | undefined): Promise<StepOutcome> {
     await this.quiet(QUIET_CAP_MS);
     const scoped = await this.scoping(region, this.options.timeoutMs);
     if (!scoped.ok) return scoped.outcome;
     const { where, text } = await this.snapshotText(scope, scoped.scopes?.[0]);
-    const file = path.join(this.options.out, `${pad(index)}-snapshot.txt`);
+    const file = path.join(this.options.out, name === undefined ? `${pad(index)}-snapshot.txt` : `snapshot-${name}.txt`);
     writeFileSync(file, `${text}\n`);
     const lines = text.split('\n');
     return pass(`${where} at ${this.where()}${scoped.note}, ${lines.length} lines, saved ${shown(file)}`, lines, [file]);
   }
 
-  private async db(sql: string, index: number): Promise<StepOutcome> {
+  private async queryRows(sql: string): Promise<{ ok: true; columns: string[]; rows: Row[]; marks: SaveMarks } | { ok: false; outcome: StepOutcome }> {
     const saved = await readSavedDatabase(this.p, this.options.timeoutMs);
-    if (!saved.ok) return fail(saved.reason, saved.why === 'still writing' ? 'Wait for the page to finish with wait-text, or raise --timeout, then query again.' : 'Do what the reason says, then query again.');
+    if (!saved.ok) {
+      return {
+        ok: false,
+        outcome: fail(saved.reason, saved.why === 'still writing' ? 'Wait for the page to finish with wait-text, or raise --timeout, then query again.' : 'Do what the reason says, then query again.'),
+      };
+    }
     const result = await queryCopy(saved.bytes, sql);
-    if (!result.ok) return fail(result.reason, 'Fix the query and run again.');
-    const file = path.join(this.options.out, `${pad(index)}-db.json`);
-    writeFileSync(file, `${JSON.stringify(result.rows, null, 2)}\n`);
-    const count = result.rows.length;
-    return pass(`${count} ${count === 1 ? 'row' : 'rows'}, saved ${shown(file)}`, formatRows(result.rows, PRINTED_ROWS), [file]);
+    if (!result.ok) return { ok: false, outcome: fail(result.reason, 'Fix the query and run again.') };
+    return { ok: true, columns: result.columns, rows: result.rows, marks: saved.marks };
+  }
+
+  private saveRows(file: string, rows: readonly Row[]): string {
+    writeFileSync(file, `${JSON.stringify(rows, null, 2)}\n`);
+    return file;
+  }
+
+  private async db(sql: string, index: number, name: string | undefined): Promise<StepOutcome> {
+    const read = await this.queryRows(sql);
+    if (!read.ok) return read.outcome;
+    const file = this.saveRows(path.join(this.options.out, name === undefined ? `${pad(index)}-db.json` : `db-${name}.json`), read.rows);
+    const saved = { step: index, name, sql, rows: read.rows };
+    this.dbResults.set(`#${index}`, saved);
+    if (name !== undefined) this.dbResults.set(name, saved);
+    const count = read.rows.length;
+    return pass(`${count} ${count === 1 ? 'row' : 'rows'}${name === undefined ? '' : ` as ${name}`}, saved ${shown(file)}`, formatRows(read.rows, PRINTED_ROWS), [file]);
+  }
+
+  private async pollRows(sql: string, done: (read: { columns: string[]; rows: Row[] }) => boolean): Promise<{ ok: true; columns: string[]; rows: Row[]; marks: SaveMarks; held: boolean } | { ok: false; outcome: StepOutcome }> {
+    const deadline = Date.now() + this.expectMs;
+    for (;;) {
+      const read = await this.queryRows(sql);
+      if (!read.ok) return read;
+      const held = done(read);
+      if (held || Date.now() >= deadline) return { ...read, held };
+      await this.p.waitForTimeout(TEXT_POLL_MS);
+    }
+  }
+
+  private readNote(marks: SaveMarks): string {
+    return `read once every write the app made (${marks.record.writes} this page) had reached its saved copy`;
+  }
+
+  private async expectDb(expected: string | null, sql: string, index: number): Promise<StepOutcome> {
+    const read = await this.pollRows(sql, (r) => {
+      const one = oneValue(r.columns, r.rows);
+      return one.ok && sameValue(one.value, expected);
+    });
+    if (!read.ok) return read.outcome;
+    const file = this.saveRows(path.join(this.options.out, `${pad(index)}-db.json`), read.rows);
+    const one = oneValue(read.columns, read.rows);
+    if (!one.ok) {
+      return fail(
+        `The SELECT ${one.problem}, after ${seconds(this.expectMs)}; expect-db needs exactly one row with one column. Rows saved ${shown(file)}.`,
+        read.rows.length !== 1 ? 'Narrow the SELECT to one row, or count rows with expect-rows.' : 'Select only the column to check.',
+        [file],
+        formatRows(read.rows, 10),
+      );
+    }
+    if (!read.held) {
+      return fail(`The SELECT gave ${showValue(one.value)}, not ${showExpected(expected)}, after ${seconds(this.expectMs)}; ${this.readNote(read.marks)}.`, 'If the app is right, change the step; if not, this is a real finding.', [file]);
+    }
+    return pass(`the SELECT gave ${showValue(one.value)}, ${this.readNote(read.marks)}; saved ${shown(file)}`, undefined, [file]);
+  }
+
+  private async expectRows(count: number, sql: string, index: number): Promise<StepOutcome> {
+    const read = await this.pollRows(sql, (r) => r.rows.length === count);
+    if (!read.ok) return read.outcome;
+    const file = this.saveRows(path.join(this.options.out, `${pad(index)}-db.json`), read.rows);
+    const rows = (n: number) => `${n} ${n === 1 ? 'row' : 'rows'}`;
+    if (!read.held) {
+      return fail(`The SELECT gave ${rows(read.rows.length)}, not ${count}, after ${seconds(this.expectMs)}; ${this.readNote(read.marks)}.`, 'If the app is right, change the step; if not, this is a real finding.', [file], formatRows(read.rows, 10));
+    }
+    return pass(`the SELECT gave ${rows(count)}, ${this.readNote(read.marks)}; saved ${shown(file)}`, undefined, [file]);
+  }
+
+  private async expectSameRows(ref: string | number, sql: string | undefined, index: number): Promise<StepOutcome> {
+    const before = this.dbResults.get(typeof ref === 'number' ? `#${ref}` : ref);
+    const named = typeof ref === 'number' ? `step ${ref}` : `the db step named ${ref}`;
+    if (before === undefined) {
+      return fail(`${named[0].toUpperCase()}${named.slice(1)} saved no rows in this run, so there is nothing to compare with.`, 'Point at a db step that runs and passes before this one, such as: db as balances-before SELECT ...');
+    }
+    const label = `step ${before.step}${before.name === undefined ? '' : ` (${before.name})`}`;
+    const read = await this.pollRows(sql ?? before.sql, (r) => rowsDifference(r.rows, before.rows).length === 0);
+    if (!read.ok) return read.outcome;
+    const file = this.saveRows(path.join(this.options.out, `${pad(index)}-db.json`), read.rows);
+    if (!read.held) {
+      const difference = rowsDifference(read.rows, before.rows);
+      return fail(`The rows are not the rows ${label} saved, after ${seconds(this.expectMs)}: ${difference[0]}; ${this.readNote(read.marks)}.`, 'If the app is right to change them, change the step; if not, this is a real finding.', [file], difference.slice(1));
+    }
+    const count = read.rows.length;
+    return pass(`the ${count} ${count === 1 ? 'row is' : 'rows are'} the rows ${label} saved${sql === undefined ? ', from the same SELECT' : ''}, ${this.readNote(read.marks)}; saved ${shown(file)}`, undefined, [file]);
   }
 
   private async extent(): Promise<Extent> {

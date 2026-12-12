@@ -9,6 +9,8 @@ import { Session, type SessionOptions, type StepOutcome } from '../../scripts/dr
 import { parseStep } from '../../scripts/drive/steps';
 import { MARKS_KEY, MARKS_VERSION, afterHold, installShimMarks, written } from '../../scripts/drive/shim-hooks/marks';
 import { readSavedDatabase } from '../../scripts/drive/shim-db';
+import initSqlJs from 'sql.js';
+import { createRequire } from 'node:module';
 
 const RUN = process.env.DRIVE_E2E === '1';
 const VIEWPORT = { width: 1024, height: 700 };
@@ -74,6 +76,7 @@ const pageNow = (): Page => {
 function emulateShim(): void {
   const marks = (window as unknown as Record<string, { tag(r: string, b: Uint8Array): Uint8Array; wrote(r: string): void; delayMs: number; held: number }>).__cairnDriveShim;
   let memory = 0;
+  let current: Uint8Array | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const persist = (bytes: Uint8Array) =>
     new Promise<void>((resolve) => {
@@ -93,7 +96,7 @@ function emulateShim(): void {
     if (timer !== null) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
-      void persist(marks.tag('finance.db', new Uint8Array([memory])));
+      void persist(marks.tag('finance.db', current ?? new Uint8Array([memory])));
     }, 250);
   };
   const write = () => {
@@ -104,6 +107,10 @@ function emulateShim(): void {
   (window as unknown as Record<string, unknown>).emu = {
     write,
     heldWrite: () => hooks.written(marks, 'finance.db', rawWrite),
+    store: (...bytes: number[]) => {
+      current = new Uint8Array(bytes);
+      write();
+    },
     memory: () => memory,
     burst: (everyMs: number, forMs: number) => {
       let left = Math.floor(forMs / everyMs);
@@ -115,6 +122,16 @@ function emulateShim(): void {
       tick();
     },
   };
+}
+
+async function sqliteBytes(statements: string): Promise<number[]> {
+  const wasmBinary = readFileSync(createRequire(import.meta.url).resolve('sql.js/dist/sql-wasm.wasm'));
+  const SQL = await initSqlJs({ wasmBinary });
+  const db = new SQL.Database();
+  db.run(statements);
+  const bytes = [...db.export()];
+  db.close();
+  return bytes;
 }
 
 async function shimSession(body = '<main>Saved page</main>'): Promise<Session> {
@@ -886,6 +903,32 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+
+
+  describe('database expectations', () => {
+    const accounts = (rows: string) => `CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT, total_value REAL, note TEXT); INSERT INTO accounts (name, total_value, note) VALUES ${rows};`;
+
+    it('checks one value, a row count and the rows an earlier db step saved, and fails each when the saved copy differs', async () => {
+      const session = await shimSession();
+      await emu('store', ...(await sqliteBytes(accounts("('Joint Checking', 5200, NULL), ('Partner Savings', 12000, 'MANUAL')"))));
+      expect(passed(await step(session, 'db as before SELECT name, total_value FROM accounts ORDER BY id', 1))).toMatch(/^2 rows as before, saved .*db-before\.json/);
+      expect(existsSync(path.join(out, 'db-before.json'))).toBe(true);
+      expect(passed(await step(session, "expect-db 12000 SELECT total_value FROM accounts WHERE name = 'Partner Savings'", 2))).toMatch(/the SELECT gave 12000, read once every write the app made \(1 this page\) had reached its saved copy/);
+      expect(passed(await step(session, "expect-db MANUAL SELECT note FROM accounts WHERE name = 'Partner Savings'", 3))).toMatch(/gave "MANUAL"/);
+      expect(passed(await step(session, "expect-db null SELECT note FROM accounts WHERE name = 'Joint Checking'", 4))).toMatch(/gave null/);
+      expect(failed(await step(session, "expect-db 12000 SELECT total_value FROM accounts WHERE name = 'Joint Checking'", 5))).toMatch(/The SELECT gave 5200, not 12000, after 1 s/);
+      expect(failed(await step(session, 'expect-db 2 SELECT name, total_value FROM accounts', 6))).toMatch(/gave 2 rows, not one[\s\S]*exactly one row with one column/);
+      expect(passed(await step(session, 'expect-rows 2 SELECT * FROM accounts', 7))).toMatch(/the SELECT gave 2 rows/);
+      expect(passed(await step(session, 'expect-rows 0 SELECT * FROM accounts WHERE total_value = 0', 8))).toMatch(/the SELECT gave 0 rows/);
+      expect(passed(await step(session, 'expect-same-rows before', 9))).toMatch(/the 2 rows are the rows step 1 \(before\) saved, from the same SELECT/);
+      await emu('store', ...(await sqliteBytes(accounts("('Joint Checking', 5200, NULL), ('Partner Savings', 0, 'MANUAL')"))));
+      const changed = await step(session, 'expect-same-rows before', 10);
+      expect(failed(changed)).toMatch(/The rows are not the rows step 1 \(before\) saved, after 1 s: 2 rows now, 2 then/);
+      expect(!changed.ok && changed.details).toEqual(['new: {"name":"Partner Savings","total_value":0}', 'gone: {"name":"Partner Savings","total_value":12000}']);
+      expect(failed(await step(session, 'expect-rows 3 SELECT * FROM accounts', 11))).toMatch(/The SELECT gave 2 rows, not 3/);
+      expect(failed(await step(session, 'expect-same-rows 4', 12))).toMatch(/Step 4 saved no rows in this run/);
+    });
+  });
 
   describe('delay-writes holds a save in flight', () => {
     const saves = `<main><button id="unguarded">Save unguarded</button> <button id="guarded">Save guarded</button><p id="rows">0 rows</p></main>
