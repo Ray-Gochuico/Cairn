@@ -1,10 +1,11 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { E2eServer } from '../../e2e/servers';
 import { samePath } from '../../e2e/identity';
 import { DEV_CACHE_FOLDER, DEV_STAMP_PATH, type DevStamp } from '../dev-servers';
+import { liveLeases, readOwner, stopRefusal, writeOwner, type Owner } from './leases';
 import { decideServer, driveNonce, isDriveNonce, type Probe } from './server-plan';
 import { DRIVE_TREE, shown } from './tree';
 
@@ -20,10 +21,19 @@ export interface ServerHandle {
   started: boolean;
   leaderPid: number | null;
   logFile: string;
+  owner: Owner | null;
 }
 
 function logFileFor(server: E2eServer): string {
   return path.join(DRIVE_TREE, DEV_CACHE_FOLDER, 'drive', `${server.role}-${server.port}.log`);
+}
+
+export function leaseDirFor(server: E2eServer): string {
+  return logFileFor(server).replace(/\.log$/, '.runs');
+}
+
+export function ownerFileFor(server: E2eServer): string {
+  return logFileFor(server).replace(/\.log$/, '.owner.json');
 }
 
 function refused(error: unknown): boolean {
@@ -94,18 +104,20 @@ async function waitForStamp(server: E2eServer, child: ChildProcess, nonce: strin
   );
 }
 
-export async function ensureServer(server: E2eServer, base: number): Promise<ServerHandle> {
+export async function ensureServer(server: E2eServer, base: number, keep: boolean): Promise<ServerHandle> {
   const decision = decideServer(await probe(server), server, DRIVE_TREE);
   const logFile = logFileFor(server);
   if (decision.action === 'refuse') throw new DriveEnvironmentError(decision.message);
   if (decision.action === 'reuse') {
-    return { server, stamp: decision.stamp, started: false, leaderPid: null, logFile };
+    return { server, stamp: decision.stamp, started: false, leaderPid: null, logFile, owner: readOwner(ownerFileFor(server)) };
   }
   const nonce = driveNonce();
   const child = spawnServer(server, base, nonce, logFile);
   try {
     const stamp = await waitForStamp(server, child, nonce, logFile);
-    return { server, stamp, started: true, leaderPid: child.pid ?? null, logFile };
+    const owner = { pid: process.pid, keep };
+    writeOwner(ownerFileFor(server), owner);
+    return { server, stamp, started: true, leaderPid: child.pid ?? null, logFile, owner };
   } catch (error) {
     if (child.pid !== undefined) await stopGroup(child.pid, server);
     throw error;
@@ -142,6 +154,21 @@ function groupOf(pid: number): number | null {
   }
 }
 
+export async function stopByStamp(server: E2eServer, stamp: DevStamp): Promise<string | null> {
+  const group = groupOf(stamp.pid);
+  const ownGroup = groupOf(process.pid);
+  if (group === null || group === ownGroup) {
+    return `The driver could not find the process group of pid ${stamp.pid} on port ${server.port}. Stop it with: kill ${stamp.pid}`;
+  }
+  await stopGroup(group, server);
+  rmSync(ownerFileFor(server), { force: true });
+  return null;
+}
+
+export function forgetOwner(server: E2eServer): void {
+  rmSync(ownerFileFor(server), { force: true });
+}
+
 export async function stopKept(server: E2eServer): Promise<string> {
   const seen = await probe(server);
   if (seen.kind === 'free') return `Nothing is running on port ${server.port} (${server.name}).`;
@@ -152,11 +179,8 @@ export async function stopKept(server: E2eServer): Promise<string> {
   if (!samePath(stamp.root, DRIVE_TREE) || !isDriveNonce(stamp.nonce)) {
     return `Port ${server.port} has a dev server the driver did not start from this tree (pid ${stamp.pid}, ${stamp.root}), so the driver left it alone.`;
   }
-  const group = groupOf(stamp.pid);
-  const ownGroup = groupOf(process.pid);
-  if (group === null || group === ownGroup) {
-    return `The driver could not find the process group of pid ${stamp.pid} on port ${server.port}. Stop it with: kill ${stamp.pid}`;
-  }
-  await stopGroup(group, server);
-  return `Stopped the ${server.name} dev server on port ${server.port} (pid ${stamp.pid}).`;
+  const refusal = stopRefusal(liveLeases(leaseDirFor(server), process.pid), server.role === 'seed' ? 'seed' : 'empty', server.port);
+  if (refusal !== null) return refusal;
+  const problem = await stopByStamp(server, stamp);
+  return problem ?? `Stopped the ${server.name} dev server on port ${server.port} (pid ${stamp.pid}).`;
 }

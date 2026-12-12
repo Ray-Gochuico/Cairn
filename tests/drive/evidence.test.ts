@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_OPTIONS } from '../../scripts/drive/args';
 import {
+  DRIVER_MARK,
   RUN_MARKER,
   checkOut,
   commandLine,
@@ -14,6 +15,7 @@ import {
   shellQuote,
   slug,
 } from '../../scripts/drive/evidence';
+import { DriveEnvironmentError } from '../../scripts/drive/server';
 import { parseStep, type Step } from '../../scripts/drive/steps';
 
 describe('runNameFor', () => {
@@ -39,6 +41,10 @@ describe('slug', () => {
   });
 });
 
+const marker = (extra: Record<string, unknown> = {}) => JSON.stringify({ driver: DRIVER_MARK, result: 'passed', command: 'npm run drive -- open spending', steps: [], ...extra });
+
+const DEAD_PID = 2 ** 22 + 12_345;
+
 describe('prepareOut', () => {
   let root = '';
   afterEach(() => {
@@ -49,17 +55,61 @@ describe('prepareOut', () => {
   it('creates a missing folder and leaves the run marker in it', () => {
     root = mkdtempSync(path.join(os.tmpdir(), 'drive-out-'));
     const dir = path.join(root, 'a', 'b');
-    expect(prepareOut(dir)).toEqual({ ok: true, dir });
+    expect(prepareOut(dir)).toEqual({ ok: true, dir, left: [] });
     expect(readdirSync(dir)).toEqual([RUN_MARKER]);
   });
 
   it('empties a folder an earlier run wrote', () => {
     root = mkdtempSync(path.join(os.tmpdir(), 'drive-out-'));
-    writeFileSync(path.join(root, RUN_MARKER), '{}');
+    writeFileSync(path.join(root, RUN_MARKER), marker({ steps: [{ files: [{ path: 'old.png' }] }] }));
     writeFileSync(path.join(root, 'old.png'), 'x');
+    writeFileSync(path.join(root, '03-snapshot.txt'), 'x');
+    writeFileSync(path.join(root, 'failure-step-04.png'), 'x');
     mkdirSync(path.join(root, '.video'));
     expect(prepareOut(root).ok).toBe(true);
     expect(readdirSync(root)).toEqual([RUN_MARKER]);
+  });
+
+  it('removes only what the driver wrote, its listed screenshots in sub-folders included, and names what it left', () => {
+    root = mkdtempSync(path.join(os.tmpdir(), 'drive-out-'));
+    mkdirSync(path.join(root, 'shots'));
+    mkdirSync(path.join(root, 'sub'));
+    writeFileSync(path.join(root, RUN_MARKER), marker({ steps: [{ files: [{ path: 'shots/monthly.png' }] }] }));
+    writeFileSync(path.join(root, 'shots', 'monthly.png'), 'x');
+    writeFileSync(path.join(root, 'notes.txt'), 'mine');
+    writeFileSync(path.join(root, 'sub', 'notes.txt'), 'mine too');
+    const result = prepareOut(root);
+    expect(result).toMatchObject({ ok: true, left: ['notes.txt', 'sub'] });
+    expect(readdirSync(root).sort()).toEqual([RUN_MARKER, 'notes.txt', 'sub'].sort());
+    expect(readFileSync(path.join(root, 'sub', 'notes.txt'), 'utf8')).toBe('mine too');
+  });
+
+  it('refuses a folder whose drive-run.json is not a record the driver wrote, and deletes nothing', () => {
+    root = mkdtempSync(path.join(os.tmpdir(), 'drive-out-'));
+    writeFileSync(path.join(root, RUN_MARKER), '{}');
+    writeFileSync(path.join(root, 'old.png'), 'x');
+    const result = prepareOut(root);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toMatch(/not a record the driver wrote[\s\S]*--out/);
+    expect(readdirSync(root).sort()).toEqual([RUN_MARKER, 'old.png'].sort());
+    writeFileSync(path.join(root, RUN_MARKER), 'not json');
+    expect(prepareOut(root).ok).toBe(false);
+  });
+
+  it('refuses a folder another drive run is writing to now, and takes one a finished or dead run left', () => {
+    root = mkdtempSync(path.join(os.tmpdir(), 'drive-out-'));
+    writeFileSync(path.join(root, RUN_MARKER), JSON.stringify({ driver: DRIVER_MARK, result: 'running', pid: process.ppid }));
+    const busy = checkOut(root);
+    expect(busy.ok).toBe(false);
+    if (!busy.ok) expect(busy.error).toMatch(new RegExp(`Another drive run \\(pid ${process.ppid}\\) is writing to it now[\\s\\S]*--out`));
+    writeFileSync(path.join(root, RUN_MARKER), JSON.stringify({ driver: DRIVER_MARK, result: 'running', pid: DEAD_PID }));
+    expect(checkOut(root).ok).toBe(true);
+  });
+
+  it('marks the folder as being written by this run', () => {
+    root = mkdtempSync(path.join(os.tmpdir(), 'drive-out-'));
+    expect(prepareOut(root).ok).toBe(true);
+    expect(JSON.parse(readFileSync(path.join(root, RUN_MARKER), 'utf8'))).toEqual({ driver: DRIVER_MARK, result: 'running', pid: process.pid });
   });
 
   it('refuses a folder that holds files the driver did not write', () => {
@@ -73,9 +123,9 @@ describe('prepareOut', () => {
 
   it('checks a folder before the run without emptying it', () => {
     root = mkdtempSync(path.join(os.tmpdir(), 'drive-out-'));
-    writeFileSync(path.join(root, RUN_MARKER), '{}');
+    writeFileSync(path.join(root, RUN_MARKER), marker());
     writeFileSync(path.join(root, 'old.png'), 'x');
-    expect(checkOut(root)).toEqual({ ok: true, dir: root });
+    expect(checkOut(root)).toEqual({ ok: true, dir: root, left: [] });
     expect(readdirSync(root).sort()).toEqual([RUN_MARKER, 'old.png'].sort());
   });
 
@@ -98,11 +148,56 @@ describe('checkOut, guarding what a run reads', () => {
 
   it('refuses an evidence folder that holds the steps file or a dropped file the run reads', () => {
     root = mkdtempSync(path.join(os.tmpdir(), 'drive-out-'));
-    writeFileSync(path.join(root, RUN_MARKER), '{}');
-    const result = checkOut(root, [path.join(root, 'replay.steps'), path.join(os.tmpdir(), 'elsewhere.csv')]);
+    writeFileSync(path.join(root, RUN_MARKER), marker());
+    writeFileSync(path.join(root, 'replay.steps'), 'open spending\n');
+    const elsewhere = path.join(os.tmpdir(), `drive-elsewhere-${process.pid}.csv`);
+    writeFileSync(elsewhere, 'a\n');
+    const result = checkOut(root, [path.join(root, 'replay.steps'), elsewhere]);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toMatch(/holds files this run reads \(replay\.steps\)[\s\S]*--out/);
-    expect(checkOut(root, [path.join(os.tmpdir(), 'elsewhere.csv')]).ok).toBe(true);
+    expect(checkOut(root, [elsewhere]).ok).toBe(true);
+    rmSync(elsewhere, { force: true });
+  });
+
+  it('sees through a symlink to the folder, and through other letter case on a case-insensitive disk, and deletes nothing', () => {
+    root = mkdtempSync(path.join(os.tmpdir(), 'drive-out-'));
+    const real = path.join(root, 'real');
+    mkdirSync(path.join(real, 'sub'), { recursive: true });
+    writeFileSync(path.join(real, RUN_MARKER), marker());
+    writeFileSync(path.join(real, 'check.steps'), 'open spending\n');
+    writeFileSync(path.join(real, 'sub', 'notes.txt'), 'mine');
+    const link = path.join(root, 'link');
+    symlinkSync(real, link);
+    const reads = [path.join(real, 'check.steps')];
+    expect(checkOut(link, reads).ok).toBe(false);
+    expect(prepareOut(link, reads).ok).toBe(false);
+    expect(checkOut(real, [path.join(link, 'check.steps')]).ok).toBe(false);
+    const upper = path.join(root, 'REAL');
+    if (existsSync(upper)) expect(checkOut(upper, reads).ok).toBe(false);
+    expect(readdirSync(real).sort()).toEqual([RUN_MARKER, 'check.steps', 'sub'].sort());
+    expect(existsSync(path.join(real, 'sub', 'notes.txt'))).toBe(true);
+  });
+});
+
+describe('copyDroppedFiles on a file it cannot read', () => {
+  let root = '';
+  afterEach(() => {
+    if (root !== '') {
+      chmodSync(path.join(root, 'locked.csv'), 0o644);
+      rmSync(root, { recursive: true, force: true });
+    }
+    root = '';
+  });
+
+  it('stops with a plain environment error that says what to do', () => {
+    root = mkdtempSync(path.join(os.tmpdir(), 'drive-copy-'));
+    const locked = path.join(root, 'locked.csv');
+    writeFileSync(locked, 'a,b\n');
+    chmodSync(locked, 0o000);
+    const out = path.join(root, 'out');
+    mkdirSync(out);
+    expect(() => copyDroppedFiles(out, [locked])).toThrow(DriveEnvironmentError);
+    expect(() => copyDroppedFiles(out, [locked])).toThrow(/could not be copied into the evidence folder[\s\S]*ls -l/);
   });
 });
 
