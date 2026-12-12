@@ -78,7 +78,14 @@ function readStepLines(options: RunOptions, args: readonly string[]): { ok: true
   return { ok: true, lines, files };
 }
 
-function evidenceProblem(step: Step, index: number, named: Map<string, { index: number; kind: string }>, planned: readonly PlannedStep[]): string | null {
+function laterStepText(ref: number, index: number, total: number): string {
+  if (ref < 1) return `there is no step ${ref}; steps are counted from 1`;
+  if (ref > total) return `this run has only ${total} ${total === 1 ? 'step' : 'steps'}`;
+  if (ref === index) return `step ${ref} is this step itself`;
+  return `step ${ref} comes later`;
+}
+
+function evidenceProblem(step: Step, index: number, total: number, named: Map<string, { index: number; kind: string }>, planned: readonly PlannedStep[]): string | null {
   if ((step.kind === 'db' || step.kind === 'snapshot') && step.name !== undefined) {
     const earlier = named.get(step.name);
     if (earlier !== undefined) return `The name ${step.name} is already used by step ${earlier.index}; each db and snapshot name is used once in a run.`;
@@ -87,7 +94,8 @@ function evidenceProblem(step: Step, index: number, named: Map<string, { index: 
   if (step.kind !== 'expect-same-rows') return null;
   if (typeof step.ref === 'number') {
     const target = planned.find((p) => p.index === step.ref);
-    if (step.ref >= index || target === undefined) return `expect-same-rows ${step.ref} needs a db step before it, and step ${step.ref} ${step.ref >= index ? 'comes later' : 'is not a step that parsed'}.`;
+    if (step.ref >= index || step.ref < 1) return `expect-same-rows ${step.ref} needs a db step before it, and ${laterStepText(step.ref, index, total)}.`;
+    if (target === undefined) return `expect-same-rows ${step.ref} needs a db step before it, and step ${step.ref} is not a step that parsed.`;
     if (target.step.kind !== 'db') return `expect-same-rows ${step.ref} needs a db step, and step ${step.ref} is ${target.step.kind}.`;
     return null;
   }
@@ -112,7 +120,7 @@ export function preflight(lines: readonly StepSource[]): { planned: PlannedStep[
       return;
     }
     const { step } = parsed;
-    const evidence = evidenceProblem(step, index, named, planned);
+    const evidence = evidenceProblem(step, index, lines.length, named, planned);
     if (evidence !== null) {
       problems.push(`step ${index}${where} (${item.line}): ${evidence}`);
       return;

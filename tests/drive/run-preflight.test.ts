@@ -15,6 +15,10 @@ describe('preflight of named evidence and row comparisons', () => {
     expect(plan('db as a SELECT 1', 'snapshot as a').problems[0]).toMatch(/step 2 .*The name a is already used by step 1/);
     expect(plan('expect-same-rows 2', 'db SELECT 1').problems[0]).toMatch(/needs a db step before it, and step 2 comes later/);
     expect(plan('snapshot', 'expect-same-rows 1').problems[0]).toMatch(/needs a db step, and step 1 is snapshot/);
+    expect(plan('db SELECT 1', 'expect-same-rows 5').problems[0]).toMatch(/expect-same-rows 5 needs a db step before it, and this run has only 2 steps\./);
+    expect(plan('db SELECT 1', 'expect-same-rows 5').problems[0]).not.toMatch(/comes later/);
+    expect(plan('db SELECT 1', 'expect-same-rows 2').problems[0]).toMatch(/needs a db step before it, and step 2 is this step itself\./);
+    expect(plan('db SELECT 1', 'expect-same-rows 0').problems[0]).toMatch(/needs a db step before it, and there is no step 0; steps are counted from 1\./);
     expect(plan('expect-same-rows before').problems[0]).toMatch(/No db step before this one is named before\. Name one with: db as before SELECT/);
     expect(plan('snapshot as shot', 'expect-same-rows shot').problems[0]).toMatch(/shot names a snapshot \(step 1\)/);
   });
