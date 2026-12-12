@@ -1,5 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { connect } from 'node:net';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { E2eServer } from '../../e2e/servers';
@@ -134,11 +135,27 @@ function signalGroup(leader: number, signal: NodeJS.Signals): boolean {
   }
 }
 
+function answersOn(port: number, host: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ port, host });
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => resolve(false));
+  });
+}
+
+export async function portAnswers(port: number): Promise<boolean> {
+  const answers = await Promise.all([answersOn(port, '127.0.0.1'), answersOn(port, '::1')]);
+  return answers.some(Boolean);
+}
+
 export async function stopGroup(leader: number, server: E2eServer): Promise<boolean> {
   if (!signalGroup(leader, 'SIGTERM')) return false;
   const deadline = Date.now() + STOP_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    if ((await probe(server)).kind === 'free') return true;
+    if (!(await portAnswers(server.port))) return true;
     await sleep(200);
   }
   signalGroup(leader, 'SIGKILL');

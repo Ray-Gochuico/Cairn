@@ -1,6 +1,7 @@
 import { chromium } from '@playwright/test';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -127,6 +128,7 @@ interface GroupRun {
   out: string;
   err: string;
   tree: ProcessRow[];
+  closedAt: number;
 }
 
 function interruptGroupWhen(via: 'npm' | 'node', args: readonly string[], seen: RegExp, delayMs: number, signal: NodeJS.Signals): Promise<GroupRun> {
@@ -152,8 +154,55 @@ function interruptGroupWhen(via: 'npm' | 'node', args: readonly string[], seen: 
     child.stderr?.on('data', (chunk: Buffer) => {
       err += chunk.toString();
     });
-    child.on('close', (code, closedBy) => resolve({ code, signal: closedBy, out, err, tree }));
+    child.on('close', (code, closedBy) => resolve({ code, signal: closedBy, out, err, tree, closedAt: fileClock() }));
   });
+}
+
+function groupMembers(leader: number): number[] {
+  return execFileSync('ps', ['-A', '-o', 'pid=,pgid='], { encoding: 'utf8' })
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/).map(Number))
+    .filter(([pid, pgid]) => pgid === leader && Number.isInteger(pid))
+    .map(([pid]) => pid);
+}
+
+function answersOn(port: number, host: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ port, host });
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => resolve(false));
+  });
+}
+
+async function portAnswers(port: number): Promise<boolean> {
+  const answers = await Promise.all([answersOn(port, '127.0.0.1'), answersOn(port, '::1')]);
+  return answers.some(Boolean);
+}
+
+function folderBytes(dir: string): Map<string, string> {
+  const files = new Map<string, string>();
+  const walk = (at: string) => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      const full = path.join(at, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else files.set(path.relative(dir, full), readFileSync(full).toString('base64'));
+    }
+  };
+  walk(dir);
+  return files;
+}
+
+function fileClock(): number {
+  const file = outDir('clock');
+  writeFileSync(file, '');
+  return statSync(file).mtimeMs;
+}
+
+function lastWrite(dir: string): number {
+  return Math.max(...['drive-run.json', 'index.html'].map((name) => path.join(dir, name)).filter(existsSync).map((file) => statSync(file).mtimeMs));
 }
 
 async function goneWithin(pids: readonly number[], ms: number): Promise<number[]> {
@@ -403,6 +452,8 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
       say('there is no drive-run.json');
       return problems;
     }
+    const written = lastWrite(out);
+    if (run.closedAt - written >= 1000) say(`the run ended ${Math.round(run.closedAt - written)} ms after its record and page were written, not within 1 s`);
     if (record.result !== 'did not finish') say(`the record says ${record.result}, not did not finish (error: ${record.error})`);
     const html = existsSync(path.join(out, 'index.html')) ? readFileSync(path.join(out, 'index.html'), 'utf8') : '';
     if (!html.includes('Did not finish:')) say('index.html is missing or does not say did not finish');
@@ -472,39 +523,59 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(problems).toEqual([]);
   }, 600_000);
 
-  it('a second Ctrl-C ends a run whose browser stopped answering, and shuts that browser', async () => {
-    const warm = await drive(['--keep', '--quiet', '--out', outDir('frozen-warm'), 'open', '/']);
-    expect(warm.code).toBe(0);
-    const out = outDir('frozen');
-    let frozen: number[] = [];
-    const run = await new Promise<GroupRun>((resolve) => {
+  const frozenRun = (out: string, secondSignalMs: number | null): Promise<GroupRun & { frozen: number[]; signalledAt: number }> =>
+    new Promise((resolve) => {
       const child = spawnOwnGroup(process.execPath, ['--import', './scripts/drive/resolve-ts.mjs', 'scripts/drive/cli.ts', '--keep', '--timeout', '60', '--out', out, ...WAITING]);
       let text = '';
       let fired = false;
+      let frozen: number[] = [];
+      let signalledAt = 0;
       child.stdout?.on('data', (chunk: Buffer) => {
         text += chunk.toString();
         if (fired || !/^ok +1 /m.test(text) || child.pid === undefined) return;
         fired = true;
         const leader = child.pid;
-        const browserPids = treeOf(leader).filter((r) => r.pid !== leader && /chrom/i.test(r.command)).map((r) => r.pid);
-        frozen = browserPids;
-        for (const pid of browserPids) process.kill(pid, 'SIGSTOP');
+        frozen = treeOf(leader).filter((r) => r.pid !== leader && /chrom/i.test(r.command)).map((r) => r.pid);
+        for (const pid of frozen) process.kill(pid, 'SIGSTOP');
+        signalledAt = fileClock();
         signalOwnGroup(leader, 'SIGINT');
-        setTimeout(() => {
-          if (groupOf(leader) === leader) signalOwnGroup(leader, 'SIGINT');
-        }, 12_000);
+        if (secondSignalMs !== null) {
+          setTimeout(() => {
+            if (groupOf(leader) === leader) signalOwnGroup(leader, 'SIGINT');
+          }, secondSignalMs);
+        }
       });
-      child.on('close', (code, closedBy) => resolve({ code, signal: closedBy, out: text, err: '', tree: [] }));
+      child.on('close', (code, closedBy) => resolve({ code, signal: closedBy, out: text, err: '', tree: [], closedAt: fileClock(), frozen, signalledAt }));
     });
-    const left = await goneWithin(frozen, 5000);
-    for (const pid of left) {
-      process.kill(pid, 'SIGKILL');
-    }
-    expect(frozen.length).toBeGreaterThan(0);
+
+  it('ends a run whose browser stopped answering within 7 seconds of one signal, with its record written and that browser shut', async () => {
+    const warm = await drive(['--keep', '--quiet', '--out', outDir('frozen-one-warm'), 'open', '/']);
+    expect(warm.code).toBe(0);
+    const out = outDir('frozen-one');
+    const run = await frozenRun(out, null);
+    const left = await goneWithin(run.frozen, 1000);
+    for (const pid of left) process.kill(pid, 'SIGKILL');
+    expect(run.frozen.length).toBeGreaterThan(0);
     expect(left).toEqual([]);
     expect(run.code).toBe(130);
+    expect(run.closedAt - run.signalledAt).toBeLessThan(7000);
+    expect(run.closedAt - lastWrite(out)).toBeLessThan(1000);
     const record = JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'));
     expect(record).toMatchObject({ result: 'did not finish', stoppedAt: 2 });
+  }, 300_000);
+
+  it('a second Ctrl-C while the run waits for a browser that stopped answering leaves at once and shuts that browser', async () => {
+    const out = outDir('frozen');
+    const run = await frozenRun(out, 1500);
+    const left = await goneWithin(run.frozen, 1000);
+    for (const pid of left) process.kill(pid, 'SIGKILL');
+    expect(run.frozen.length).toBeGreaterThan(0);
+    expect(left).toEqual([]);
+    expect(run.code).toBe(130);
+    expect(run.closedAt - run.signalledAt).toBeLessThan(3000);
+    const recordFile = path.join(out, 'drive-run.json');
+    const record = existsSync(recordFile) ? JSON.parse(readFileSync(recordFile, 'utf8')) : null;
+    expect(record === null || ['running', 'did not finish'].includes(record.result)).toBe(true);
   }, 300_000);
 
   it('keeps going when the reader of its output goes away, as with | head, and still writes the record and leaves no lease', async () => {
@@ -533,42 +604,75 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(existsSync(path.join(leases, `${run.pid}.json`))).toBe(false);
   }, 300_000);
 
-  it('says truly what Ctrl-C while the dev server starts leaves: no record, the folder as it was, and the server it was starting stopped', async () => {
-    const stopped = await drive(['stop']);
-    expect(stopped.code).toBe(0);
-    const logFile = groupLeases().replace(/\.runs$/, '.log');
-    rmSync(logFile, { force: true });
-    const out = outDir('server-starting');
-    mkdirSync(out, { recursive: true });
-    const run = await new Promise<GroupRun>((resolve) => {
-      const child = spawnOwnGroup(process.execPath, ['--import', './scripts/drive/resolve-ts.mjs', 'scripts/drive/cli.ts', '--out', out, ...WAITING]);
-      let text = '';
-      let err = '';
-      child.stdout?.on('data', (chunk: Buffer) => {
-        text += chunk.toString();
+  it('leaves no record and starts nothing when a signal lands just after the dev server port answers, through node and npm', async () => {
+    const servers = driveServersFor({ DRIVE_PORT_BASE: PORT_BASE });
+    if (!servers.ok) throw new Error(servers.error);
+    const port = serverFor(servers, 'seed').port;
+    const template = outDir('server-starting-template');
+    const passing = await drive(['--out', template, 'open', '/']);
+    expect(passing.code).toBe(0);
+    const problems: string[] = [];
+    let unrecorded = 0;
+    const offsets = [0, 0, 25, 50, 75, 100, 125, 150];
+    for (const [i, offsetMs] of offsets.entries()) {
+      const via = i % 2 === 0 ? 'node' : 'npm';
+      const name = `${via}-${offsetMs}ms-${i}`;
+      const say = (problem: string) => problems.push(`${name}: ${problem}`);
+      expect((await drive(['stop'])).code).toBe(0);
+      if (await portAnswers(port)) throw new Error(`port ${port} still answers before ${name}`);
+      const out = outDir(`server-starting-${name}`);
+      cpSync(template, out, { recursive: true });
+      const before = folderBytes(out);
+      const run = await new Promise<GroupRun & { leader: number }>((resolve) => {
+        const args = ['--out', out, ...WAITING];
+        const child = via === 'npm' ? spawnOwnGroup('npm', ['run', 'drive', '--', ...args]) : spawnOwnGroup(process.execPath, ['--import', './scripts/drive/resolve-ts.mjs', 'scripts/drive/cli.ts', ...args]);
+        const leader = child.pid ?? -1;
+        let text = '';
+        let err = '';
+        let closed = false;
+        child.stdout?.on('data', (chunk: Buffer) => {
+          text += chunk.toString();
+        });
+        child.stderr?.on('data', (chunk: Buffer) => {
+          err += chunk.toString();
+        });
+        const watch = async () => {
+          while (!closed && !(await portAnswers(port))) await new Promise((r) => setTimeout(r, 5));
+          if (closed) return;
+          setTimeout(() => {
+            if (!closed) signalOwnGroup(leader, 'SIGINT');
+          }, offsetMs);
+        };
+        void watch();
+        child.on('close', (code, closedBy) => {
+          closed = true;
+          resolve({ code, signal: closedBy, out: text, err, tree: [], closedAt: fileClock(), leader });
+        });
       });
-      child.stderr?.on('data', (chunk: Buffer) => {
-        err += chunk.toString();
-      });
-      const leader = child.pid;
-      const poll = setInterval(() => {
-        if (leader === undefined || !existsSync(logFile)) return;
-        clearInterval(poll);
-        signalOwnGroup(leader, 'SIGINT');
-      }, 20);
-      child.on('close', (code, closedBy) => {
-        clearInterval(poll);
-        resolve({ code, signal: closedBy, out: text, err, tree: [] });
-      });
-    });
-    expect(run.code).toBe(130);
-    expect(run.err).toMatch(/Interrupted with Ctrl-C before the dev server was ready\. Nothing was recorded: the evidence folder was left as it was, so a record already in it is from an earlier run\. Stopping the dev server this run was starting, then leaving\./);
-    expect(run.err).not.toMatch(/writing the record/);
-    expect(readdirSync(out)).toEqual([]);
-    await new Promise((r) => setTimeout(r, 10_000));
-    const after = await drive(['stop']);
-    expect(after.out).toMatch(/Nothing is running on port \d+ \(seed/);
-  }, 300_000);
+      if (run.code !== 130) say(`exit code ${run.code} (signal ${run.signal}), not 130; stderr: ${run.err.trim()}`);
+      let free = !(await portAnswers(port));
+      for (let waited = 0; !free && waited < 1000; waited += 100) {
+        await new Promise((r) => setTimeout(r, 100));
+        free = !(await portAnswers(port));
+      }
+      if (!free) say(`port ${port} still answers after the run ended`);
+      const left = await goneWithin(groupMembers(run.leader), 1000);
+      if (left.length > 0) say(`processes of the run's group are left: ${left.join(', ')}`);
+      if (/^drive /m.test(run.out)) {
+        const record = JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'));
+        if (record.result !== 'did not finish') say(`the run started before the signal, and its record says ${record.result}`);
+        continue;
+      }
+      unrecorded += 1;
+      if (!/before the dev server was ready\. Nothing was recorded/.test(run.err)) say(`stderr does not say nothing was recorded: ${run.err.trim()}`);
+      if (/record|Evidence in/.test(run.out)) say(`stdout names a record: ${run.out.trim()}`);
+      const after = folderBytes(out);
+      const changed = [...new Set([...before.keys(), ...after.keys()])].filter((file) => before.get(file) !== after.get(file));
+      if (changed.length > 0) say(`files in the folder changed: ${changed.join(', ')}`);
+    }
+    expect(problems).toEqual([]);
+    expect(unrecorded).toBeGreaterThanOrEqual(4);
+  }, 600_000);
 
   it('runs a setup file then a check file as one run, and replays it from its own evidence', async () => {
     scratch ??= mkdtempSync(path.join(os.tmpdir(), 'drive-self-'));

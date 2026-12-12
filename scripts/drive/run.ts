@@ -52,6 +52,24 @@ export const SIGNAL_ECHO_MS = 1000;
 const INTERRUPTED_CLOSE_WAIT_MS = 5000;
 let outputGuarded = false;
 
+const OUTPUT_FLUSH_MS = 500;
+
+export function leaveAtOnce(code: number): Promise<never> {
+  return new Promise<never>(() => {
+    let pending = 2;
+    const go = () => process.exit(code);
+    const timer = setTimeout(go, OUTPUT_FLUSH_MS);
+    const flushed = () => {
+      pending -= 1;
+      if (pending > 0) return;
+      clearTimeout(timer);
+      go();
+    };
+    process.stdout.write('', flushed);
+    process.stderr.write('', flushed);
+  });
+}
+
 function outputMayClose(): void {
   if (outputGuarded) return;
   outputGuarded = true;
@@ -326,6 +344,7 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
   let endedAt = 0;
   let browserReady = false;
   let startingLeader: number | null = null;
+  let leavingUnrecorded: Promise<void> | null = null;
   const how = () => signalText(endedBy ?? 'SIGINT');
   const interrupted = (signal: NodeJS.Signals) => {
     if (endedBy !== null) {
@@ -340,7 +359,8 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       process.stderr.write(
         `\nInterrupted ${how()} before the dev server was ready. Nothing was recorded: the evidence folder was left as it was, so a record already in it is from an earlier run.${leader !== null ? ' Stopping the dev server this run was starting, then leaving.' : ''}\n`,
       );
-      void (async () => {
+      process.on('uncaughtException', () => undefined);
+      leavingUnrecorded = (async () => {
         await leaveServer().catch(() => '');
         if (leader === null) return;
         const stopped = await stopGroup(leader, server).catch(() => false);
@@ -348,7 +368,7 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
         if (!stopped) process.stderr.write(`The dev server this run was starting could not be signalled; if it is up, end it with: ${stopCommand}\n`);
       })()
         .catch(() => undefined)
-        .then(() => process.exit(EXIT.interrupted));
+        .then(() => leaveAtOnce(EXIT.interrupted));
       return;
     }
     process.stderr.write(
@@ -378,6 +398,7 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
     handle = await ensureServer(server, servers.base, options.keep, (leader) => {
       startingLeader = leader;
     });
+    if (endedBy !== null) throw new DriveEnvironmentError('interrupted before the dev server was ready');
     const ready = prepareOut(out, reads);
     if (!ready.ok) throw new DriveEnvironmentError(ready.error);
     prepared = true;
@@ -504,7 +525,9 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       ending = `${ending} Expectations that failed before it: ${failedList}.`;
     }
   } catch (error) {
-    if (interruption !== null) {
+    if (endedBy !== null && !prepared) {
+      exitCode = EXIT.interrupted;
+    } else if (interruption !== null) {
       exitCode = EXIT.interrupted;
       stopReason = `interrupted at step ${interruption}`;
       record.stoppedAt = interruption;
@@ -519,6 +542,12 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       ending = `${'stop'.padEnd(STATUS_WIDTH)} nothing ran${prepared ? '' : `, and ${shown(out)} was left as it was`}.`;
     }
   } finally {
+    if (endedBy !== null && !prepared) await leavingUnrecorded;
+    else await endRun();
+  }
+  return exitCode;
+
+  async function endRun(): Promise<void> {
     if (session !== null && prepared) {
       const summary = session.consoleSummary();
       writeFileSync(path.join(out, CONSOLE_FILE), summary.lines.length > 0 ? `${summary.lines.join('\n')}\n` : '');
@@ -528,7 +557,9 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       say(`${'network'.padEnd(STATUS_WIDTH)} ${networkLine(record.network)}`);
     }
     const closing = session !== null ? session.close().catch(() => null) : Promise.resolve(null);
-    const video = endedBy !== null ? await Promise.race([closing, sleep(INTERRUPTED_CLOSE_WAIT_MS).then(() => null)]) : await closing;
+    const waited = new AbortController();
+    const video = endedBy !== null ? await Promise.race([closing, sleep(INTERRUPTED_CLOSE_WAIT_MS, null, { signal: waited.signal }).catch(() => null)]) : await closing;
+    waited.abort();
     const serverNote = await leaveServer().catch((problem: unknown) => ` The server could not be stopped: ${problem instanceof Error ? problem.message : String(problem)}`);
     if (interruption !== null && exitCode !== EXIT.interrupted && crash === null) {
       const last = records.filter((r) => r.result !== 'not run').at(-1)?.index ?? planned.length;
@@ -548,6 +579,6 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       if (comparison !== null && comparison.ok) writeFileSync(path.join(out, COMPARE_FILE), compareHtml(record, comparison.record, comparison.relative));
     }
     if (endedBy === null) for (const signal of ENDING_SIGNALS) process.removeListener(signal, interrupted);
+    else if (crash === null) await leaveAtOnce(exitCode);
   }
-  return exitCode;
 }
