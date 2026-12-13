@@ -112,6 +112,13 @@ export interface FailureEvidence {
   screenshot: string | null;
   snapshotFile: string | null;
   outlined: string | null;
+  scrolledForShot: boolean;
+}
+
+export function failureShotNote(evidence: { outlined: string | null; scrolledForShot?: boolean }): string {
+  if (evidence.outlined === null) return '';
+  if (evidence.scrolledForShot === false) return ` (outlined ${evidence.outlined} in red where it is; the page was not scrolled for the shot)`;
+  return ` (scrolled to ${evidence.outlined} and outlined it in red)`;
 }
 
 export const OUTLINE_ATTR = 'data-cairn-drive-outline';
@@ -438,7 +445,7 @@ export class Session {
   private readonly dbResults = new Map<string, { step: number; name: string | undefined; sql: string; rows: Row[] }>();
   private readonly outside = new Map<string, { count: number; sockets: number }>();
   private focus: { locator: Locator; label: string } | null = null;
-  private words: { index: number; label: string } | null = null;
+  private words: { index: number; label: string; broughtToMiddle: boolean } | null = null;
   private marked = false;
   private warnings: string[] = [];
   private depth = 0;
@@ -659,7 +666,7 @@ export class Session {
 
   private showWords(look: Extract<TextLook, { ok: true }>, item: TextFound): void {
     const index = look.probe.found.indexOf(item);
-    if (index >= 0) this.words = { index, label: `the box that holds ${quote(item.matched)}` };
+    if (index >= 0) this.words = { index, label: `the box that holds ${quote(item.matched)}`, broughtToMiddle: item.broughtToMiddle };
   }
 
   private aim(locator: Locator, label: string): void {
@@ -1959,14 +1966,14 @@ export class Session {
     return pass(`every database write and stubbed file write now waits ${grouped(ms)} ms before it runs, until delay-writes 0, the next open of a feature or a reload; db waits for held writes`);
   }
 
-  private async outlineWords(words: { index: number; label: string }): Promise<string | null> {
-    const box = await this.p.evaluate(wordsIntoView, { attr: FOUND_ATTR, index: words.index, key: KEPT_KEY }).catch(() => null);
-    if (box === null || box.width <= 0 || box.height <= 0) return null;
-    await this.p.evaluate(drawOutline, { box, attr: OUTLINE_ATTR });
-    return words.label;
+  private async outlineWords(words: { index: number; label: string; broughtToMiddle: boolean }): Promise<{ label: string; scrolled: boolean } | null> {
+    const shot = await this.p.evaluate(wordsIntoView, { attr: FOUND_ATTR, index: words.index, key: KEPT_KEY, broughtToMiddle: words.broughtToMiddle }).catch(() => null);
+    if (shot === null || shot.box.width <= 0 || shot.box.height <= 0) return null;
+    await this.p.evaluate(drawOutline, { box: shot.box, attr: OUTLINE_ATTR });
+    return { label: words.label, scrolled: shot.scrolled };
   }
 
-  private async outlineFocus(): Promise<string | null> {
+  private async outlineFocus(): Promise<{ label: string; scrolled: boolean } | null> {
     if (this.focus === null) return null;
     const { locator, label } = this.focus;
     try {
@@ -1974,7 +1981,7 @@ export class Session {
       const box = await locator.boundingBox({ timeout: 1000 });
       if (box === null) return null;
       await this.p.evaluate(drawOutline, { box, attr: OUTLINE_ATTR });
-      return label;
+      return { label, scrolled: true };
     } catch {
       return null;
     }
@@ -2012,6 +2019,6 @@ export class Session {
     } catch {
       excerpt = ['(the page could not be read)'];
     }
-    return { at, where, excerpt, screenshot: shot, snapshotFile: savedSnapshot, outlined: shot === null ? null : outlined };
+    return { at, where, excerpt, screenshot: shot, snapshotFile: savedSnapshot, outlined: shot === null ? null : (outlined?.label ?? null), scrolledForShot: shot !== null && outlined !== null && outlined.scrolled };
   }
 }

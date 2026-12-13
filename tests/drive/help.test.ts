@@ -27,7 +27,10 @@ describe('the help says no more than the driver checks', () => {
 
   it('says what the failure picture of a text step shows', () => {
     const help = flat(usageText());
-    expect(help).toContain('for expect-text, expect-no-text and wait-text that is the box holding the words the message is about, in or out of a region, whenever the driver finds that box again, and the line naming the shot says so; for those three steps the page is not scrolled for the shot when that box is already whole in the window, and otherwise it is scrolled back as the step found it after the shot');
+    expect(help).toContain(
+      'for expect-text, expect-no-text and wait-text that is the box holding the words the message is about, in or out of a region, whenever the driver finds that box again: the page is brought to that box for the shot when the step brought those words to the middle of the window to judge them, or when that box is not whole in the window, and otherwise the shot is taken where the page is; after the shot the page is scrolled back as the step found it, and the line naming the shot says whether the page was scrolled for it).',
+    );
+    expect(help).not.toContain('not scrolled for the shot when that box is already whole in the window');
     expect(help).not.toContain('afterwards the page is scrolled back as the step found it');
   });
 

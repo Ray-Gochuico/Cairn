@@ -30,7 +30,7 @@ import { endPlan, endText, liveLeases, readOwner, takeLease } from './leases';
 import { compareHtml, recordFiles, resultOf, type EvidenceFile, type RunRecord, type StepRecord } from './report';
 import { DriveEnvironmentError, ensureServer, forgetOwner, leaseDirFor, ownerFileFor, probe, stopByStamp, stopGroup, type ServerHandle } from './server';
 import { driveServersFor, serverFor } from './server-plan';
-import { BOOT_TIMEOUT_MS, EXPECT_TIMEOUT_MS, Session, type StepOutcome } from './session';
+import { BOOT_TIMEOUT_MS, EXPECT_TIMEOUT_MS, Session, failureShotNote, type StepOutcome } from './session';
 import { groupStepArgs, isExpectation, misspeltWordsIn, parseStep, parseStepFile, quoteArg, type Step } from './steps';
 import { DRIVE_TREE, fromInvocation, invocationDir, shown } from './tree';
 import { readTreeState, treeText } from './tree-state';
@@ -485,11 +485,11 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
         snapshot: evidence.snapshotFile !== null ? evidenceFile(out, evidence.snapshotFile).path : null,
         excerpt: evidence.excerpt,
         outlined: evidence.outlined,
+        scrolledForShot: evidence.scrolledForShot,
       };
       detail(`what the page shows instead (${evidence.where} at ${evidence.at}):`);
       for (const line of evidence.excerpt) detail(`| ${line}`);
-      const outlinedNote = evidence.outlined !== null ? ` (scrolled to ${evidence.outlined} and outlined it in red)` : '';
-      detail(evidence.screenshot !== null ? `failure screenshot: ${shown(evidence.screenshot)}${outlinedNote}` : 'failure screenshot: the page could not be captured');
+      detail(evidence.screenshot !== null ? `failure screenshot: ${shown(evidence.screenshot)}${failureShotNote(evidence)}` : 'failure screenshot: the page could not be captured');
       exitCode = EXIT.failed;
       if (options.keepGoing && isExpectation(item.step)) {
         record.failedExpectations.push(item.index);

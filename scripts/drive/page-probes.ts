@@ -996,6 +996,7 @@ export interface TextFound {
   matched: string;
   reason: string;
   ariaHidden: boolean;
+  broughtToMiddle: boolean;
   partly?: string;
 }
 
@@ -1425,6 +1426,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   const REDRAWN = 'the page drew it again when the driver scrolled to it, and not as one copy of the same text, so what a person sees there could not be checked';
   type Twin = { el: Element; measure: () => Glyph[] };
   const drawnAgainAs = new Map<Element, Element>();
+  let centredCount = 0;
   const UNDRAWN = 'the page did not draw again within a second after the driver scrolled it, so what is drawn over it could not be checked';
   const judgeBox = async (start: Element, measured: () => Glyph[], textColorFrom: Element | null, asName = false, twin?: (within: Element | null) => Twin | null): Promise<Judged> => {
     let el = start;
@@ -1473,6 +1475,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     let centred = false;
     const centre = async () => {
       centred = true;
+      centredCount += 1;
       keepScroll(el, kept);
       el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
       await settle();
@@ -1610,6 +1613,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
         for (const [node, piece] of pieces) if (!piece.field && (node.textContent ?? '').slice(piece.from, piece.to).trim() === '') pieces.delete(node);
         if (pieces.size === 0) continue;
         const judged = new Map<Node, Judged>();
+        const centredBefore = centredCount;
         for (const [node, piece] of pieces) {
           const glyphsOf = (text: Node) => (): Glyph[] => {
             const data = text.textContent ?? '';
@@ -1681,6 +1685,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
           matched,
           reason: partText !== undefined ? `only part of it is on show: ${partText}` : worst.reason,
           ariaHidden: elements.some((el) => el.closest('[aria-hidden="true"]') !== null),
+          broughtToMiddle: centredCount > centredBefore,
           ...(partText !== undefined ? { partly: partText } : {}),
         };
         found.push(item);
@@ -1701,6 +1706,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
           const exact = isStrict(name, at);
           const sameWordsInPart = drawnInPart.some(([item, els]) => (item.exact || !exact) && els.some((d) => d === el || el.contains(d) || d.contains(el)));
           if (sameWordsInPart) break;
+          const centredBeforeName = centredCount;
           const judgedName = await judgeBox(
             el,
             () => {
@@ -1721,6 +1727,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
             matched: name.slice(at, at + needle.length),
             reason: seen.state === 'drawn' ? `it is the accessible name of ${describe(el, name)}, not text drawn on screen` : seen.reason,
             ariaHidden: el.closest('[aria-hidden="true"]') !== null,
+            broughtToMiddle: centredCount > centredBeforeName,
           };
           found.push(item);
           holders.set(item, [present]);
@@ -1758,7 +1765,11 @@ export interface WordsArgs {
   key: string;
 }
 
-export async function wordsIntoView(args: WordsArgs): Promise<{ x: number; y: number; width: number; height: number } | null> {
+export interface WordsShotArgs extends WordsArgs {
+  broughtToMiddle: boolean;
+}
+
+export async function wordsIntoView(args: WordsShotArgs): Promise<{ box: { x: number; y: number; width: number; height: number }; scrolled: boolean } | null> {
   const el = document.querySelector(`[${args.attr}~="${args.index}"]`);
   if (el === null) return null;
   const HOVER_EVENTS = ['pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointermove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'mousemove'];
@@ -1786,7 +1797,7 @@ export async function wordsIntoView(args: WordsArgs): Promise<{ x: number; y: nu
     const box = a.getBoundingClientRect();
     if (r.left < box.left || r.top < box.top || r.right > box.right || r.bottom > box.bottom) wholeInWindow = false;
   }
-  if (wholeInWindow) return measured();
+  if (wholeInWindow && !args.broughtToMiddle) return { box: measured(), scrolled: false };
   const stopHover = (event: Event) => event.stopImmediatePropagation();
   for (const type of HOVER_EVENTS) window.addEventListener(type, stopHover, true);
   const kept: Array<[Element, number, number]> = [];
@@ -1794,7 +1805,7 @@ export async function wordsIntoView(args: WordsArgs): Promise<{ x: number; y: nu
   (window as unknown as Record<string, unknown>)[args.key] = { kept, stopHover };
   el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
   await drawnAgainWithin(1000);
-  return measured();
+  return { box: measured(), scrolled: kept.some(([box, left, top]) => box.scrollLeft !== left || box.scrollTop !== top) };
 }
 
 export async function wordsScrollBack(args: WordsArgs): Promise<void> {
