@@ -26,7 +26,15 @@ describe('the help says no more than the driver checks', () => {
   });
 
   it('says what the failure picture of a text step shows', () => {
-    expect(flat(usageText())).toContain('for expect-text, expect-no-text and wait-text that is the box holding the words the message is about, in or out of a region, whenever the driver finds that box again, and the line naming the shot says so; afterwards the page is scrolled back as the step found it');
+    const help = flat(usageText());
+    expect(help).toContain('for expect-text, expect-no-text and wait-text that is the box holding the words the message is about, in or out of a region, whenever the driver finds that box again, and the line naming the shot says so; for those three steps the page is not scrolled for the shot when that box is already whole in the window, and otherwise it is scrolled back as the step found it after the shot');
+    expect(help).not.toContain('afterwards the page is scrolled back as the step found it');
+  });
+
+  it('says that the scrolling of a text step sends the page no pointer movement', () => {
+    expect(part('What a person can see')).toContain(
+      'From the first scroll of a text step, or of its failure shot, until the page has drawn again after the scroll back, the pointer and mouse over, out, enter, leave and move events that the page moving under a resting pointer causes are stopped at the window, before the handlers of the document and its elements see them, so a popover that opens on hover is neither opened nor closed by that scrolling.',
+    );
   });
 
   it('states each limit of what is sampled or out of reach in one sentence', () => {
@@ -39,6 +47,9 @@ describe('the help says no more than the driver checks', () => {
       'A flex or grid box set to shorten its text draws no ellipsis, yet is read as if it drew one, so the letters an ellipsis would take, about three, are named as cut off though the screen shows them.',
       'A letter that runs past the start of the ellipsis by less than 1/64 px is named as seen.',
       "A signal that comes before the driver has loaded (on this machine, its first quarter second) ends it as it ends any program: nothing is printed or recorded, and the exit code is the signal's own.",
+      'A box set to shorten its text whose line runs past it only by the padding, border or margin of an inline box around its last words, or by an icon after them, is read as drawing no ellipsis, though the browser draws one over the last letters.',
+      'Text clipped by a box 2 px wide or high, or smaller, is taken as screen-reader-only text and passes with that note, even where a sliver of a letter is drawn.',
+      'When a list draws its rows again as the driver scrolls and the same words are then in two rows, the step cannot be sure, and its message may name the place as the page outside the main area though the list is in the main area.',
     ]) {
       expect(limits).toContain(sentence);
     }
