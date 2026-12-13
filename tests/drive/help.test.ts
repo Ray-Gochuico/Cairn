@@ -14,10 +14,19 @@ function part(title: string): string {
 describe('the help says no more than the driver checks', () => {
   it('says how scrolling, ellipses, field values and accessible names are judged', () => {
     const seeing = part('What a person can see');
-    expect(seeing).toContain('the driver brings it to the middle of its scrolling box when it is out of the window or looks covered, so a sticky bar the text scrolls under is not a cover; every box it scrolled is scrolled back afterwards');
+    expect(seeing).toContain('when it is out of the window, the driver brings it to the middle of its scrolling box at once, waits until the page has drawn again (two animation frames at least, so a popover placed by script has followed its word), and judges it where a person sees it then');
+    expect(seeing).toContain('brought to the middle only when what covers it sticks, or sits in a box that sticks (position sticky), so a sticky bar the text scrolls under is not a cover; a popover, dialog, menu, list, tooltip or anything else drawn over the text is a cover, and the driver does not scroll away from it');
+    expect(seeing).toContain('After each text step every box the driver scrolled is scrolled back at once, and the page is given the same time to draw again.');
+    expect(seeing).toContain('the first character of a line is never taken as replaced by the ellipsis, only clipped by its box');
+    expect(seeing).toContain('unless the same words are drawn, only partly on show, by that element, by something inside it or by something it sits in: then the drawn words are reported as only partly on show');
+    expect(seeing).toContain("They match the page's own letters, not the capitals CSS may draw them in");
     expect(seeing).toContain('part of them cut off (by an ellipsis too) or covered');
     expect(seeing).toContain("A text field's value counts as shown when its field is; expect-whole-values checks that the field shows all of it.");
     expect(seeing).toContain('an accessible name passes once its element is on show at one of the points where covers are checked');
+  });
+
+  it('says what the failure picture of a text step shows', () => {
+    expect(flat(usageText())).toContain('for expect-text, expect-no-text and wait-text that is the box holding the words the message is about, in or out of a region, whenever the driver finds that box again, and the line naming the shot says so; afterwards the page is scrolled back as the step found it');
   });
 
   it('states each limit of what is sampled or out of reach in one sentence', () => {
@@ -27,6 +36,8 @@ describe('the help says no more than the driver checks', () => {
       'What covers text is checked at three points of each line, at half its height: both ends, a little inside, and the middle. A box that covers none of them is missed: a small one between them, or one over only the upper or lower part of the line.',
       'A list that draws only the rows near the window, such as All transactions, holds no other rows in the page: a row scrolled out of it fails expect-text and passes expect-no-text.',
       "Words in a box that scrolls are checked only when the driver can bring them whole into view: text placed directly in a scrolling box, or a line wider than that box, fails with 'could not be brought into the window'.",
+      'A box set to shorten its text that draws no ellipsis (a flex box, or text in a block child) is read as if it drew one, so the letters an ellipsis would take, about three, are named as cut off though the screen shows them.',
+      'A letter that runs past the start of the ellipsis by less than 1/64 px is named as seen.',
       "A signal that comes before the driver has loaded (on this machine, its first quarter second) ends it as it ends any program: nothing is printed or recorded, and the exit code is the signal's own.",
     ]) {
       expect(limits).toContain(sentence);
