@@ -36,7 +36,7 @@ describe('the help says no more than the driver checks', () => {
       'What covers text is checked at three points of each line, at half its height: both ends, a little inside, and the middle. A box that covers none of them is missed: a small one between them, or one over only the upper or lower part of the line.',
       'A list that draws only the rows near the window, such as All transactions, holds no other rows in the page: a row scrolled out of it fails expect-text and passes expect-no-text.',
       "Words in a box that scrolls are checked only when the driver can bring them whole into view: text placed directly in a scrolling box, or a line wider than that box, fails with 'could not be brought into the window'.",
-      'A box set to shorten its text that draws no ellipsis (a flex box, or text in a block child) is read as if it drew one, so the letters an ellipsis would take, about three, are named as cut off though the screen shows them.',
+      'A flex or grid box set to shorten its text draws no ellipsis, yet is read as if it drew one, so the letters an ellipsis would take, about three, are named as cut off though the screen shows them.',
       'A letter that runs past the start of the ellipsis by less than 1/64 px is named as seen.',
       "A signal that comes before the driver has loaded (on this machine, its first quarter second) ends it as it ends any program: nothing is printed or recorded, and the exit code is the signal's own.",
     ]) {

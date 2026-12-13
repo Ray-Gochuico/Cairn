@@ -1174,14 +1174,25 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   };
   type Clipped = { box: Box | null; by: Element | 'page' | null; byEllipsis: boolean; reader: boolean; part: Box; cutBy: Element | 'page' | null; cutByEllipsis: boolean };
   type Clip = { box: Box | null; by: Element | null; reader: boolean; area: Box | null; scroller: boolean; ellipsis: boolean };
+  const OWN_BOX = /^(block|flex|grid|list-item|flow-root|table|table-.*)$/;
+  const ownLineText = (el: Element): Node[] => {
+    const nodes: Node[] = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => {
+        if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+        return node !== el && OWN_BOX.test(styleOf(node as Element).display) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+      },
+    });
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) nodes.push(node);
+    return nodes;
+  };
   const lineStarts = new Map<Element, Array<{ top: number; bottom: number; left: number; right: number }>>();
   const glyphsOfLines = (el: Element) => {
     let lines = lineStarts.get(el);
     if (lines !== undefined) return lines;
     lines = [];
-    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     const range = document.createRange();
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    for (const node of ownLineText(el)) {
       const data = node.textContent ?? '';
       for (let i = 0; i < data.length; i++) {
         if (/\s/.test(data[i])) continue;
@@ -1208,14 +1219,21 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     return rtl ? Math.abs(line.right - glyph.right) < LAYOUT_UNIT_PX : Math.abs(line.left - glyph.left) < LAYOUT_UNIT_PX;
   };
   const textRunsPast = (el: Element, style: CSSStyleDeclaration, rtl: boolean): boolean => {
-    if (el.scrollWidth - el.clientWidth > 0.5) return true;
     const range = document.createRange();
-    range.selectNodeContents(el);
-    const text = range.getBoundingClientRect();
-    if (text.width === 0) return false;
+    let left = Infinity;
+    let right = -Infinity;
+    for (const node of ownLineText(el)) {
+      if ((node.textContent ?? '').trim() === '') continue;
+      range.selectNodeContents(node);
+      const text = range.getBoundingClientRect();
+      if (text.width === 0) continue;
+      left = Math.min(left, text.left);
+      right = Math.max(right, text.right);
+    }
+    if (right < left) return false;
     const r = el.getBoundingClientRect();
-    if (rtl) return r.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft) - text.left > LAYOUT_UNIT_PX / 2;
-    return text.right - (r.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)) > LAYOUT_UNIT_PX / 2;
+    if (rtl) return r.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft) - left > LAYOUT_UNIT_PX / 2;
+    return right - (r.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)) > LAYOUT_UNIT_PX / 2;
   };
   const clipperOf = (el: Element): Element | null | 'viewport' => {
     const position = styleOf(el).position;
