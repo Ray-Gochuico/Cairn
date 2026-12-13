@@ -9,7 +9,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { imageSize } from '../../scripts/drive/image-size';
 import { networkLine } from '../../scripts/drive/network';
-import { Session, contextOptionsFor, type SessionOptions, type StepOutcome } from '../../scripts/drive/session';
+import { Session, contextOptionsFor, failureShotNote, type SessionOptions, type StepOutcome } from '../../scripts/drive/session';
 import { parseStep } from '../../scripts/drive/steps';
 import { MARKS_KEY, MARKS_VERSION, afterHold, installShimMarks, written } from '../../scripts/drive/shim-hooks/marks';
 import { readSavedDatabase } from '../../scripts/drive/shim-db';
@@ -1047,6 +1047,114 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const partlyShot = await session.failureEvidence(3);
       expect(await bluePixels(partlyShot.screenshot as string)).toBeGreaterThan(200);
       expect(await mainTop()).toBe(300);
+    });
+  });
+
+  describe('the failure shot of a text step shows the words as the step judged them', () => {
+    const WORDS: [number, number, number] = [0, 90, 255];
+    const insideOutline = (file: string) =>
+      pageNow().evaluate(
+        async ({ data, rgb }) => {
+          const img = new Image();
+          img.src = `data:image/png;base64,${data}`;
+          await img.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = img.width;
+          canvas.height = img.height;
+          const pen = canvas.getContext('2d') as CanvasRenderingContext2D;
+          pen.drawImage(img, 0, 0);
+          const px = pen.getImageData(0, 0, canvas.width, canvas.height).data;
+          const near = (i: number, c: readonly number[]) => Math.abs(px[i] - c[0]) < 8 && Math.abs(px[i + 1] - c[1]) < 8 && Math.abs(px[i + 2] - c[2]) < 8;
+          let left = Infinity;
+          let top = Infinity;
+          let right = -1;
+          let bottom = -1;
+          for (let y = 0; y < canvas.height; y++)
+            for (let x = 0; x < canvas.width; x++)
+              if (near((y * canvas.width + x) * 4, [208, 2, 27])) {
+                left = Math.min(left, x);
+                top = Math.min(top, y);
+                right = Math.max(right, x);
+                bottom = Math.max(bottom, y);
+              }
+          let words = 0;
+          for (let y = top + 1; y < bottom; y++) for (let x = left + 1; x < right; x++) if (near((y * canvas.width + x) * 4, rgb)) words += 1;
+          return { outlined: right >= 0, words };
+        },
+        { data: readFileSync(file).toString('base64'), rgb: WORDS },
+      );
+    const offsets = () => pageNow().evaluate(() => ({ main: (document.querySelector('main') as HTMLElement).scrollTop, page: window.scrollY }));
+    const counter = `<script>(function(){window.__scrolled=0;document.addEventListener('scroll',function(){window.__scrolled+=1},true)})()</script>`;
+    const scrolls = () => pageNow().evaluate(() => (window as unknown as { __scrolled: number }).__scrolled);
+    const zeroScrolls = () =>
+      pageNow().evaluate(async () => {
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        (window as unknown as { __scrolled: number }).__scrolled = 0;
+      });
+    const rows = Array.from({ length: 40 }, (_, i) =>
+      i === 20
+        ? '<div style="height:40px;color:rgb(0,90,255);font-weight:bold;font-size:22px">BSV Vanguard Short-Term Bond ETF</div>'
+        : `<div style="height:40px">Ticker row ${i + 1}</div>`,
+    ).join('');
+    const stickyPage = appShell(`<div style="position:sticky;top:0;height:80px;background:#fff;z-index:2;border-bottom:1px solid #999">Search tickers</div>${rows}<div style="height:900px"></div>${counter}`);
+
+    it('brings words under a sticky bar to the middle for the shot, as the step did to judge them, says so, and leaves the page scrolled as it was', async () => {
+      const session = await open(stickyPage);
+      await pageNow().evaluate(() => {
+        (document.querySelector('main') as HTMLElement).scrollTop = 860;
+      });
+      const before = await offsets();
+      expect(failed(await step(session, 'expect-no-text "BSV"', 2))).toMatch(/^"BSV" is still shown/);
+      const gone = await session.failureEvidence(2);
+      const goneShot = await insideOutline(gone.screenshot as string);
+      expect(goneShot.outlined).toBe(true);
+      expect(goneShot.words).toBeGreaterThan(100);
+      expect(gone.scrolledForShot).toBe(true);
+      expect(failureShotNote(gone)).toBe(' (scrolled to the box that holds "BSV" and outlined it in red)');
+      expect(await offsets()).toEqual(before);
+      failed(await step(session, 'expect-text "bsv vanguard"', 3));
+      const wrongCase = await session.failureEvidence(3);
+      expect(wrongCase.scrolledForShot).toBe(true);
+      expect(failureShotNote(wrongCase)).toBe(' (scrolled to the box that holds "BSV Vanguard" and outlined it in red)');
+      expect((await insideOutline(wrongCase.screenshot as string)).words).toBeGreaterThan(100);
+      expect(await offsets()).toEqual(before);
+    });
+
+    it('takes the shot where the page is, and says the page was not scrolled, for words whole in the window under a popover or under nothing', async () => {
+      const session = await open(
+        appShell(`<div style="height:120px">Top</div>
+          <p style="margin:0;color:rgb(0,90,255);font-size:22px;font-weight:bold">Words under the popover</p>
+          <p style="margin:40px 0 0;color:rgb(0,90,255);font-size:22px;font-weight:bold">Words with nothing over them</p>
+          <div style="height:1600px"></div>
+          <div role="dialog" aria-label="Glossary" style="position:fixed;left:0;top:110px;width:900px;height:60px;background:#fff;border:1px solid #333;z-index:3">Glossary term</div>${counter}`),
+      );
+      await pageNow().evaluate(() => {
+        (document.querySelector('main') as HTMLElement).scrollTop = 30;
+      });
+      await zeroScrolls();
+      expect(failed(await step(session, 'expect-text "Words under the popover"', 2))).toMatch(/covered by dialog "Glossary"/);
+      const covered = await session.failureEvidence(2);
+      expect(await scrolls()).toBe(0);
+      expect(covered.scrolledForShot).toBe(false);
+      expect(failureShotNote(covered)).toBe(' (outlined the box that holds "Words under the popover" in red where it is; the page was not scrolled for the shot)');
+      expect(failed(await step(session, 'expect-no-text "Words with nothing over them"', 3))).toMatch(/is still shown/);
+      const plain = await session.failureEvidence(3);
+      expect(plain.scrolledForShot).toBe(false);
+      expect(failureShotNote(plain)).toMatch(/where it is; the page was not scrolled for the shot\)$/);
+      expect((await insideOutline(plain.screenshot as string)).words).toBeGreaterThan(100);
+      expect(await scrolls()).toBe(0);
+      expect(await offsets()).toEqual({ main: 30, page: 0 });
+    });
+
+    it('still brings the shot to words drawn at 0% opacity below the window, since their box is not whole in the window', async () => {
+      const session = await open(appShell(`<div style="height:1400px">Top</div><p style="opacity:0">Ghost words</p><div style="height:1400px"></div>${counter}`));
+      await zeroScrolls();
+      expect(failed(await step(session, 'expect-text "Ghost words"', 2))).toMatch(/0% opacity/);
+      const ghost = await session.failureEvidence(2);
+      expect(await scrolls()).toBeGreaterThan(0);
+      expect(await offsets()).toEqual({ main: 0, page: 0 });
+      expect(ghost.scrolledForShot).toBe(true);
+      expect(failureShotNote(ghost)).toBe(' (scrolled to the box that holds "Ghost words" and outlined it in red)');
     });
   });
 

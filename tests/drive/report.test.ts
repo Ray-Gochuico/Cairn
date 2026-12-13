@@ -152,6 +152,14 @@ describe('reportHtml', () => {
     expect(reportHtml({ ...base, steps })).toContain('What the page showed when step 3 failed, scrolled to textbox &quot;balance for Partner Savings&quot;, outlined in red');
   });
 
+  it('says in the caption when the outlined box was shot where it was, without scrolling, and says scrolled only when the record says so', () => {
+    const shot = (scrolledForShot: boolean) =>
+      reportHtml({ ...base, steps: base.steps.map((step) => (step.failure ? { ...step, failure: { ...step.failure, outlined: 'the box that holds "BSV"', scrolledForShot } } : step)) });
+    expect(shot(false)).toContain('What the page showed when step 3 failed, the box that holds &quot;BSV&quot; outlined in red where it was; the page was not scrolled for the shot');
+    expect(shot(false)).not.toContain('scrolled to the box');
+    expect(shot(true)).toContain('What the page showed when step 3 failed, scrolled to the box that holds &quot;BSV&quot;, outlined in red');
+  });
+
   it('says which outside hosts were blocked, and says so for an older record that has no network line', () => {
     expect(html).toContain('<dt>Network</dt><dd>blocked 3 requests to 1 outside host (query1.finance.yahoo.com 3); only http, https and WebSocket connections to http://localhost:1822 were let through from the page, its frames and their dedicated workers.');
     expect(reportHtml({ ...base, network: undefined as unknown as null })).toContain('<dt>Network</dt><dd>not recorded</dd>');

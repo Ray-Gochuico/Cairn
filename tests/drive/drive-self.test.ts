@@ -464,6 +464,56 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'))).toMatchObject({ result: 'failed', failedExpectations: [3] });
   }, 300_000);
 
+  it('brings the failure shot of words under the Manage tickers sticky search bar to the middle, as the step judged them, and says it scrolled', async () => {
+    const out = outDir('sticky-shot');
+    const run = await drive(['--keep', '--keep-going', '--out', out, 'open', 'manage-tickers', 'click', 'Edit', '#40', 'press', 'Escape', 'screenshot', 'before.png', 'expect-no-text', 'BSV', 'screenshot', 'after.png']);
+    expect(run.code).toBe(1);
+    expect(run.out).toMatch(/^fail +5 +expect-no-text BSV +-> +"BSV" is still shown/m);
+    const browser = await chromium.launch();
+    try {
+      const page = await (await browser.newContext()).newPage();
+      const read = (files: string[]) =>
+        page.evaluate(async (datas) => {
+          const pixels = [];
+          for (const data of datas) {
+            const img = new Image();
+            img.src = `data:image/png;base64,${data}`;
+            await img.decode();
+            const canvas = document.createElement('canvas');
+            canvas.width = img.width;
+            canvas.height = img.height;
+            const pen = canvas.getContext('2d') as CanvasRenderingContext2D;
+            pen.drawImage(img, 0, 0);
+            pixels.push({ width: img.width, height: img.height, px: Array.from(pen.getImageData(0, 0, img.width, img.height).data) });
+          }
+          const [before, shot, after] = pixels;
+          let top = Infinity;
+          let bottom = -1;
+          let changed = 0;
+          for (let i = 0; i < shot.px.length; i += 4) {
+            const red = Math.abs(shot.px[i] - 208) < 8 && shot.px[i + 1] < 12 && Math.abs(shot.px[i + 2] - 27) < 8;
+            const y = Math.floor(i / 4 / shot.width);
+            if (red) {
+              top = Math.min(top, y);
+              bottom = Math.max(bottom, y);
+            } else if (Math.abs(shot.px[i] - before.px[i]) + Math.abs(shot.px[i + 1] - before.px[i + 1]) + Math.abs(shot.px[i + 2] - before.px[i + 2]) > 60) changed += 1;
+          }
+          const movedAfter = before.px.filter((v, i) => Math.abs(v - after.px[i]) > 8).length;
+          return { height: shot.height, top, bottom, changedShare: changed / (shot.width * shot.height), movedAfter };
+        }, files.map((file) => readFileSync(path.join(out, file)).toString('base64')));
+      const seen = await read(['before.png', 'failure-step-05.png', 'after.png']);
+      expect(seen.bottom).toBeGreaterThan(seen.top);
+      expect((seen.top + seen.bottom) / 2).toBeGreaterThan(seen.height * 0.3);
+      expect((seen.top + seen.bottom) / 2).toBeLessThan(seen.height * 0.7);
+      expect(seen.changedShare).toBeGreaterThan(0.02);
+      expect(seen.movedAfter).toBe(0);
+    } finally {
+      await browser.close();
+    }
+    expect(run.out).toMatch(/failure screenshot: .*failure-step-05\.png \(scrolled to the box that holds "BSV" and outlined it in red\)$/m);
+    expect(JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8')).steps.find((s: { index: number }) => s.index === 5).failure).toMatchObject({ outlined: 'the box that holds "BSV"', scrolledForShot: true });
+  }, 300_000);
+
   it('refuses to stop a server a run still uses, with exit code 1, and records a run ended with Ctrl-C as did not finish at its step', async () => {
     const out = outDir('interrupted');
     let stopped: Run | null = null;
