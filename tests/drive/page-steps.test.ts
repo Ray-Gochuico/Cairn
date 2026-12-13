@@ -957,6 +957,16 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(failed(await step(session, 'expect-text "Sample Home"'))).toMatch(/^"Sample Home" is only partly on show in the main area, .*: a person sees none of it whole/);
     });
 
+    it('takes the ellipsis of a box from its own line text, so a shortening box around a wider block clips that block and draws no ellipsis over it', async () => {
+      const WORDS = 'Debt-free Jun 2046 · FI Aug 2033';
+      const session = await open(
+        appShell(`<button style="display:block;width:150px;padding:0;border:0;background:none;font:inherit;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis"><div style="width:400px">${WORDS}</div></button>`),
+      );
+      const problem = failed(await step(session, `expect-text "${WORDS}"`));
+      expect(problem).toMatch(/a person sees "Debt-free Jun[^"]*", and the rest is cut off by button/);
+      expect(problem).not.toMatch(/with an ellipsis/);
+    });
+
     it('sees an ellipsis on a line that runs past its box by a third of a pixel, where the whole-pixel widths are equal', async () => {
       const SENTENCE = 'Accept the Historical Backtest disclosure to run stress tests.';
       const session = await open(appShell(`<p id="line" style="margin:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;width:max-content">${SENTENCE}</p>`));
