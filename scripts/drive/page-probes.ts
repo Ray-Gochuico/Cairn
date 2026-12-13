@@ -1003,6 +1003,7 @@ export interface TextArgs {
   needle: string;
   mode: 'default' | 'full' | 'region';
   styleId: string;
+  markAttr: string;
   also?: { selector: string; place: string };
 }
 
@@ -1012,7 +1013,7 @@ export interface TextProbeResult {
   found: TextFound[];
 }
 
-export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
+export async function textProbe(scope: Element, args: TextArgs): Promise<TextProbeResult> {
   const norm = (text: string | null | undefined): string => (text ?? '').replace(/\s+/g, ' ').trim();
   const clip = (text: string, max = 60): string => (text.length > max ? `${text.slice(0, max - 3)}...` : text);
   const implicit: Record<string, string> = {
@@ -1055,6 +1056,7 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
   };
   const CUT_WIDTH_PX = 1;
   const LAYOUT_UNIT_PX = 1 / 64;
+  const REDRAW_LIMIT_MS = 1000;
   const ellipsisWidth = (style: CSSStyleDeclaration): number => {
     if (ctx === null) return parseFloat(style.fontSize);
     ctx.font = style.font || `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
@@ -1076,9 +1078,9 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     field: Element | null;
   }
   let flat = '';
-  const slots: Slot[] = [];
-  const blockAt: boolean[] = [];
-  const named: Element[] = [];
+  let slots: Slot[] = [];
+  let blockAt: boolean[] = [];
+  let named: Element[] = [];
   const space = (boundary: boolean) => {
     if (flat === '') return;
     if (flat.endsWith(' ')) {
@@ -1134,15 +1136,21 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     }
     if (block) space(true);
   };
-  walk(scope);
   const also = args.also;
-  if (also !== undefined) {
+  const collect = () => {
+    flat = '';
+    slots = [];
+    blockAt = [];
+    named = [];
+    walk(scope);
+    if (also === undefined) return;
     for (const el of Array.from(document.querySelectorAll(also.selector))) {
       if (el === scope || scope.contains(el) || (el.parentElement?.closest(also.selector) ?? null) !== null) continue;
       space(true);
       walk(el);
     }
-  }
+  };
+  collect();
   const blank = norm(flat) === '' && named.length === 0;
 
   const needle = norm(args.needle);
@@ -1164,8 +1172,51 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     const r = el.getBoundingClientRect();
     return r.width <= 2 || r.height <= 2;
   };
-  type Clipped = { box: Box | null; by: Element | 'page' | null; reader: boolean; part: Box; cutBy: Element | 'page' | null };
-  type Clip = { box: Box | null; by: Element | null; reader: boolean; area: Box | null; scroller: boolean };
+  type Clipped = { box: Box | null; by: Element | 'page' | null; byEllipsis: boolean; reader: boolean; part: Box; cutBy: Element | 'page' | null; cutByEllipsis: boolean };
+  type Clip = { box: Box | null; by: Element | null; reader: boolean; area: Box | null; scroller: boolean; ellipsis: boolean };
+  const lineStarts = new Map<Element, Array<{ top: number; bottom: number; left: number; right: number }>>();
+  const glyphsOfLines = (el: Element) => {
+    let lines = lineStarts.get(el);
+    if (lines !== undefined) return lines;
+    lines = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const data = node.textContent ?? '';
+      for (let i = 0; i < data.length; i++) {
+        if (/\s/.test(data[i])) continue;
+        range.setStart(node, i);
+        range.setEnd(node, i + 1);
+        const r = range.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) continue;
+        const middle = (r.top + r.bottom) / 2;
+        const line = lines.find((l) => middle >= l.top && middle <= l.bottom);
+        if (line === undefined) lines.push({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
+        else {
+          line.left = Math.min(line.left, r.left);
+          line.right = Math.max(line.right, r.right);
+        }
+      }
+    }
+    lineStarts.set(el, lines);
+    return lines;
+  };
+  const leadsItsLine = (glyph: Box, el: Element, rtl: boolean): boolean => {
+    const middle = (glyph.top + glyph.bottom) / 2;
+    const line = glyphsOfLines(el).find((l) => middle >= l.top && middle <= l.bottom);
+    if (line === undefined) return false;
+    return rtl ? Math.abs(line.right - glyph.right) < LAYOUT_UNIT_PX : Math.abs(line.left - glyph.left) < LAYOUT_UNIT_PX;
+  };
+  const textRunsPast = (el: Element, style: CSSStyleDeclaration, rtl: boolean): boolean => {
+    if (el.scrollWidth - el.clientWidth > 0.5) return true;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const text = range.getBoundingClientRect();
+    if (text.width === 0) return false;
+    const r = el.getBoundingClientRect();
+    if (rtl) return r.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft) - text.left > LAYOUT_UNIT_PX / 2;
+    return text.right - (r.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)) > LAYOUT_UNIT_PX / 2;
+  };
   const clipperOf = (el: Element): Element | null | 'viewport' => {
     const position = styleOf(el).position;
     if (position === 'fixed') return 'viewport';
@@ -1176,21 +1227,21 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     }
     return null;
   };
-  const clipBy = (box: Box, el: Element, mode: 'reach' | 'now'): Clip => {
+  const clipBy = (box: Box, el: Element, mode: 'reach' | 'now', glyph: Box): Clip => {
     const style = styleOf(el);
-    if (style.clip !== 'auto' && style.clip !== '' && /rect\(\s*0(px)?[,\s]+0(px)?[,\s]+0(px)?[,\s]+0(px)?\s*\)/.test(style.clip)) return { box: null, by: el, reader: true, area: null, scroller: false };
-    if (/inset\(\s*50%/.test(style.clipPath)) return { box: null, by: el, reader: true, area: null, scroller: false };
+    if (style.clip !== 'auto' && style.clip !== '' && /rect\(\s*0(px)?[,\s]+0(px)?[,\s]+0(px)?[,\s]+0(px)?\s*\)/.test(style.clip)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false };
+    if (/inset\(\s*50%/.test(style.clipPath)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false };
     const clipsX = style.overflowX !== 'visible';
     const clipsY = style.overflowY !== 'visible';
-    if (!clipsX && !clipsY) return { box, by: null, reader: false, area: null, scroller: false };
+    if (!clipsX && !clipsY) return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false };
     const r = el.getBoundingClientRect();
     const inner: Box = { left: r.left + el.clientLeft, top: r.top + el.clientTop, right: r.left + el.clientLeft + el.clientWidth, bottom: r.top + el.clientTop + el.clientHeight };
     const scrollsX = style.overflowX === 'auto' || style.overflowX === 'scroll';
     const scrollsY = style.overflowY === 'auto' || style.overflowY === 'scroll';
     const reach = mode === 'reach';
-    const ellipsis = clipsX && !scrollsX && style.textOverflow === 'ellipsis' && el.scrollWidth - el.clientWidth > 0.5;
-    const ellipsisSpan = ellipsis ? ellipsisWidth(style) + CUT_WIDTH_PX - LAYOUT_UNIT_PX : 0;
     const rtl = style.direction === 'rtl';
+    const ellipsis = clipsX && !scrollsX && style.textOverflow === 'ellipsis' && textRunsPast(el, style, rtl) && !leadsItsLine(glyph, el, rtl);
+    const ellipsisSpan = ellipsis ? ellipsisWidth(style) + CUT_WIDTH_PX - LAYOUT_UNIT_PX : 0;
     if (ellipsis && rtl) inner.left = r.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft) + ellipsisSpan;
     if (ellipsis && !rtl) inner.right = r.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight) - ellipsisSpan;
     const area: Box = {
@@ -1201,11 +1252,11 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     };
     const next = intersect(box, area);
     const scroller = reach && (scrollsX || scrollsY);
-    if (empty(next)) return { box: null, by: el, reader: tiny(el), area, scroller };
+    if (empty(next)) return { box: null, by: el, reader: tiny(el), area, scroller, ellipsis };
     if (scroller) {
-      return { box: { left: scrollsX ? inner.left : next.left, right: scrollsX ? inner.right : next.right, top: scrollsY ? inner.top : next.top, bottom: scrollsY ? inner.bottom : next.bottom }, by: null, reader: false, area, scroller };
+      return { box: { left: scrollsX ? inner.left : next.left, right: scrollsX ? inner.right : next.right, top: scrollsY ? inner.top : next.top, bottom: scrollsY ? inner.bottom : next.bottom }, by: null, reader: false, area, scroller, ellipsis };
     }
-    return { box: next, by: null, reader: false, area, scroller };
+    return { box: next, by: null, reader: false, area, scroller, ellipsis };
   };
   const narrowed = (before: Box, after: Box) => after.left - before.left > 0.5 || before.right - after.right > 0.5 || after.top - before.top > 0.5 || before.bottom - after.bottom > 0.5;
   const clipThrough = (rect: Box, start: Element, ownContent: boolean, mode: 'reach' | 'now'): Clipped => {
@@ -1213,18 +1264,22 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     let part: Box = rect;
     let open = true;
     let cutBy: Element | 'page' | null = null;
-    const narrow = (area: Box | null, by: Element | 'page', scroller: boolean) => {
+    let cutByEllipsis = false;
+    const narrow = (area: Box | null, by: Element | 'page', scroller: boolean, ellipsis: boolean) => {
       if (!open || area === null) return;
       const next = intersect(part, area);
-      if (cutBy === null && narrowed(part, next)) cutBy = by;
+      if (cutBy === null && narrowed(part, next)) {
+        cutBy = by;
+        cutByEllipsis = ellipsis;
+      }
       part = next;
       if (scroller) open = false;
     };
     let el: Element = start;
     if (ownContent) {
-      const own = clipBy(box, el, mode);
-      narrow(own.area, el, own.scroller);
-      if (own.box === null) return { box: null, by: own.by, reader: own.reader, part, cutBy };
+      const own = clipBy(box, el, mode, rect);
+      narrow(own.area, el, own.scroller, own.ellipsis);
+      if (own.box === null) return { box: null, by: own.by, byEllipsis: own.ellipsis, reader: own.reader, part, cutBy, cutByEllipsis };
       box = own.box;
     }
     let fixed = false;
@@ -1235,19 +1290,19 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
         break;
       }
       if (next === null || next === document.documentElement || next === document.body.parentElement) break;
-      const clipped = clipBy(box, next, mode);
-      narrow(clipped.area, next, clipped.scroller);
-      if (clipped.box === null) return { box: null, by: clipped.by, reader: clipped.reader, part, cutBy };
+      const clipped = clipBy(box, next, mode, rect);
+      narrow(clipped.area, next, clipped.scroller, clipped.ellipsis);
+      if (clipped.box === null) return { box: null, by: clipped.by, byEllipsis: clipped.ellipsis, reader: clipped.reader, part, cutBy, cutByEllipsis };
       box = clipped.box;
       el = next;
     }
     const scroller = document.scrollingElement ?? document.documentElement;
     const page: Box =
       fixed || mode === 'now' ? viewportRect() : { left: -scroller.scrollLeft, top: -scroller.scrollTop, right: scroller.scrollWidth - scroller.scrollLeft, bottom: scroller.scrollHeight - scroller.scrollTop };
-    narrow(page, 'page', false);
+    narrow(page, 'page', false, false);
     box = intersect(box, page);
-    if (empty(box)) return { box: null, by: 'page', reader: false, part, cutBy };
-    return { box, by: null, reader: false, part, cutBy };
+    if (empty(box)) return { box: null, by: 'page', byEllipsis: false, reader: false, part, cutBy, cutByEllipsis };
+    return { box, by: null, byEllipsis: false, reader: false, part, cutBy, cutByEllipsis };
   };
   const paints = (el: Element): 'opaque' | 'partial' | 'none' => {
     const tag = el.tagName.toLowerCase();
@@ -1277,19 +1332,51 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     }
     return { state: 'clear', by: null };
   };
-  const forcePointers = (): HTMLStyleElement => {
+  const withPointers = <T>(look: () => T): T => {
     const force = document.createElement('style');
     force.id = args.styleId;
     force.textContent = '* { pointer-events: auto !important; }';
     document.head.appendChild(force);
-    return force;
+    try {
+      return look();
+    } finally {
+      force.remove();
+    }
   };
-  const keptScroll = new Map<Element, { left: number; top: number }>();
-  const keepScroll = (el: Element): void => {
-    for (let a: Element | null = el.parentElement; a !== null; a = a.parentElement) if (!keptScroll.has(a)) keptScroll.set(a, { left: a.scrollLeft, top: a.scrollTop });
+  let undrawn = false;
+  const drawnAgain = (): Promise<boolean> =>
+    new Promise((resolve) => {
+      const late = setTimeout(() => resolve(false), REDRAW_LIMIT_MS);
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+          setTimeout(() => {
+            clearTimeout(late);
+            resolve(true);
+          }, 0),
+        ),
+      );
+    });
+  const settle = async (): Promise<void> => {
+    if (!(await drawnAgain())) undrawn = true;
+    lineStarts.clear();
   };
-  const putScrollBack = (): void => {
-    for (const [box, { left, top }] of keptScroll) if (box.scrollLeft !== left || box.scrollTop !== top) box.scrollTo({ left, top, behavior: 'instant' });
+  type Kept = Map<Element, { left: number; top: number }>;
+  const everKept: Kept = new Map();
+  const keepScroll = (el: Element, kept: Kept): void => {
+    for (let a: Element | null = el.parentElement; a !== null; a = a.parentElement) {
+      if (kept.has(a)) continue;
+      kept.set(a, { left: a.scrollLeft, top: a.scrollTop });
+      if (!everKept.has(a)) everKept.set(a, { left: a.scrollLeft, top: a.scrollTop });
+    }
+  };
+  const scrollBack = (kept: Kept): boolean => {
+    let moved = false;
+    for (const [box, { left, top }] of kept) {
+      if (box.scrollLeft === left && box.scrollTop === top) continue;
+      box.scrollTo({ left, top, behavior: 'instant' });
+      moved = true;
+    }
+    return moved;
   };
   const zeroOpacity = (el: Element): Element | null => {
     for (let a: Element | null = el; a !== null; a = a.parentElement) if (parseFloat(styleOf(a).opacity) === 0) return a;
@@ -1302,18 +1389,28 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     }
     return false;
   };
+  const sticksInPlace = (el: Element): boolean => {
+    for (let a: Element | null = el; a !== null; a = a.parentElement) if (styleOf(a).position === 'sticky') return true;
+    return false;
+  };
   type Seen = { state: TextState; reason: string };
   type Glyph = { key: number; box: Box };
   type GlyphSeen = { seen: boolean; why: string };
   type Judged = Seen & { partly: boolean; glyphs: Map<number, GlyphSeen> };
   const restOf = (reason: string): string => (reason === 'its text colour is transparent' ? 'drawn in a transparent text colour' : reason.replace(/^it is /, ''));
   const whole = (seen: Seen, keys: readonly number[]): Judged => ({ ...seen, partly: false, glyphs: new Map(keys.map((key) => [key, { seen: seen.state === 'drawn', why: restOf(seen.reason) }])) });
-  const cutText = (by: Element | 'page' | null): string => {
+  const cutText = (by: Element | 'page' | null, ellipsis: boolean): string => {
     if (by === 'page') return 'placed partly outside the page';
     if (by === null) return 'cut off';
-    return `cut off${styleOf(by).textOverflow === 'ellipsis' ? ' with an ellipsis' : ''} by ${describe(by)}`;
+    return `cut off${ellipsis ? ' with an ellipsis' : ''} by ${describe(by)}`;
   };
-  const judgeBox = (el: Element, measure: () => Glyph[], textColorFrom: Element | null, asName = false): Judged => {
+  const REDRAWN = 'the page drew it again when the driver scrolled to it, and not as one copy of the same text, so what a person sees there could not be checked';
+  type Twin = { el: Element; measure: () => Glyph[] };
+  const drawnAgainAs = new Map<Element, Element>();
+  const UNDRAWN = 'the page did not draw again within a second after the driver scrolled it, so what is drawn over it could not be checked';
+  const judgeBox = async (start: Element, measured: () => Glyph[], textColorFrom: Element | null, asName = false, twin?: (within: Element | null) => Twin | null): Promise<Judged> => {
+    let el = start;
+    let measure = measured;
     const ownContent = textColorFrom !== null;
     const keys = measure().map((g) => g.key);
     if (!visibleNow(el, true)) {
@@ -1331,7 +1428,7 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
       glyphs.map((glyph) => {
         const reach = clipThrough(glyph.box, el, ownContent, 'reach');
         if (reach.box === null || empty(reach.part)) {
-          const why = reach.reader ? 'screen-reader-only text' : reach.by === 'page' ? 'placed outside the page' : cutText(reach.by);
+          const why = reach.reader ? 'screen-reader-only text' : reach.by === 'page' ? 'placed outside the page' : cutText(reach.by, reach.byEllipsis);
           return { glyph, reach, kind: 'gone', why, now: null };
         }
         const g = glyph.box;
@@ -1342,7 +1439,7 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
         const now = clipThrough(glyph.box, el, ownContent, 'now');
         const seenNow = now.box === null || empty(now.part) ? null : now.part;
         const inWindow = seenNow !== null && !(p.right - p.left - (seenNow.right - seenNow.left) >= 1 || seenNow.top - p.top > slack || p.bottom - seenNow.bottom > slack);
-        if (cut) return { glyph, reach, kind: 'cut', why: cutText(reach.cutBy), now: seenNow };
+        if (cut) return { glyph, reach, kind: 'cut', why: cutText(reach.cutBy, reach.cutByEllipsis), now: seenNow };
         return { glyph, reach, kind: inWindow ? 'whole' : 'away', why: 'outside the window, where the driver could not bring it to check what is drawn over it', now: seenNow };
       });
     const sized = sizedOf();
@@ -1354,14 +1451,15 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
       if (first.by === 'page') return whole({ state: 'hidden', reason: 'it is placed outside the page' }, keys);
       return whole({ state: 'hidden', reason: `it is clipped away by ${first.by instanceof Element ? describe(first.by) : 'a box around it'}` }, keys);
     }
+    const kept: Kept = new Map();
     let centred = false;
-    const centre = () => {
+    const centre = async () => {
       centred = true;
-      keepScroll(el);
-      el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      keepScroll(el, kept);
+      el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      await settle();
       placed = place(sizedOf());
     };
-    if (placed.some((p) => p.kind === 'away')) centre();
     const linesOf = (from: Placed[]): Placed[][] => {
       const lines: Placed[][] = [];
       for (const p of from) {
@@ -1374,30 +1472,46 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
       }
       return lines;
     };
-    const coversOf = (lines: Placed[][]): Array<Cover & { at: Placed }> => {
-      const covers: Array<Cover & { at: Placed }> = [];
-      for (const line of lines) {
-        const boxes = line.map((p) => p.now as Box);
-        const left = boxes[0].left;
-        const right = boxes[boxes.length - 1].right;
-        const y = (Math.min(...boxes.map((b) => b.top)) + Math.max(...boxes.map((b) => b.bottom))) / 2;
-        const inset = Math.min(2, (right - left) / 4);
-        for (const x of [left + inset, (left + right) / 2, right - inset]) {
-          const at = line.find((p) => x <= (p.now as Box).right) ?? line[line.length - 1];
-          covers.push({ ...coverAt(x, y, el, asName), at });
+    const coversOf = (lines: Placed[][]): Array<Cover & { at: Placed }> =>
+      withPointers(() => {
+        const covers: Array<Cover & { at: Placed }> = [];
+        for (const line of lines) {
+          const boxes = line.map((p) => p.now as Box);
+          const left = boxes[0].left;
+          const right = boxes[boxes.length - 1].right;
+          const y = (Math.min(...boxes.map((b) => b.top)) + Math.max(...boxes.map((b) => b.bottom))) / 2;
+          const inset = Math.min(2, (right - left) / 4);
+          for (const x of [left + inset, (left + right) / 2, right - inset]) {
+            const at = line.find((p) => x <= (p.now as Box).right) ?? line[line.length - 1];
+            covers.push({ ...coverAt(x, y, el, asName), at });
+          }
         }
-      }
-      return covers;
+        return covers;
+      });
+    const drawnOf = () => placed.filter((p) => p.now !== null && p.kind !== 'gone');
+    const lost = (): Judged | null => {
+      if (el.isConnected) return null;
+      const copy = twin?.([...kept.keys()].find((box) => box.isConnected) ?? null) ?? null;
+      if (copy === null) return whole({ state: 'unsure', reason: REDRAWN }, keys);
+      drawnAgainAs.set(start, copy.el);
+      el = copy.el;
+      measure = copy.measure;
+      placed = place(sizedOf());
+      return null;
     };
-    const force = forcePointers();
     try {
-      let drawn = placed.filter((p) => p.now !== null && p.kind !== 'gone');
-      let covers = coversOf(linesOf(drawn));
-      if (!centred && covers.some((c) => c.state !== 'clear')) {
-        centre();
-        drawn = placed.filter((p) => p.now !== null && p.kind !== 'gone');
-        covers = coversOf(linesOf(drawn));
+      if (placed.some((p) => p.kind === 'away')) await centre();
+      const lostFirst = lost();
+      if (lostFirst !== null) return lostFirst;
+      let covers = coversOf(linesOf(drawnOf()));
+      if (!centred && covers.some((c) => c.state !== 'clear' && c.by !== null && sticksInPlace(c.by))) {
+        await centre();
+        const lostAgain = lost();
+        if (lostAgain !== null) return lostAgain;
+        covers = coversOf(linesOf(drawnOf()));
       }
+      const drawn = drawnOf();
+      if (undrawn) return { state: 'unsure', reason: UNDRAWN, partly: false, glyphs: new Map(keys.map((key) => [key, { seen: false, why: UNDRAWN }])) };
       const glyphs = new Map<number, GlyphSeen>(keys.map((key) => [key, { seen: false, why: 'cut off' }]));
       for (const p of placed) glyphs.set(p.glyph.key, { seen: p.kind === 'whole', why: p.why });
       const coverWhy = (cover: Cover) => (cover.state === 'hidden' ? `covered by ${describe(cover.by as Element)}` : `under something see-through (${describe(cover.by as Element)})`);
@@ -1409,13 +1523,15 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
       const away = placed.find((p) => p.kind === 'away');
       if (asName && shown) return { state: 'drawn', reason: '', partly: false, glyphs };
       if (shown && (hiddenAt !== undefined || notWhole)) {
-        for (const p of drawn) {
-          const mark = glyphs.get(p.glyph.key);
-          if (mark === undefined || !mark.seen) continue;
-          const box = p.now as Box;
-          const cover = coverAt((box.left + box.right) / 2, (box.top + box.bottom) / 2, el, asName);
-          if (cover.state !== 'clear') glyphs.set(p.glyph.key, { seen: false, why: coverWhy(cover) });
-        }
+        withPointers(() => {
+          for (const p of drawn) {
+            const mark = glyphs.get(p.glyph.key);
+            if (mark === undefined || !mark.seen) continue;
+            const box = p.now as Box;
+            const cover = coverAt((box.left + box.right) / 2, (box.top + box.bottom) / 2, el, asName);
+            if (cover.state !== 'clear') glyphs.set(p.glyph.key, { seen: false, why: coverWhy(cover) });
+          }
+        });
         return { state: 'unsure', reason: '', partly: true, glyphs };
       }
       if (!shown && hiddenAt !== undefined && seeThrough === undefined) {
@@ -1427,7 +1543,7 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
       if (away !== undefined) return { state: 'unsure', reason: 'part of it could not be brought into the window to check what is drawn over it', partly: false, glyphs };
       return { state: 'drawn', reason: '', partly: false, glyphs };
     } finally {
-      force.remove();
+      if (scrollBack(kept)) await settle();
     }
   };
   const RANK: Record<TextState, number> = { drawn: 0, reader: 1, label: 2, unsure: 3, hidden: 4 };
@@ -1441,18 +1557,24 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
     }
     if (inMain(el)) return 'the main area';
     for (let a: Element | null = el; a !== null; a = a.parentElement) if (isSidebar(a)) return `the sidebar (${describe(a, norm(a.getAttribute('aria-label')))})`;
-    return 'outside the main area';
+    return 'the page outside the main area';
   };
   const commonAncestor = (nodes: Element[]): Element => {
     let common = nodes[0];
     for (const el of nodes.slice(1)) while (!common.contains(el) && common.parentElement !== null) common = common.parentElement;
     return common;
   };
-  const found: TextFound[] = [];
-  const lowerFlat = flat.toLowerCase();
+  const standIn = (el: Element, taken: ReadonlySet<Element>): Element | undefined => {
+    if (el.isConnected) return el;
+    const copies = Array.from(document.getElementsByTagName(el.tagName)).filter((other) => other.textContent === el.textContent && !taken.has(other));
+    return copies.length === 1 ? copies[0] : undefined;
+  };
+  let found: TextFound[] = [];
+  let holders = new Map<TextFound, Element[]>();
+  for (const old of Array.from(document.querySelectorAll(`[${args.markAttr}]`))) old.removeAttribute(args.markAttr);
   const lowerNeedle = needle.toLowerCase();
-  if (needle !== '') {
-    try {
+  const judgeAll = async (): Promise<void> => {
+      const lowerFlat = flat.toLowerCase();
       for (let at = lowerFlat.indexOf(lowerNeedle); at >= 0 && found.length < 30; at = lowerFlat.indexOf(lowerNeedle, at + 1)) {
         const end = at + needle.length;
         const covered = slots.slice(at, end);
@@ -1471,24 +1593,32 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
         if (pieces.size === 0) continue;
         const judged = new Map<Node, Judged>();
         for (const [node, piece] of pieces) {
-          const measure = (): Glyph[] => {
-            if (piece.field) {
-              const r = piece.el.getBoundingClientRect();
-              return [{ key: 0, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }];
-            }
-            const data = node.textContent ?? '';
+          const glyphsOf = (text: Node) => (): Glyph[] => {
+            const data = text.textContent ?? '';
             const range = document.createRange();
             const glyphs: Glyph[] = [];
             for (let i = piece.from; i < piece.to; i++) {
               if (/\s/.test(data[i])) continue;
-              range.setStart(node, i);
-              range.setEnd(node, i + 1);
+              range.setStart(text, i);
+              range.setEnd(text, i + 1);
               const r = range.getBoundingClientRect();
               glyphs.push({ key: i, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } });
             }
             return glyphs;
           };
-          judged.set(node, judgeBox(piece.el, measure, piece.field ? null : piece.el));
+          const fieldBox = (): Glyph[] => {
+            const r = piece.el.getBoundingClientRect();
+            return [{ key: 0, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }];
+          };
+          const twin = (within: Element | null): Twin | null => {
+            if (within === null || piece.field) return null;
+            const copies: Node[] = [];
+            const walker = document.createTreeWalker(within, NodeFilter.SHOW_TEXT);
+            for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) if (text.textContent === node.textContent && text.parentElement?.tagName === piece.el.tagName) copies.push(text);
+            const copy = copies.length === 1 ? copies[0] : null;
+            return copy?.parentElement ? { el: copy.parentElement, measure: glyphsOf(copy) } : null;
+          };
+          judged.set(node, await judgeBox(piece.el, piece.field ? fieldBox : glyphsOf(node), piece.field ? null : piece.el, false, twin));
         }
         const verdicts = [...judged.values()];
         const partly = verdicts.some((v) => v.partly) || (verdicts.some((v) => v.state === 'drawn') && verdicts.some((v) => v.state === 'hidden'));
@@ -1519,11 +1649,12 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
           const rest = whys.slice(0, 2).join(' and ') || 'hidden';
           partText = runs.length > 0 ? `a person sees ${runs.map((run) => `"${clip(run)}"`).join(', ')}, and the rest is ${rest}` : `a person sees none of it whole: part of it is ${rest}`;
         }
-        const elements = [...pieces.values()].map((p) => p.el);
-        const holder = commonAncestor(elements);
+        const elements = [...pieces.values()].map((p) => drawnAgainAs.get(p.el) ?? p.el);
+        const common = commonAncestor(elements);
+        const holder = standIn(common, new Set()) ?? common;
         const holderText = norm((holder as HTMLElement).innerText ?? holder.textContent);
         const matched = flat.slice(at, end);
-        found.push({
+        const item: TextFound = {
           state: partText !== undefined ? 'unsure' : worst.state,
           exact: isStrict(flat, at),
           crosses,
@@ -1533,8 +1664,11 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
           reason: partText !== undefined ? `only part of it is on show: ${partText}` : worst.reason,
           ariaHidden: elements.some((el) => el.closest('[aria-hidden="true"]') !== null),
           ...(partText !== undefined ? { partly: partText } : {}),
-        });
+        };
+        found.push(item);
+        holders.set(item, [holder, ...elements]);
       }
+      const drawnInPart = [...holders.entries()].filter(([item]) => item.partly !== undefined);
       for (const el of named) {
         if (found.length >= 40) break;
         const labelledBy = (el.getAttribute('aria-labelledby') ?? '')
@@ -1546,7 +1680,10 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
         for (const name of names) {
           const at = name.toLowerCase().indexOf(lowerNeedle);
           if (at < 0) continue;
-          const judgedName = judgeBox(
+          const exact = isStrict(name, at);
+          const sameWordsInPart = drawnInPart.some(([item, els]) => (item.exact || !exact) && els.some((d) => d === el || el.contains(d) || d.contains(el)));
+          if (sameWordsInPart) break;
+          const judgedName = await judgeBox(
             el,
             () => {
               const r = el.getBoundingClientRect();
@@ -1556,23 +1693,95 @@ export function textProbe(scope: Element, args: TextArgs): TextProbeResult {
             true,
           );
           const seen: Seen = judgedName.partly ? { state: 'unsure', reason: `only part of it is on show: part of it is ${[...judgedName.glyphs.values()].find((g) => !g.seen)?.why ?? 'hidden'}` } : judgedName;
-          found.push({
+          const present = standIn(el, new Set()) ?? el;
+          const item: TextFound = {
             state: seen.state === 'drawn' ? 'label' : seen.state,
-            exact: isStrict(name, at),
+            exact,
             crosses: false,
-            where: placeOf(el),
+            where: placeOf(present),
             what: describe(el, name),
             matched: name.slice(at, at + needle.length),
             reason: seen.state === 'drawn' ? `it is the accessible name of ${describe(el, name)}, not text drawn on screen` : seen.reason,
             ariaHidden: el.closest('[aria-hidden="true"]') !== null,
-          });
+          };
+          found.push(item);
+          holders.set(item, [present]);
           break;
         }
       }
+  };
+  if (needle !== '') {
+    try {
+      await judgeAll();
     } finally {
-      putScrollBack();
+      if (scrollBack(everKept)) await settle();
     }
   }
   found.sort((a, b) => Number(b.exact) - Number(a.exact) || RANK[a.state] - RANK[b.state]);
+  const connectedHolders = new Set([...holders.values()].map((els) => els[0]).filter((el) => el !== undefined && el.isConnected));
+  found.forEach((item, index) => {
+    const first = holders.get(item)?.[0];
+    const holder = first === undefined ? undefined : standIn(first, connectedHolders);
+    if (holder === undefined) return;
+    const marks = (holder.getAttribute(args.markAttr) ?? '').split(' ').filter((mark) => mark !== '');
+    holder.setAttribute(args.markAttr, [...marks, String(index)].join(' '));
+  });
   return { root: rootState, blank, found };
+}
+
+export interface WordsArgs {
+  attr: string;
+  index: number;
+  key: string;
+}
+
+export async function wordsIntoView(args: WordsArgs): Promise<{ x: number; y: number; width: number; height: number } | null> {
+  const el = document.querySelector(`[${args.attr}~="${args.index}"]`);
+  if (el === null) return null;
+  const kept: Array<[Element, number, number]> = [];
+  for (let a: Element | null = el.parentElement; a !== null; a = a.parentElement) kept.push([a, a.scrollLeft, a.scrollTop]);
+  (window as unknown as Record<string, unknown>)[args.key] = kept;
+  el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+  await new Promise<void>((resolve) => {
+    const late = setTimeout(resolve, 1000);
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() =>
+        setTimeout(() => {
+          clearTimeout(late);
+          resolve();
+        }, 0),
+      ),
+    );
+  });
+  const r = el.getBoundingClientRect();
+  return { x: r.left, y: r.top, width: r.width, height: r.height };
+}
+
+export async function wordsScrollBack(args: WordsArgs): Promise<void> {
+  const holder = window as unknown as Record<string, unknown>;
+  const kept = (holder[args.key] ?? []) as Array<[Element, number, number]>;
+  delete holder[args.key];
+  let moved = false;
+  for (const [box, left, top] of kept) {
+    if (box.scrollLeft === left && box.scrollTop === top) continue;
+    box.scrollTo({ left, top, behavior: 'instant' });
+    moved = true;
+  }
+  for (const marked of Array.from(document.querySelectorAll(`[${args.attr}]`))) marked.removeAttribute(args.attr);
+  if (!moved) return;
+  await new Promise<void>((resolve) => {
+    const late = setTimeout(resolve, 1000);
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() =>
+        setTimeout(() => {
+          clearTimeout(late);
+          resolve();
+        }, 0),
+      ),
+    );
+  });
+}
+
+export function clearMarks(attr: string): void {
+  for (const marked of Array.from(document.querySelectorAll(`[${attr}]`))) marked.removeAttribute(attr);
 }

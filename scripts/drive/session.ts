@@ -44,6 +44,9 @@ import {
   selectAllIn,
   sidewaysProbe,
   textProbe,
+  clearMarks,
+  wordsIntoView,
+  wordsScrollBack,
   type ContrastPiece,
   type Extent,
   type PartialField,
@@ -73,6 +76,8 @@ const POLL_MS = 100;
 const TEXT_POLL_MS = 200;
 const MUTATIONS = '__cairnDriveMutations';
 const FORCE_STYLE = 'cairn-drive-pointer-events';
+const FOUND_ATTR = 'data-cairn-drive-found';
+const KEPT_KEY = '__cairnDriveKeptScroll';
 
 export interface SessionOptions {
   baseUrl: string;
@@ -433,6 +438,8 @@ export class Session {
   private readonly dbResults = new Map<string, { step: number; name: string | undefined; sql: string; rows: Row[] }>();
   private readonly outside = new Map<string, { count: number; sockets: number }>();
   private focus: { locator: Locator; label: string } | null = null;
+  private words: { index: number; label: string } | null = null;
+  private marked = false;
   private warnings: string[] = [];
   private depth = 0;
   private readonly blockedUrls = new Set<string>();
@@ -650,17 +657,27 @@ export class Session {
     return this.where();
   }
 
+  private showWords(look: Extract<TextLook, { ok: true }>, item: TextFound): void {
+    const index = look.probe.found.indexOf(item);
+    if (index >= 0) this.words = { index, label: `the box that holds ${quote(item.matched)}` };
+  }
+
   private aim(locator: Locator, label: string): void {
     this.focus = { locator, label: label.replace(/ \([a-z ]+ match for .*\)$/, '') };
   }
 
   async run(step: Step, index: number, fileBase: string = invocationDir()): Promise<StepOutcome> {
     this.focus = null;
+    this.words = null;
     const top = this.depth === 0;
     if (top) this.warnings = [];
     this.depth += 1;
     try {
       const outcome = await this.runOnce(step, index, fileBase);
+      if (outcome.ok && this.marked) {
+        this.marked = false;
+        await this.p.evaluate(clearMarks, FOUND_ATTR).catch(() => undefined);
+      }
       return top && this.warnings.length > 0 ? { ...outcome, warnings: [...this.warnings] } : outcome;
     } finally {
       this.depth -= 1;
@@ -1269,7 +1286,8 @@ export class Session {
         label = target.kind === 'default' ? 'the page outside the sidebar' : 'the whole page';
       }
     }
-    const probe = await root.evaluate(textProbe, { needle: text, mode, styleId: FORCE_STYLE, ...(also !== undefined ? { also } : {}) }, { timeout: 2000 }).catch(() => null);
+    this.marked = true;
+    const probe = await root.evaluate(textProbe, { needle: text, mode, styleId: FORCE_STYLE, markAttr: FOUND_ATTR, ...(also !== undefined ? { also } : {}) }, { timeout: 2000 }).catch(() => null);
     if (probe === null) return { ok: false, reason: mode === 'region' ? `${label} went away (the page drew it again)` : 'the page could not be searched' };
     const lines = new Map<TextFound, string>();
     let snapshot: string | null = null;
@@ -1337,6 +1355,7 @@ export class Session {
       return pass(`found ${quote(text)} ${foundPlace(hit, look.label)}${behind}${scoped.note}${across}${foundNotes(hit)}${loading}`);
     }
     const unseen = look.found.find((f) => f.exact);
+    if (unseen !== undefined) this.showWords(look, unseen);
     if (unseen !== undefined && unseen.partly !== undefined) {
       return fail(
         `${quote(text)} is only partly on show ${foundPlace(unseen, look.label)}: ${unseen.partly}.`,
@@ -1355,6 +1374,7 @@ export class Session {
     }
     const loose = look.found[0];
     if (loose !== undefined) {
+      this.showWords(look, loose);
       return fail(
         `${quote(text)} is not shown${scoped.inText} as whole words in that case; the page shows ${quote(loose.matched)} ${foundPlace(loose, look.label)}${loose.state === 'drawn' ? '' : ` (${loose.reason})`}.`,
         'Text checks match whole words in the case given. If that is the text you mean, write it exactly as shown.',
@@ -1365,6 +1385,7 @@ export class Session {
     if (region === undefined && !full) {
       const wide = await this.lookFor(text, { kind: 'full' });
       const elsewhere = wide.ok ? wide.found.find((f) => f.exact && SEEN.has(f.state)) : undefined;
+      if (wide.ok && elsewhere !== undefined) this.showWords(wide, elsewhere);
       if (elsewhere !== undefined && look.modal !== null) {
         return fail(
           `${quote(text)} is not shown in ${searchedIn(look.modal)}. It is on the page behind that modal dialog, ${foundPlace(elsewhere, 'the page')}, which a person cannot reach while the dialog is open.`,
@@ -1391,6 +1412,7 @@ export class Session {
       return fail(`The driver cannot say ${quote(text)} is gone${scoped.inText}: ${look.reason}, for ${seconds(this.expectMs)}.`, 'Run the step again once the page has settled, or check with snapshot.');
     }
     const visible = look.found.find((f) => NOT_SURE_GONE.has(f.state));
+    if (visible !== undefined) this.showWords(look, visible);
     if (visible !== undefined && visible.partly !== undefined) {
       const as = visible.exact ? '' : ` as ${quote(visible.matched)}`;
       return fail(
@@ -1937,6 +1959,13 @@ export class Session {
     return pass(`every database write and stubbed file write now waits ${grouped(ms)} ms before it runs, until delay-writes 0, the next open of a feature or a reload; db waits for held writes`);
   }
 
+  private async outlineWords(words: { index: number; label: string }): Promise<string | null> {
+    const box = await this.p.evaluate(wordsIntoView, { attr: FOUND_ATTR, index: words.index, key: KEPT_KEY }).catch(() => null);
+    if (box === null || box.width <= 0 || box.height <= 0) return null;
+    await this.p.evaluate(drawOutline, { box, attr: OUTLINE_ATTR });
+    return words.label;
+  }
+
   private async outlineFocus(): Promise<string | null> {
     if (this.focus === null) return null;
     const { locator, label } = this.focus;
@@ -1959,7 +1988,9 @@ export class Session {
     let excerpt: string[] = [];
     let where = 'the page';
     let savedSnapshot: string | null = null;
-    const outlined = await this.outlineFocus();
+    const words = this.words;
+    this.words = null;
+    const outlined = words !== null ? await this.outlineWords(words) : await this.outlineFocus();
     try {
       await this.p.screenshot({ path: screenshot });
       shot = screenshot;
@@ -1967,6 +1998,10 @@ export class Session {
       shot = null;
     }
     await this.p.evaluate(removeOutline, OUTLINE_ATTR).catch(() => undefined);
+    if (words !== null || this.marked) {
+      this.marked = false;
+      await this.p.evaluate(wordsScrollBack, { attr: FOUND_ATTR, index: words?.index ?? -1, key: KEPT_KEY }).catch(() => undefined);
+    }
     try {
       const snap = await this.snapshotText('focus');
       where = snap.where;
