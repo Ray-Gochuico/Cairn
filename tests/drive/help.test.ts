@@ -53,6 +53,8 @@ describe('the help says no more than the driver checks', () => {
       'A box set to shorten its text whose line runs past it only by the padding, border or margin of an inline box around its last words, or by an icon after them, is read as drawing no ellipsis, though the browser draws one over the last letters.',
       'Text clipped by a box 2 px wide or high, or smaller, is taken as screen-reader-only text and passes with that note, even where a sliver of a letter is drawn.',
       'When a list draws its rows again as the driver scrolls and the same words are then in two rows, the step cannot be sure, and its message may name the place as the page outside the main area though the list is in the main area.',
+      'A failure shot for which the page was scrolled shows whatever came to lie under the resting pointer in its hover look, so it can show words the page draws only on hover though the message says a person cannot see them.',
+      'When the box that holds the words is not whole in the window, the shot is scrolled to it even where the step judged the words in place, so a popover that covered them can sit elsewhere in the shot and the shot can show them whole, and what rests under the pointer can stay out of its hover look after the shot.',
     ]) {
       expect(limits).toContain(sentence);
     }
