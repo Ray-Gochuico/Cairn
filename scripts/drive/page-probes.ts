@@ -1729,10 +1729,15 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       }
   };
   if (needle !== '') {
+    const HOVER_EVENTS = ['pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointermove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'mousemove'];
+    const stopHover = (event: Event) => event.stopImmediatePropagation();
+    for (const type of HOVER_EVENTS) window.addEventListener(type, stopHover, true);
     try {
       await judgeAll();
     } finally {
       if (scrollBack(everKept)) await settle();
+      if (everKept.size > 0) await drawnAgain();
+      for (const type of HOVER_EVENTS) window.removeEventListener(type, stopHover, true);
     }
   }
   found.sort((a, b) => Number(b.exact) - Number(a.exact) || RANK[a.state] - RANK[b.state]);
@@ -1756,48 +1761,70 @@ export interface WordsArgs {
 export async function wordsIntoView(args: WordsArgs): Promise<{ x: number; y: number; width: number; height: number } | null> {
   const el = document.querySelector(`[${args.attr}~="${args.index}"]`);
   if (el === null) return null;
+  const HOVER_EVENTS = ['pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointermove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'mousemove'];
+  const drawnAgainWithin = (limitMs: number): Promise<void> =>
+    new Promise((resolve) => {
+      const late = setTimeout(resolve, limitMs);
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+          setTimeout(() => {
+            clearTimeout(late);
+            resolve();
+          }, 0),
+        ),
+      );
+    });
+  const measured = () => {
+    const r = el.getBoundingClientRect();
+    return { x: r.left, y: r.top, width: r.width, height: r.height };
+  };
+  const r = el.getBoundingClientRect();
+  let wholeInWindow = r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+  for (let a: Element | null = el.parentElement; a !== null && wholeInWindow; a = a.parentElement) {
+    const style = getComputedStyle(a);
+    if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+    const box = a.getBoundingClientRect();
+    if (r.left < box.left || r.top < box.top || r.right > box.right || r.bottom > box.bottom) wholeInWindow = false;
+  }
+  if (wholeInWindow) return measured();
+  const stopHover = (event: Event) => event.stopImmediatePropagation();
+  for (const type of HOVER_EVENTS) window.addEventListener(type, stopHover, true);
   const kept: Array<[Element, number, number]> = [];
   for (let a: Element | null = el.parentElement; a !== null; a = a.parentElement) kept.push([a, a.scrollLeft, a.scrollTop]);
-  (window as unknown as Record<string, unknown>)[args.key] = kept;
+  (window as unknown as Record<string, unknown>)[args.key] = { kept, stopHover };
   el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-  await new Promise<void>((resolve) => {
-    const late = setTimeout(resolve, 1000);
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() =>
-        setTimeout(() => {
-          clearTimeout(late);
-          resolve();
-        }, 0),
-      ),
-    );
-  });
-  const r = el.getBoundingClientRect();
-  return { x: r.left, y: r.top, width: r.width, height: r.height };
+  await drawnAgainWithin(1000);
+  return measured();
 }
 
 export async function wordsScrollBack(args: WordsArgs): Promise<void> {
   const holder = window as unknown as Record<string, unknown>;
-  const kept = (holder[args.key] ?? []) as Array<[Element, number, number]>;
+  const held = holder[args.key] as { kept: Array<[Element, number, number]>; stopHover: (event: Event) => void } | undefined;
   delete holder[args.key];
+  const HOVER_EVENTS = ['pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointermove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'mousemove'];
+  const drawnAgainWithin = (limitMs: number): Promise<void> =>
+    new Promise((resolve) => {
+      const late = setTimeout(resolve, limitMs);
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+          setTimeout(() => {
+            clearTimeout(late);
+            resolve();
+          }, 0),
+        ),
+      );
+    });
+  for (const marked of Array.from(document.querySelectorAll(`[${args.attr}]`))) marked.removeAttribute(args.attr);
+  if (held === undefined) return;
   let moved = false;
-  for (const [box, left, top] of kept) {
+  for (const [box, left, top] of held.kept) {
     if (box.scrollLeft === left && box.scrollTop === top) continue;
     box.scrollTo({ left, top, behavior: 'instant' });
     moved = true;
   }
-  for (const marked of Array.from(document.querySelectorAll(`[${args.attr}]`))) marked.removeAttribute(args.attr);
-  if (!moved) return;
-  await new Promise<void>((resolve) => {
-    const late = setTimeout(resolve, 1000);
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() =>
-        setTimeout(() => {
-          clearTimeout(late);
-          resolve();
-        }, 0),
-      ),
-    );
-  });
+  if (moved) await drawnAgainWithin(1000);
+  await drawnAgainWithin(1000);
+  for (const type of HOVER_EVENTS) window.removeEventListener(type, held.stopHover, true);
 }
 
 export function clearMarks(attr: string): void {
