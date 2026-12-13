@@ -485,7 +485,7 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
         snapshot: evidence.snapshotFile !== null ? evidenceFile(out, evidence.snapshotFile).path : null,
         excerpt: evidence.excerpt,
         outlined: evidence.outlined,
-        scrolledForShot: evidence.scrolledForShot,
+        ...(evidence.scrolledForShot === undefined ? {} : { scrolledForShot: evidence.scrolledForShot }),
       };
       detail(`what the page shows instead (${evidence.where} at ${evidence.at}):`);
       for (const line of evidence.excerpt) detail(`| ${line}`);

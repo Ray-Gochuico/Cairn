@@ -112,7 +112,7 @@ export interface FailureEvidence {
   screenshot: string | null;
   snapshotFile: string | null;
   outlined: string | null;
-  scrolledForShot: boolean;
+  scrolledForShot?: boolean;
 }
 
 export function failureShotNote(evidence: { outlined: string | null; scrolledForShot?: boolean }): string {
@@ -1973,7 +1973,7 @@ export class Session {
     return { label: words.label, scrolled: shot.scrolled };
   }
 
-  private async outlineFocus(): Promise<{ label: string; scrolled: boolean } | null> {
+  private async outlineFocus(): Promise<{ label: string } | null> {
     if (this.focus === null) return null;
     const { locator, label } = this.focus;
     try {
@@ -1981,7 +1981,7 @@ export class Session {
       const box = await locator.boundingBox({ timeout: 1000 });
       if (box === null) return null;
       await this.p.evaluate(drawOutline, { box, attr: OUTLINE_ATTR });
-      return { label, scrolled: true };
+      return { label };
     } catch {
       return null;
     }
@@ -1997,7 +1997,8 @@ export class Session {
     let savedSnapshot: string | null = null;
     const words = this.words;
     this.words = null;
-    const outlined = words !== null ? await this.outlineWords(words) : await this.outlineFocus();
+    const wordsShot = words !== null ? await this.outlineWords(words) : null;
+    const outlined = words !== null ? wordsShot : await this.outlineFocus();
     try {
       await this.p.screenshot({ path: screenshot });
       shot = screenshot;
@@ -2019,6 +2020,7 @@ export class Session {
     } catch {
       excerpt = ['(the page could not be read)'];
     }
-    return { at, where, excerpt, screenshot: shot, snapshotFile: savedSnapshot, outlined: shot === null ? null : (outlined?.label ?? null), scrolledForShot: shot !== null && outlined !== null && outlined.scrolled };
+    const measured = shot !== null && wordsShot !== null ? { scrolledForShot: wordsShot.scrolled } : {};
+    return { at, where, excerpt, screenshot: shot, snapshotFile: savedSnapshot, outlined: shot === null ? null : (outlined?.label ?? null), ...measured };
   }
 }
