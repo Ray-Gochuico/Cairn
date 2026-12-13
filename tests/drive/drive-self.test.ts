@@ -439,6 +439,31 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'))).toMatchObject({ result: 'failed', failedExpectations: [4, 6] });
   }, 300_000);
 
+  it('leaves the Paycheck ESPP popover a person opened as it was after a failed text step and its failure picture, and opens no other', async () => {
+    const out = outDir('paycheck-hover');
+    const run = await drive([
+      '--keep',
+      '--keep-going',
+      '--out',
+      out,
+      'open',
+      'paycheck-calculator',
+      'click',
+      'ESPP',
+      'expect-no-text',
+      'FSA',
+      'expect-text',
+      'Employee Stock Purchase Plan',
+      'expect-no-text',
+      'Flexible Spending',
+    ]);
+    expect(run.code).toBe(1);
+    expect(run.out).toMatch(/^fail +3 +expect-no-text FSA +-> +"FSA" is still shown in the main area/m);
+    expect(run.out).toMatch(/^ok +4 +expect-text "Employee Stock Purchase Plan" +-> +found "Employee Stock Purchase Plan" in the open dialog/m);
+    expect(run.out).toMatch(/^ok +5 +expect-no-text "Flexible Spending" +-> +"Flexible Spending" is not shown in the whole page$/m);
+    expect(JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'))).toMatchObject({ result: 'failed', failedExpectations: [3] });
+  }, 300_000);
+
   it('refuses to stop a server a run still uses, with exit code 1, and records a run ended with Ctrl-C as did not finish at its step', async () => {
     const out = outDir('interrupted');
     let stopped: Run | null = null;

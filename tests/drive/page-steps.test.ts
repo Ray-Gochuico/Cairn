@@ -1050,6 +1050,58 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+  describe('the scrolling of a text step never reaches the page as pointer movement', () => {
+    const hoverPage = appShell(`<div style="height:420px">Top of the paycheck</div>
+      <p style="margin:0"><button id="fsa" data-term="FSA">FSA</button></p>
+      <p style="margin:0"><button id="espp" data-term="ESPP">ESPP</button></p>
+      ${Array.from({ length: 40 }, (_, i) => `<p style="margin:0;height:40px"><button data-term="Term ${i + 1}">Term ${i + 1}</button></p>`).join('')}
+      <p style="margin:0">Far below the paycheck</p>
+      <div style="height:1200px"></div>
+      <div id="pop" role="dialog" style="position:fixed;left:400px;top:60px;width:300px;background:#fff;border:1px solid #333" hidden></div>
+      <script>(function(){
+        window.__hovered=0;window.__scrolled=0;
+        ['pointerover','pointerout','pointerenter','pointerleave','pointermove','mouseover','mouseout','mouseenter','mouseleave','mousemove'].forEach(function(t){document.addEventListener(t,function(){window.__hovered+=1},true)});
+        document.addEventListener('scroll',function(){window.__scrolled+=1},true);
+        var pop=document.getElementById('pop');
+        document.querySelectorAll('[data-term]').forEach(function(b){
+          b.addEventListener('pointerenter',function(){pop.textContent=b.dataset.term+' definition';pop.hidden=false});
+          b.addEventListener('pointerleave',function(){pop.hidden=true});
+        });
+      })()</script>`);
+    const popover = () =>
+      pageNow().evaluate(() => {
+        const pop = document.getElementById('pop') as HTMLElement;
+        return pop.hidden ? null : pop.textContent;
+      });
+    const counts = () =>
+      pageNow().evaluate(() => ({ hovered: (window as unknown as { __hovered: number }).__hovered, scrolled: (window as unknown as { __scrolled: number }).__scrolled }));
+    const reset = () =>
+      pageNow().evaluate(() => {
+        (window as unknown as { __hovered: number }).__hovered = 0;
+        (window as unknown as { __scrolled: number }).__scrolled = 0;
+      });
+
+    it('keeps the popover the person opened, opens no other, and takes the picture of words already whole in the window without scrolling', async () => {
+      const session = await open(hoverPage);
+      passed(await step(session, 'click ESPP'));
+      expect(await popover()).toBe('ESPP definition');
+      await reset();
+      failed(await step(session, 'expect-no-text "FSA"', 2));
+      await session.failureEvidence(2);
+      await pageNow().waitForTimeout(300);
+      expect(await popover()).toBe('ESPP definition');
+      expect(await counts()).toEqual({ hovered: 0, scrolled: 0 });
+      passed(await step(session, 'expect-text "Far below the paycheck"', 3));
+      failed(await step(session, 'expect-no-text "Far below the paycheck"', 4));
+      await session.failureEvidence(4);
+      await pageNow().waitForTimeout(300);
+      expect(await popover()).toBe('ESPP definition');
+      expect((await counts()).hovered).toBe(0);
+      expect(await pageNow().evaluate(() => (document.querySelector('main') as HTMLElement).scrollTop)).toBe(0);
+      expect(passed(await step(session, 'expect-text "ESPP definition"', 5))).toMatch(/^found "ESPP definition"/);
+    });
+  });
+
   describe('a blank or loading page proves nothing', () => {
     it('fails expect-no-text on an empty app root and on the loading skeleton', async () => {
       const blank = await open(shell(''));
