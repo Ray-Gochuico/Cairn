@@ -593,6 +593,19 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(evidence.screenshot !== null && existsSync(evidence.screenshot)).toBe(true);
     });
 
+    it('records nothing about scrolling for the shot of a control step, since that shot is not measured, and keeps its line', async () => {
+      const session = await open(far);
+      failed(await step(session, 'expect-empty "balance for Partner Savings"', 2));
+      await session.failureEvidence(2);
+      expect(await inView()).toBe(true);
+      failed(await step(session, 'expect-empty "balance for Partner Savings"', 3));
+      const again = await session.failureEvidence(3);
+      expect(again.outlined).toBe('textbox "balance for Partner Savings"');
+      expect('scrolledForShot' in again).toBe(false);
+      expect(JSON.parse(JSON.stringify(again))).not.toHaveProperty('scrolledForShot');
+      expect(failureShotNote(again)).toBe(' (scrolled to textbox "balance for Partner Savings" and outlined it in red)');
+    });
+
     it('outlines the region when the step named one and nothing inside it was found', async () => {
       const session = await open(far);
       failed(await step(session, 'expect-text "Saved" in "Partner Savings"', 3));
