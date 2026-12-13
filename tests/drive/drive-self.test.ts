@@ -409,6 +409,36 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(run.out).toMatch(/^ok +7 +expect-text "With a Roth IRA you contribute money" +-> +found/m);
   }, 300_000);
 
+  it('fails words the Paycheck 401(k) popover lies over and passes expect-no-text on them, as the popover follows its word when the page scrolls', async () => {
+    const out = outDir('paycheck-popover');
+    const run = await drive([
+      '--keep',
+      '--keep-going',
+      '--out',
+      out,
+      'open',
+      'paycheck-calculator',
+      'resize',
+      '1280x900',
+      'click',
+      '401(k)',
+      'expect-text',
+      'Post-tax deductions',
+      'expect-no-text',
+      'Post-tax deductions',
+      'expect-text',
+      'Roth 401(k) (%)',
+      'expect-no-text',
+      'Roth 401(k) (%)',
+    ]);
+    expect(run.code).toBe(1);
+    expect(run.out).toMatch(/^fail +4 +expect-text "Post-tax deductions" +-> +"Post-tax deductions" is present in the main area, .*but a person cannot see it: it is covered by dialog "401\(k\)/m);
+    expect(run.out).toMatch(/^ok +5 +expect-no-text "Post-tax deductions" +-> +"Post-tax deductions" is not shown in the whole page; it is present but not visible: it is covered by dialog "401\(k\)/m);
+    expect(run.out).toMatch(/^fail +6 +expect-text "Roth 401\(k\) \(%\)" +-> +"Roth 401\(k\) \(%\)" is present in the main area, .*covered by dialog "401\(k\)/m);
+    expect(run.out).toMatch(/^ok +7 +expect-no-text "Roth 401\(k\) \(%\)" +-> +.*is not shown in the whole page; it is present but not visible: it is covered by dialog "401\(k\)/m);
+    expect(JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'))).toMatchObject({ result: 'failed', failedExpectations: [4, 6] });
+  }, 300_000);
+
   it('refuses to stop a server a run still uses, with exit code 1, and records a run ended with Ctrl-C as did not finish at its step', async () => {
     const out = outDir('interrupted');
     let stopped: Run | null = null;

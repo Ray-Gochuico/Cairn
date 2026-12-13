@@ -628,7 +628,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
           <script>(function(){var box=document.getElementById('virtual');var holder=document.getElementById('rows');function draw(){holder.innerHTML=${rows}.filter(function(i){return i*40>=box.scrollTop-50&&i*40<box.scrollTop+400}).map(function(i){return '<div style="position:absolute;top:'+(i*40)+'px;height:40px">Row '+(i+1)+'</div>'}).join('')}box.addEventListener('scroll',draw);draw()})()</script>`),
       );
       expect(passed(await step(session, 'expect-text "Row 1"'))).toMatch(/found "Row 1"/);
-      expect(passed(await step(session, 'expect-text "Row 9"'))).toMatch(/found "Row 9"/);
+      expect(passed(await step(session, 'expect-text "Row 9"'))).toMatch(/found "Row 9" in the main area, <div> "Row 9"$/);
       expect(passed(await step(session, 'expect-text "Far footer"'))).toMatch(/found "Far footer"/);
       await pageNow().waitForTimeout(100);
       expect(await pageNow().evaluate(() => [(document.getElementById('virtual') as HTMLElement).scrollTop, (document.querySelector('main') as HTMLElement).scrollTop])).toEqual([0, 0]);
@@ -870,6 +870,173 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(passed(await step(session, 'expect-text "Sliver Harborview Grocer"'))).toMatch(/found/);
       expect(passed(await step(session, 'expect-text "Far down Harborview"'))).toMatch(/found "Far down Harborview" in the main area/);
       expect(failed(await step(session, 'expect-no-text "Far down Harborview"'))).toMatch(/^"Far down Harborview" is still shown in the main area/);
+    });
+  });
+
+  describe('a popover placed by script that follows its word when the page scrolls', () => {
+    const followingPopover = (above: number, below: string) =>
+      appShell(`<div style="height:${above}px">Top of the calculator</div>
+        <p style="margin:0"><button id="anchor">401(k)</button></p>
+        <h3 style="margin:8px 0">Post-tax deductions</h3>
+        <label>Roth share (%) <input value="0"></label>
+        ${below}
+        <div id="pop" role="dialog" aria-label="401(k) definition" style="position:fixed;left:0;top:0;width:420px;height:140px;background:#fff;border:1px solid #333">A workplace retirement plan you contribute to</div>
+        <script>(function(){var a=document.getElementById('anchor');var pop=document.getElementById('pop');function place(){var r=a.getBoundingClientRect();pop.style.transform='translate('+r.left+'px,'+(r.bottom+4)+'px)'}place();document.addEventListener('scroll',function(){requestAnimationFrame(place)},true)})()</script>`);
+    const popoverAtAnchor = () =>
+      pageNow().evaluate(() => {
+        const a = (document.getElementById('anchor') as HTMLElement).getBoundingClientRect();
+        const pop = (document.getElementById('pop') as HTMLElement).getBoundingClientRect();
+        return Math.abs(pop.top - (a.bottom + 4)) < 1;
+      });
+
+    it('fails words the popover lies over in a page that can scroll, and passes expect-no-text on them, without scrolling away from the popover', async () => {
+      const session = await open(followingPopover(700, '<div style="height:1600px"></div><p>Bottom of the calculator</p>'));
+      await pageNow().evaluate(async () => {
+        (document.querySelector('main') as HTMLElement).scrollTop = 650;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      expect(await popoverAtAnchor()).toBe(true);
+      const shown = failed(await step(session, 'expect-text "Post-tax deductions"'));
+      expect(shown).toMatch(/^"Post-tax deductions" is present in the main area, heading "Post-tax deductions", but a person cannot see it: it is covered by dialog "401\(k\) definition"/);
+      expect(passed(await step(session, 'expect-no-text "Post-tax deductions"'))).toMatch(/is not shown in the whole page; it is present but not visible: it is covered by dialog "401\(k\) definition"/);
+      expect(failed(await step(session, 'expect-text "Roth share (%)"'))).toMatch(/covered by dialog "401\(k\) definition"/);
+      expect(await pageNow().evaluate(() => (document.querySelector('main') as HTMLElement).scrollTop)).toBe(650);
+      expect(await popoverAtAnchor()).toBe(true);
+    });
+
+    it('passes words below the window once they are brought to where a person sees them, after the popover has followed its word away', async () => {
+      const session = await open(followingPopover(250, '<div style="height:1300px"></div><p style="margin:0">High earners pay an extra 0.9% above $200k</p><div style="height:900px"></div>'));
+      expect(passed(await step(session, 'expect-text "High earners pay an extra 0.9% above $200k"'))).toMatch(/^found "High earners pay an extra 0.9% above \$200k" in the main area/);
+      expect(failed(await step(session, 'expect-no-text "High earners pay an extra 0.9% above $200k"'))).toMatch(/^"High earners pay an extra 0.9% above \$200k" is still shown in the main area/);
+      expect(await pageNow().evaluate(() => (document.querySelector('main') as HTMLElement).scrollTop)).toBe(0);
+      expect(await popoverAtAnchor()).toBe(true);
+      expect(await pageNow().evaluate(() => document.getElementById('cairn-drive-pointer-events'))).toBeNull();
+    });
+
+    it('scrolls a box with smooth scrolling at once and puts it back at once', async () => {
+      const session = await open(
+        appShell(`${Array.from({ length: 60 }, (_, i) => `<p style="margin:0;height:40px">Filler row ${i + 1}</p>`).join('')}<p>Quince Harbor Final Total</p><div style="height:1200px"></div>`),
+      );
+      await pageNow().evaluate(() => {
+        (document.querySelector('main') as HTMLElement).style.scrollBehavior = 'smooth';
+      });
+      expect(passed(await step(session, 'expect-text "Quince Harbor Final Total"'))).toMatch(/^found/);
+      expect(await pageNow().evaluate(() => (document.querySelector('main') as HTMLElement).scrollTop)).toBe(0);
+      await pageNow().waitForTimeout(800);
+      expect(await pageNow().evaluate(() => (document.querySelector('main') as HTMLElement).scrollTop)).toBe(0);
+    });
+  });
+
+  describe('the ellipsis and the first character of a line', () => {
+    const WORDS = 'Sample Home · all payers';
+    const narrowTo = (extra: 'whole-letter' | 'part-letter') =>
+      pageNow().evaluate((mode) => {
+        const box = document.getElementById('subtitle') as HTMLElement;
+        const range = document.createRange();
+        range.setStart(box.firstChild as Text, 0);
+        range.setEnd(box.firstChild as Text, 1);
+        const letter = range.getBoundingClientRect().width;
+        const pen = document.createElement('canvas').getContext('2d') as CanvasRenderingContext2D;
+        pen.font = getComputedStyle(box).font;
+        const dots = pen.measureText('…').width;
+        box.style.width = `${mode === 'whole-letter' ? letter + dots / 2 : letter - 4}px`;
+        return { letter, dots };
+      }, extra);
+
+    it('names a whole first letter as seen when the box is too narrow for it and the ellipsis, as the browser still draws it', async () => {
+      const session = await open(appShell(`<div id="subtitle" style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${WORDS}</div>`));
+      await narrowTo('whole-letter');
+      expect(failed(await step(session, 'expect-no-text "Sample Home"'))).toMatch(/^"Sample Home" is still partly shown in the main area, .*: a person sees "S", and the rest is cut off/);
+      expect(failed(await step(session, 'expect-text "Sample Home"'))).toMatch(/^"Sample Home" is only partly on show in the main area, .*: a person sees "S", and the rest is cut off/);
+    });
+
+    it('fails both steps as partly shown when only part of the first letter fits, since that part is drawn', async () => {
+      const session = await open(appShell(`<div id="subtitle" style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${WORDS}</div>`));
+      await narrowTo('part-letter');
+      expect(failed(await step(session, 'expect-no-text "Sample Home"'))).toMatch(/^"Sample Home" is still partly shown in the main area, .*: a person sees none of it whole: part of it is cut off by <div>/);
+      expect(failed(await step(session, 'expect-text "Sample Home"'))).toMatch(/^"Sample Home" is only partly on show in the main area, .*: a person sees none of it whole/);
+    });
+
+    it('sees an ellipsis on a line that runs past its box by a third of a pixel, where the whole-pixel widths are equal', async () => {
+      const SENTENCE = 'Accept the Historical Backtest disclosure to run stress tests.';
+      const session = await open(appShell(`<p id="line" style="margin:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;width:max-content">${SENTENCE}</p>`));
+      const tuned = await pageNow().evaluate(() => {
+        const box = document.getElementById('line') as HTMLElement;
+        for (let size = 16; size < 18; size += 0.05) {
+          box.style.width = 'max-content';
+          box.style.fontSize = `${size}px`;
+          const range = document.createRange();
+          range.selectNodeContents(box);
+          const full = range.getBoundingClientRect().width;
+          box.style.width = `${full - 1 / 3}px`;
+          if (box.scrollWidth === box.clientWidth) return { size, over: full - box.getBoundingClientRect().width };
+        }
+        return null;
+      });
+      expect(tuned).not.toBeNull();
+      expect(tuned?.over ?? 0).toBeGreaterThan(0.25);
+      expect(failed(await step(session, `expect-text "${SENTENCE}"`))).toMatch(/is only partly on show in the main area, .*and the rest is cut off with an ellipsis by paragraph/);
+      expect(failed(await step(session, `expect-no-text "${SENTENCE}"`))).toMatch(/is still partly shown in the main area/);
+      expect(failed(await step(session, 'expect-text "run stress tests."'))).toMatch(/^"run stress tests\." is only partly on show in the main area, .*a person sees "run stress te?s?"/);
+      expect(passed(await step(session, 'expect-text "Accept the Historical Backtest disclosure to run stress"'))).toMatch(/^found/);
+    });
+  });
+
+  describe('an accessible name beside the same words drawn only in part', () => {
+    it('reports the drawn words as partly shown, not the title as a pass, and still passes a name that draws no such text', async () => {
+      const WORDS = "Not take-home surplus — taxes aren't deducted";
+      const session = await open(
+        appShell(`<div title="${WORDS}" style="width:240px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${WORDS}</div><button aria-label="Delete row"><svg width="10" height="10"></svg></button>`),
+      );
+      expect(failed(await step(session, `expect-text "${WORDS}"`))).toMatch(/is only partly on show in the main area, .*a person sees "Not take-home surplus/);
+      expect(failed(await step(session, 'expect-no-text "taxes aren\'t deducted"'))).toMatch(/^"taxes aren't deducted" is still partly shown in the main area/);
+      expect(failed(await step(session, 'expect-text "taxes aren\'t deducted"'))).toMatch(/^"taxes aren't deducted" is only partly on show in the main area/);
+      expect(passed(await step(session, 'expect-text "Not take-home surplus"'))).toMatch(/^found "Not take-home surplus" in the main area, inside <div>/);
+      expect(passed(await step(session, 'expect-text "Delete row"'))).toMatch(/; it is the accessible name of button "Delete row", not text drawn on screen/);
+    });
+  });
+
+  describe('the failure picture of a text step shows its words', () => {
+    const BLUE: [number, number, number] = [0, 160, 240];
+    const bluePixels = (file: string) =>
+      pageNow().evaluate(
+        async ({ data, rgb }) => {
+          const img = new Image();
+          img.src = `data:image/png;base64,${data}`;
+          await img.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = img.width;
+          canvas.height = img.height;
+          const pen = canvas.getContext('2d') as CanvasRenderingContext2D;
+          pen.drawImage(img, 0, 0);
+          const px = pen.getImageData(0, 0, canvas.width, canvas.height).data;
+          let count = 0;
+          for (let i = 0; i < px.length; i += 4) if (Math.abs(px[i] - rgb[0]) < 6 && Math.abs(px[i + 1] - rgb[1]) < 6 && Math.abs(px[i + 2] - rgb[2]) < 6) count += 1;
+          return count;
+        },
+        { data: readFileSync(file).toString('base64'), rgb: BLUE },
+      );
+    const mainTop = () => pageNow().evaluate(() => (document.querySelector('main') as HTMLElement).scrollTop);
+    const page = appShell(`<div style="height:1600px">Top of the tickers</div>
+      <p><span style="background:rgb(0,160,240);color:#fff;padding:4px">Netflix Inc · NFLX</span></p>
+      <div id="cut" style="width:220px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;background:rgb(0,160,240);color:#fff">Accept the disclosure to run stress tests.</div>
+      <div style="height:1600px"></div>`);
+
+    it('shows the words of expect-no-text and of a partly shown expect-text in the picture, and leaves the page scrolled as it was', async () => {
+      const session = await open(page);
+      await pageNow().evaluate(() => {
+        (document.querySelector('main') as HTMLElement).scrollTop = 300;
+      });
+      failed(await step(session, 'expect-no-text "Netflix Inc"', 2));
+      expect(await mainTop()).toBe(300);
+      const gone = await session.failureEvidence(2);
+      expect(gone.screenshot).not.toBeNull();
+      expect(await bluePixels(gone.screenshot as string)).toBeGreaterThan(200);
+      expect(await mainTop()).toBe(300);
+      failed(await step(session, 'expect-text "Accept the disclosure to run stress tests."', 3));
+      const partlyShot = await session.failureEvidence(3);
+      expect(await bluePixels(partlyShot.screenshot as string)).toBeGreaterThan(200);
+      expect(await mainTop()).toBe(300);
     });
   });
 
