@@ -152,7 +152,7 @@ describe('reportHtml', () => {
     expect(reportHtml({ ...base, steps })).toContain('What the page showed when step 3 failed, scrolled to textbox &quot;balance for Partner Savings&quot;, outlined in red');
   });
 
-  it('says in the caption when the outlined box was shot where it was, without scrolling, and says not scrolled only when the record says so and scrolled to otherwise, a record without the field included', () => {
+  it('says in the caption that the outlined box was shot where it was when the record says the page was not scrolled, and scrolled to when the record says it was', () => {
     const shot = (scrolledForShot: boolean) =>
       reportHtml({ ...base, steps: base.steps.map((step) => (step.failure ? { ...step, failure: { ...step.failure, outlined: 'the box that holds "BSV"', scrolledForShot } } : step)) });
     expect(shot(false)).toContain('What the page showed when step 3 failed, the box that holds &quot;BSV&quot; outlined in red where it was; the page was not scrolled for the shot');
