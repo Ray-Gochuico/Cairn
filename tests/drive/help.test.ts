@@ -12,61 +12,132 @@ function part(title: string): string {
 }
 
 describe('the help says no more than the driver checks', () => {
-  it('says how scrolling, ellipses, field values and accessible names are judged', () => {
+  it('opens What a person can see by saying these are the rules and Limits says where they go wrong, and states each rule as the code applies it', () => {
     const seeing = part('What a person can see');
-    expect(seeing).toContain('when it is out of the window, the driver brings it to the middle of its scrolling box at once, waits until the page has drawn again (two animation frames at least, so a popover placed by script has followed its word), and judges it where a person sees it then');
-    expect(seeing).toContain('brought to the middle only when what covers it sticks, or sits in a box that sticks (position sticky), so a sticky bar the text scrolls under is not a cover; a popover, dialog, menu, list, tooltip or anything else drawn over the text is a cover, and the driver does not scroll away from it');
-    expect(seeing).toContain('After each text step every box the driver scrolled is scrolled back at once, and the page is given the same time to draw again.');
-    expect(seeing).toContain('the first character of a line is never taken as replaced by the ellipsis, only clipped by its box');
-    expect(seeing).toContain('unless the same words are drawn, only partly on show, by that element, by something inside it or by something it sits in: then the drawn words are reported as only partly on show');
-    expect(seeing).toContain("They match the page's own letters, not the capitals CSS may draw them in");
-    expect(seeing).toContain('part of them cut off (by an ellipsis too) or covered');
-    expect(seeing).toContain("A text field's value counts as shown when its field is; expect-whole-values checks that the field shows all of it.");
-    expect(seeing).toContain('an accessible name passes once its element is on show at one of the points where covers are checked');
+    expect(seeing.startsWith(' What a person can see: These are the rules the driver applies; where a rule is known to go wrong, Limits says so. expect-text and wait-text')).toBe(true);
+    for (const paragraph of [
+      "These are the rules the driver applies; where a rule is known to go wrong, Limits says so. expect-text and wait-text look in an open modal dialog only, otherwise at the page without its sidebar navigation (see Limits for what is taken as one); add full after the quoted text to search the whole page, sidebar and the page behind a dialog included: expect-text \"Net Worth\" full. They match whole words in the case given (see Limits for where a word ends and how many places are judged), and pass only on text a person can see: not at 0% opacity, not a transparent colour, not clipped away or placed outside the page, and not covered. They match the page's own letters, not the capitals CSS may draw them in: \"Post-tax deductions\" matches a heading drawn as POST-TAX DEDUCTIONS. Text reached by scrolling counts: when it is out of the window, the driver brings it to the middle of its scrolling box at once, waits until the page has drawn again (two animation frames at least, so a popover placed by script has followed its word), and judges it where a person sees it then. Text in the window that looks covered is brought to the middle only when what covers it sticks, or sits in a box that sticks (position sticky), so a sticky bar the text scrolls under, up or down, is not a cover; a popover, dialog, menu, list, tooltip or any other box with a background drawn over the text is a cover (see Limits for what is not seen as one), and the driver does not scroll away from it. If the page draws the words again as they are scrolled to, as a list that draws only the rows near the window may, the one copy of the same text in the nearest box around it that is still on the page is judged; with none or several, for a field's value or an accessible name, or when the page does not draw again within a second, the step cannot be sure. After each expect-text, wait-text or expect-no-text step (the text steps) every box the driver scrolled to judge the words is scrolled back at once, and the page is given the same time to draw again. From the first scroll of a text step until the page has drawn again after the scroll back, and from the scroll for a failure shot of the box that holds the words until the page has drawn again after that shot's scroll back, the pointer and mouse over, out, enter, leave and move events that the page moving under a resting pointer causes are stopped at the window, before the handlers of the document and its elements see them, so a popover that opens on hover is neither opened nor closed by them. Nothing else is stopped, and no other failure shot is covered (see Limits). Words only partly on show, part of them cut off (by an ellipsis too) or covered, do not count as seen: expect-no-text fails on them, and expect-text fails unless the same words pass elsewhere in the place searched (whole and on show, as screen-reader-only text or as an accessible name); a failure about them says which part a person sees and what hides the rest. A box set to shorten its text with an ellipsis is taken to draw it when its own text, not text in a block inside it, runs past its content edge by more than 1/128 px (browsers lay out in steps of 1/64 px); the first character of a line is never taken as replaced by the ellipsis, only clipped by its box, as browsers draw it. A text field's value counts as shown when its field is; expect-whole-values checks that the field shows all of it. Screen-reader-only text, aria-hidden text and accessible names pass with a note that says so; an accessible name passes once its element is on show at one of the points where covers are checked (see Limits), unless the same words are drawn, only partly on show, by that element, by something inside it or by the box that holds those words when the element sits inside that box: then the drawn words are reported as only partly on show. A name on any other element still passes (see Limits). Every result that found the text says what holds it, and all but a pass of expect-no-text say where it is.",
+      "expect-no-text looks at an open modal dialog only (with full, at the page behind it too), otherwise at the whole page, and fails on the text in any case or as part of a word, shown or only partly hidden, and also when it is screen-reader-only text or an accessible name, or when the driver cannot be sure it is hidden; it passes when it finds nothing, or only copies no person can see, and then says why. On a blank or still-loading page expect-no-text never passes: it fails with could not look unless it finds the text still shown. expect-text and wait-text fail there with could not look when they find nothing; text they find on show passes, with the words 'the page was still loading' when the loading skeleton is up.",
+      "A click, fill, type, clear, select or drop after which the app root is empty fails, and one after which the page did not settle says so; press, resize and theme do neither (see Limits), and open and reload fail when the app root stays empty or the loading skeleton stays.",
+    ]) {
+      expect(seeing).toContain(paragraph);
+    }
   });
 
-  it('says what the failure picture of a text step shows, and that a region is outlined when it has no words to show', () => {
+  it('says what the evidence folder holds, what a failure picture of a text step shows, and what the record names', () => {
     const evidence = part('Evidence');
-    expect(evidence).toContain(
-      'failure-step-NN.png and .txt when a step fails. The shot outlines what failed in red when the driver can point at it. For expect-text, expect-no-text and wait-text that is the box holding the words the message is about, in or out of a region, when the driver finds that box again and it takes up space; when it does not, nothing is outlined. The page is brought to that box for the shot when the step brought those words to the middle of their scrolling box to judge them, or when that box is not whole in the window and inside every box around it that clips what it holds, and otherwise the shot is taken where the page is; after the shot the page is scrolled back as the step found it, and the line naming the shot says whether the page was scrolled for it. When one of those three steps names a region the driver found and has no such words to show, the region is outlined instead, as the control or region is that any other step points at; Limits says how such a shot is taken. Other files in the folder are left and named.',
-    );
-    const help = flat(usageText());
-    expect(help).not.toContain('the middle of the window to judge them');
-    expect(help).not.toContain('whenever the driver finds that box again');
-    expect(help).not.toContain('not scrolled for the shot when that box is already whole in the window');
-    expect(help).not.toContain('afterwards the page is scrolled back as the step found it');
+    for (const paragraph of [
+      "A run removes what the record in its folder lists and whatever bears one of the driver's own fixed or numbered names below, and refills it: index.html (one page to review the run: the claim, each step with what it did and saw, screenshots inline, failures marked), transcript.txt, drive-run.json, command.txt (the full command), replay.steps (the steps, ready to replay), files/ (a copy of every file handed to drop), console.txt (the app's console errors, warnings and page errors, also counted at the end of every run), NN-snapshot.txt and NN-db.json (snapshot-<name>.txt and db-<name>.json for a step named with as, so the name holds when steps are added), NN-console.txt, your screenshots (always inside the folder), run.webm, compare.html with --compare-with, and failure-step-NN.png and .txt when a step fails.",
+      "The shot outlines what failed in red when the driver can point at it (see Limits for where the outline does not show in the picture). For expect-text, expect-no-text and wait-text that is the box holding the words the message is about, in or out of a region, when the driver finds that box again and it takes up space; when it does not, nothing is outlined. The page is brought to that box for the shot when the step brought those words to the middle of their scrolling box to judge them, or when that box is not whole in the window, or is cut by a box around it that clips what it holds, and otherwise the shot is taken where the page is; after the shot the page is scrolled back as the step found it, and when the box is outlined the line naming the shot says whether the page was scrolled for it. A box that proves to take up no space, or that the page draws again as the shot scrolls to it, is scrolled to and back all the same; nothing is then outlined and the line says nothing of the scroll. When one of those three steps names a region the driver found and has no such words to show, the region is outlined instead, as the control or region is that any other step points at; Limits says how such a shot is taken.",
+      "Other files in the folder are left and named.",
+      "A folder holding files the driver did not write and no record of its own, or one another run is writing to, is refused. The record names the commit and the uncommitted files git status lists when the run starts (see Limits), and says passed only when every step ran and passed.",
+      "Paths on the command line are read from where you ran the command; paths in a steps file are read from that file's own folder.",
+    ]) {
+      expect(evidence).toContain(paragraph);
+    }
   });
 
-  it('says that the scrolling of a text step, and of the shot of its words, sends the page no pointer movement, and that a region or control shot is not covered', () => {
-    const seeing = part('What a person can see');
-    expect(seeing).toContain(
-      'From the first scroll of a text step until the page has drawn again after the scroll back, and from the scroll for a failure shot of the box that holds the words until the page has drawn again after that shot\'s scroll back, the pointer and mouse over, out, enter, leave and move events that the page moving under a resting pointer causes are stopped at the window, before the handlers of the document and its elements see them, so a popover that opens on hover is neither opened nor closed by that scrolling. A failure shot that outlines a region or a control is not covered (see Limits).',
-    );
-    expect(seeing).not.toContain('or of its failure shot');
-    expect(seeing).toContain('fail expect-text and expect-no-text alike, and the result says which part a person sees and what hides the rest.');
-  });
-
-  it('states each limit of what is sampled or out of reach in one sentence', () => {
+  it('opens Limits by saying the driver judges from boxes, styles and text, not the picture, and states each limit in its own sentences', () => {
     const limits = part('Limits');
+    expect(limits.startsWith(' Limits: The driver judges what a person can see from the page')).toBe(true);
     for (const sentence of [
+      "The driver judges what a person can see from the page's boxes, styles and text, not from the picture, so a result can be wrong in either direction. The cases known are listed here, and the list is not complete. When a result matters, look at a picture as well: the failure screenshot named under a failed step, or one taken with the screenshot step at any point.",
+      "Whole words means only this: where the text you give starts or ends with a letter, a digit or an underscore, the page must not have another one touching it there; any other character ends a word. So an amount is also found inside a longer or signed one: expect-text \"$1,250\" passes on $1,250,000, on $1,250.75 and on −$1,250, and the result shows it only by the word inside and up to 60 characters of the text that holds it; expect-no-text \"$1,250\" fails on each of them.",
+      "Only the first 30 places in page order where the letters of the text occur, in any case and inside longer words too, are judged, and accessible names only until 40 places and names are found in all; what comes later is not looked at, and the result does not say that places were left out. So expect-text can fail on a whole word that is on show (on Manage tickers \"C\", the symbol of one row, comes after more than 30 other places with a c), and expect-no-text can pass with the words on show when 30 hidden copies come before them.",
+      "What expect-text and wait-text leave out as the sidebar is every navigation or aside outside the main area and outside a dialog. On the Setup wizard, which has no main area, that is the Setup progress bar too: it is searched only with full, and the result calls it the sidebar.",
       "A line of text counts as cut off when 1 px or more of a character's width, or more than a fifth of its height at the top or at the bottom, is clipped.",
-      'What covers text is checked at three points of each line, at half its height: both ends, a little inside, and the middle. A box that covers none of them is missed: a small one between them, or one over only the upper or lower part of the line.',
-      'A list that draws only the rows near the window, such as All transactions, holds no other rows in the page: a row scrolled out of it fails expect-text and passes expect-no-text.',
-      "Words in a box that scrolls are checked only when the driver can bring them whole into view: text placed directly in a scrolling box, or a line wider than that box, fails with 'could not be brought into the window'.",
-      'A flex or grid box set to shorten its text draws no ellipsis, yet is read as if it drew one, so the letters an ellipsis would take, about three, are named as cut off though the screen shows them.',
-      'A letter that runs past the start of the ellipsis by less than 1/64 px is named as seen.',
-      "A signal that comes before the driver has loaded (on this machine, its first quarter second) ends it as it ends any program: nothing is printed or recorded, and the exit code is the signal's own.",
-      'A box set to shorten its text whose line runs past it only by the padding, border or margin of an inline box around its last words, or by an icon after them, is read as drawing no ellipsis, though the browser draws one over the last letters.',
-      'Text clipped by a box 2 px wide or high, or smaller, is taken as screen-reader-only text and passes with that note, even where a sliver of a letter is drawn.',
-      'When a list draws its rows again as the driver scrolls and the same words are then in two rows, the step cannot be sure, and its message may name the place as the page outside the main area though the list is in the main area.',
-      'A failure shot for which the page was scrolled shows whatever came to lie under the resting pointer in its hover look, so it can show words the page draws only on hover though the message says a person cannot see them.',
-      'When the box that holds the words is not whole in the window, the shot is scrolled to it even where the step judged the words in place, so a popover that covered them can sit elsewhere in the shot and the shot can show them whole, and what rests under the pointer can stay out of its hover look after the shot.',
-      'A failure shot that outlines a control or a region, as the shot of any other step that points at one does, and as expect-text, expect-no-text and wait-text do for a region with no such words to show, scrolls it into view when it is not wholly in view and leaves the page there; the hover events of that scroll are not stopped, so a popover that opens or closes on hover can open or close, and with --keep-going a later step sees the page as that shot left it; and the line naming the shot says scrolled to even when the page did not move.',
-      'When the words cross elements that lie far apart, the box that holds them all can be larger than the window; the shot is then brought to the middle of that box and may show none of the words.',
-      'A list that draws only the rows near the window, such as All transactions, can draw its rows again just after a scroll back, when the events are no longer stopped; the page then gets the hover events of the rows drawn again under the resting pointer after each look of a text step, or failure shot, that scrolled it.',
+      "What covers text is checked at three points of each line, at half its height: both ends, a little inside, and the middle. A box that covers none of them is missed: a small one between them, or one over only the upper or lower part of the line.",
+      "A cover is a box with a background colour or picture of its own, or an image, video, canvas or frame. An SVG shape, a border, and a layer that a box draws with ::before or ::after are not seen as covers, so expect-text can pass on words under one of them. Words under a bar that sticks at the side of a box that scrolls sideways are not brought out from under it: they fail expect-text and pass expect-no-text.",
+      "Words cut away by a clip-path (other than the screen-reader-only inset(50%)), by a mask or by a filter, and words drawn in the colour of what is behind them, are not read as hidden: expect-text passes on them.",
+      "Words inside an inline box that carries overflow other than visible are read as clipped away, though a browser ignores overflow on an inline box and draws them: expect-text fails on them and expect-no-text passes.",
+      "When the text of one element is itself cut off or covered in part, which of its other characters a person sees is read at the middle of each; where words cross elements, an element that is clear at its three points and cut nowhere is named as seen whole, without that reading.",
+      "A flex or grid box set to shorten its text draws no ellipsis, yet is read as if it drew one, so the letters an ellipsis would take, about three, are named as cut off though the screen shows them.",
+      "A box that clamps its lines (-webkit-line-clamp) is read as plain clipping of the lines below: the letters its ellipsis replaces at the end of the last line kept are named as seen, so expect-text can pass on a word the screen ends in an ellipsis (on Calculators at 824x600, \"contribution\" in the Contribution allocator card, drawn as contributi…).",
+      "A letter that runs past the start of the ellipsis by less than 1/64 px is named as seen.",
+      "A box set to shorten its text whose line runs past it only by the padding, border or margin of an inline box around its last words, or by an icon after them, is read as drawing no ellipsis, though the browser draws one over the last letters.",
+      "Text clipped by a box 2 px wide or high, or smaller, is taken as screen-reader-only text and passes with that note, even where a sliver of a letter is drawn.",
+      "A date or time field's value is read as the page holds it, not as the browser draws it: expect-text \"2026-11-03\" passes on a field that shows 11/03/2026, and \"11/03/2026\" fails. The option a choice box shows counts as shown whenever the box is, also where the box cuts it off, and expect-whole-values looks at text fields only, not at choice boxes or date and time fields.",
+      "A title, an image's alt text and a field's placeholder count as accessible names: they pass with the note 'not text drawn on screen', a placeholder too, whether it is drawn in an empty field or not drawn because the field holds text, and the result then names the field by its placeholder. A name also passes, with that note, while the same words drawn inside its own element are wholly hidden or at 0% opacity, or are cut off in an element beside it; the result says nothing of the drawn words.",
+      "When a list draws the row that holds the words again as the driver scrolls to it and the same words are then in two rows, the step cannot be sure, as it cannot for a field's value or an accessible name in such a row, and its message may name the place as the page outside the main area though the list is in the main area. A copy in another row that the same scroll makes the list draw again is read from its old element and reported as drawn at 0% opacity: expect-text can fail on it though a person who scrolls sees it, and expect-no-text can pass with it on show when the copy scrolled to is itself hidden.",
+      "A list that draws only the rows near the window, such as All transactions, holds no other rows in the page: a row scrolled out of it fails expect-text and passes expect-no-text.",
+      "Just after the scroll back of a text step that scrolled a list which draws only the rows near the window, such as All transactions, when the events are no longer stopped, the page can still get hover events for the rows under the resting pointer.",
+      "Words in a box that scrolls are checked only when the driver can bring them whole into view: text placed directly in a scrolling box and scrolled out of its view, words on a line wider than that box that lie outside it, and words out of view near the start or the end of one element taller than that box shows, fail with 'could not be brought into the window'.",
+      "expect-contrast, expect-enabled and expect-disabled scroll what they check into view when it is not wholly in view, pass or fail, and leave the page there, as click and fill do; the hover events of that scroll are not stopped.",
+      "Only those hover events are stopped while a text step scrolls: the scroll events reach the page, so a popover that closes itself when the page scrolls is closed by a text step that scrolls.",
+      "press, resize and theme wait for the page as the other actions do but do not look at it afterwards: they pass on an app root that went empty and say nothing when the page did not settle. A text step after them that finds nothing fails with could not look; screenshot, snapshot, expect-no-console-errors and expect-no-sideways-scroll pass on the blank page, so a run can end passed on a blank app.",
+      "A failure shot for which the page was scrolled shows whatever came to lie under the resting pointer in its hover look, so it can show words the page draws only on hover though the message says a person cannot see them.",
+      "When the box that holds the words is not whole in the window, the shot is scrolled to it even where the step judged the words in place, so a popover that covered them can sit elsewhere in the shot and the shot can show them whole, and what rests under the pointer can stay out of its hover look after the shot.",
+      "A failure shot that outlines a control, a region or the text expect-contrast measured (the shot of any step other than expect-text, expect-no-text and wait-text that points at one, and of those three for a region with no such words to show) scrolls it into view when it is not wholly in view and leaves the page there. The hover events of that scroll are not stopped, so a popover that opens or closes on hover can open or close; with --keep-going a later step sees the page as that shot left it; and the line naming the shot, and its caption on the evidence page, say scrolled to even when the page did not move.",
+      "When the box that holds the words is too large to show whole, as the nearest box around words that cross elements can be even where the pieces lie close together (the last line of one card and the title of the next), the shot is brought to the middle of that box and may show none of the words.",
+      "The red outline is drawn in the page itself: for words or a control inside a native dialog opened with showModal, or inside a box shown with the popover attribute, it lies under that box, and for a box no scrolling brings into the window it lies outside the picture; the shot then shows no outline though its line and the record say outlined.",
+      "expect-contrast measures at both ends and the middle of each line of the text, not at every pixel, so a change of colour between those points is missed.",
+      "A database expectation passes on the first settled read that matches; it does not watch for a change the app makes after that read.",
+      "The uncommitted files are read once, from git status, when the run starts: a file saved while the run goes, and a file git ignores, is not named, though the dev server serves the files on disk.",
+      "A shared worker's connections are not watched: they are neither blocked nor counted.",
+      "A signal that comes before the driver has loaded (on this machine, its first quarter second), or with --file - before it has read its steps from stdin to the end, ends it as it ends any program: nothing is printed or recorded, and the exit code is the signal's own.",
+      "A signal before the dev server is ready leaves no record: the evidence folder is not touched yet, so a record already in it is from an earlier run, and the driver stops a server it was starting.",
+      "The record of a run that was cut off before it could write it lists no files, and a step interrupted by a signal is given none: the screenshots and the snapshot and db files named with as that such a run or step saved stay in the folder, and the next run there names them among the files the driver did not write.",
+      "A second Ctrl-C, a second or more after the first, leaves at once and shuts the browser, even one that stopped answering; if the record was not written yet, drive-run.json may still say running and index.html may be missing, so read that folder as a run that did not finish.",
     ]) {
       expect(limits).toContain(sentence);
     }
     expect(limits).not.toContain('so a small box over a stretch between those points is missed');
+  });
+
+  it('says that under --keep-going any failed step other than an expect- step stops the run', () => {
+    const flags = part('Flags');
+    expect(flags).toContain('When an expect- step fails, note it and carry on; the run still exits 1 and lists every failed expectation at the end. Any other step that fails (wait-text and press too) still stops it.');
+  });
+
+  it('no longer says what the code does not bear out', () => {
+    const help = flat(usageText());
+    for (const clause of [
+      "otherwise at the page without its sidebar navigation; add full after the quoted text",
+      "They match whole words in the case given, and pass only on text a person can see",
+      "so a sticky bar the text scrolls under is not a cover",
+      "tooltip or anything else drawn over the text is a cover",
+      "as a list that draws only the rows near the window does,",
+      "with none or several, or when the page does not draw again within a second",
+      "After each text step every box the driver scrolled is scrolled back",
+      "neither opened nor closed by that scrolling",
+      "A failure shot that outlines a region or a control is not covered",
+      "fail expect-text and expect-no-text alike",
+      "by something inside it or by something it sits in:",
+      "Every result says where the text is and what holds it.",
+      "it passes on text no person can see and says why",
+      "On a blank or still-loading page both fail with could not look.",
+      "An action after which the app root is empty fails;",
+      "A run removes what an earlier run wrote in its folder",
+      "console errors and page errors, also counted",
+      "The shot outlines what failed in red when the driver can point at it. For",
+      "not whole in the window and inside every box around it that clips what it holds",
+      "The record names the commit and every uncommitted file the run drove",
+      "When words are only partly on show, which characters a person sees is read at the middle of each.",
+      "A failure shot that outlines a control or a region, as the shot of any other step that points at one does",
+      "When the words cross elements that lie far apart",
+      "can draw its rows again just after a scroll back",
+      "text placed directly in a scrolling box, or a line wider than that box, fails",
+      "When a list draws its rows again as the driver scrolls and the same words are then in two rows",
+      "its first quarter second) ends it as it ends any program",
+      "A step that acts (open, click, fill, type, clear, select, drop) still stops it.",
+      'the middle of the window to judge them',
+      'whenever the driver finds that box again',
+      'not scrolled for the shot when that box is already whole in the window',
+      'afterwards the page is scrolled back as the step found it',
+      'or of its failure shot',
+    ]) {
+      expect(help).not.toContain(clause);
+    }
+  });
+
+  it('wraps What a person can see, Evidence and Limits at 99 columns or fewer', () => {
+    const text = usageText();
+    for (const title of ['What a person can see', 'Evidence', 'Limits']) {
+      const start = text.indexOf(`\n${title}:\n`);
+      const end = text.indexOf('\n\n', start + 1);
+      for (const line of text.slice(start + 1, end).split('\n')) {
+        expect(line.length, line).toBeLessThanOrEqual(99);
+      }
+    }
   });
 });
