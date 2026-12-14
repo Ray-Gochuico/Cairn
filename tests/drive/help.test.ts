@@ -25,19 +25,25 @@ describe('the help says no more than the driver checks', () => {
     expect(seeing).toContain('an accessible name passes once its element is on show at one of the points where covers are checked');
   });
 
-  it('says what the failure picture of a text step shows', () => {
-    const help = flat(usageText());
-    expect(help).toContain(
-      'for expect-text, expect-no-text and wait-text that is the box holding the words the message is about, in or out of a region, whenever the driver finds that box again: the page is brought to that box for the shot when the step brought those words to the middle of the window to judge them, or when that box is not whole in the window, and otherwise the shot is taken where the page is; after the shot the page is scrolled back as the step found it, and the line naming the shot says whether the page was scrolled for it).',
+  it('says what the failure picture of a text step shows, and that a region is outlined when it has no words to show', () => {
+    const evidence = part('Evidence');
+    expect(evidence).toContain(
+      'failure-step-NN.png and .txt when a step fails. The shot outlines what failed in red when the driver can point at it. For expect-text, expect-no-text and wait-text that is the box holding the words the message is about, in or out of a region, when the driver finds that box again and it takes up space; when it does not, nothing is outlined. The page is brought to that box for the shot when the step brought those words to the middle of their scrolling box to judge them, or when that box is not whole in the window and inside every box around it that clips what it holds, and otherwise the shot is taken where the page is; after the shot the page is scrolled back as the step found it, and the line naming the shot says whether the page was scrolled for it. When one of those three steps names a region the driver found and has no such words to show, the region is outlined instead, as the control or region is that any other step points at; Limits says how such a shot is taken. Other files in the folder are left and named.',
     );
+    const help = flat(usageText());
+    expect(help).not.toContain('the middle of the window to judge them');
+    expect(help).not.toContain('whenever the driver finds that box again');
     expect(help).not.toContain('not scrolled for the shot when that box is already whole in the window');
     expect(help).not.toContain('afterwards the page is scrolled back as the step found it');
   });
 
-  it('says that the scrolling of a text step sends the page no pointer movement', () => {
-    expect(part('What a person can see')).toContain(
-      'From the first scroll of a text step, or of its failure shot, until the page has drawn again after the scroll back, the pointer and mouse over, out, enter, leave and move events that the page moving under a resting pointer causes are stopped at the window, before the handlers of the document and its elements see them, so a popover that opens on hover is neither opened nor closed by that scrolling.',
+  it('says that the scrolling of a text step, and of the shot of its words, sends the page no pointer movement, and that a region or control shot is not covered', () => {
+    const seeing = part('What a person can see');
+    expect(seeing).toContain(
+      'From the first scroll of a text step until the page has drawn again after the scroll back, and from the scroll for a failure shot of the box that holds the words until the page has drawn again after that shot\'s scroll back, the pointer and mouse over, out, enter, leave and move events that the page moving under a resting pointer causes are stopped at the window, before the handlers of the document and its elements see them, so a popover that opens on hover is neither opened nor closed by that scrolling. A failure shot that outlines a region or a control is not covered (see Limits).',
     );
+    expect(seeing).not.toContain('or of its failure shot');
+    expect(seeing).toContain('fail expect-text and expect-no-text alike, and the result says which part a person sees and what hides the rest.');
   });
 
   it('states each limit of what is sampled or out of reach in one sentence', () => {
@@ -55,6 +61,9 @@ describe('the help says no more than the driver checks', () => {
       'When a list draws its rows again as the driver scrolls and the same words are then in two rows, the step cannot be sure, and its message may name the place as the page outside the main area though the list is in the main area.',
       'A failure shot for which the page was scrolled shows whatever came to lie under the resting pointer in its hover look, so it can show words the page draws only on hover though the message says a person cannot see them.',
       'When the box that holds the words is not whole in the window, the shot is scrolled to it even where the step judged the words in place, so a popover that covered them can sit elsewhere in the shot and the shot can show them whole, and what rests under the pointer can stay out of its hover look after the shot.',
+      'A failure shot that outlines a control or a region, as the shot of any other step that points at one does, and as expect-text, expect-no-text and wait-text do for a region with no such words to show, scrolls it into view when it is not wholly in view and leaves the page there; the hover events of that scroll are not stopped, so a popover that opens or closes on hover can open or close, and with --keep-going a later step sees the page as that shot left it; and the line naming the shot says scrolled to even when the page did not move.',
+      'When the words cross elements that lie far apart, the box that holds them all can be larger than the window; the shot is then brought to the middle of that box and may show none of the words.',
+      'A list that draws only the rows near the window, such as All transactions, can draw its rows again just after a scroll back, when the events are no longer stopped; the page then gets the hover events of the rows drawn again under the resting pointer after each look of a text step, or failure shot, that scrolled it.',
     ]) {
       expect(limits).toContain(sentence);
     }
