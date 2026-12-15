@@ -1012,6 +1012,78 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+  describe('a box that only hides what does not fit, around words the driver scrolls to', () => {
+    const FILLER = '<div style="height:1500px">Filler above</div>';
+    const TAIL = '<div style="height:1400px">Filler below</div>';
+    const SHORTENING = 'width:260px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border:1px solid #999';
+    const CLAMPED = 'width:300px;margin:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;border:1px solid #999';
+    const FOUR_LINES = 'Alder words open the first line here. Birch words fill the second line now. Cedar words make the third line long. Dogwood words end the fourth.';
+    const said = (outcome: StepOutcome) => (outcome.ok ? `ok: ${outcome.summary}` : `fail: ${outcome.problem}`);
+    const watchBox = () =>
+      pageNow().evaluate(() => {
+        const box = document.getElementById('box') as HTMLElement;
+        const seen = { most: 0 };
+        (window as unknown as { boxSeen: typeof seen }).boxSeen = seen;
+        box.addEventListener('scroll', () => {
+          seen.most = Math.max(seen.most, Math.abs(box.scrollLeft), Math.abs(box.scrollTop));
+        });
+      });
+    const boxMovedBy = async () => {
+      await pageNow().evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      return pageNow().evaluate(() => (window as unknown as { boxSeen: { most: number } }).boxSeen.most);
+    };
+    const mainTo = (where: 'box' | 'top') =>
+      pageNow().evaluate((to) => {
+        const main = document.querySelector('main') as HTMLElement;
+        const box = document.getElementById('box') as HTMLElement;
+        main.scrollTo({ top: to === 'top' ? 0 : box.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop - 200, behavior: 'instant' });
+      }, where);
+    const sameBelowAsInWindow = async (session: Session, lines: string[]): Promise<string[]> => {
+      await mainTo('box');
+      const inWindow: string[] = [];
+      for (const line of lines) inWindow.push(said(await step(session, line)));
+      await mainTo('top');
+      await watchBox();
+      for (const [i, line] of lines.entries()) expect(said(await step(session, line)), `${line}, below the window`).toBe(inWindow[i]);
+      expect(await boxMovedBy()).toBe(0);
+      return inWindow;
+    };
+
+    it('judges words in a span of their own inside a box that shortens its text as the box draws them, whether the driver scrolls to them or not', async () => {
+      const session = await open(appShell(`<h1>Accounts</h1>${FILLER}<div id="box" style="${SHORTENING}">Balance <span>carried over from the old account</span></div>${TAIL}`));
+      const answers = await sameBelowAsInWindow(session, ['expect-text "from the old account"', 'expect-text "carried over from the old account"', 'expect-text "Balance carried over from the old account"']);
+      expect(answers[0]).toMatch(/^fail: "from the old account" is only partly on show in the main area, inside <span> "carried over from the old account": a person sees "from the old", and the rest is cut off with an ellipsis by <div>/);
+    });
+
+    it('judges the last words of a box that holds only a little more than it shows as it draws them', async () => {
+      const session = await open(appShell(`<h1>Accounts</h1>${FILLER}<div id="box" style="${SHORTENING.replace('260px', '300px')}"><b>$1,320,902</b> balance carried <span>in today's dollars</span></div>${TAIL}`));
+      const answers = await sameBelowAsInWindow(session, ['expect-text "in today\'s dollars"', 'expect-text "dollars"']);
+      expect(answers[0]).toMatch(/^fail: "in today's dollars" is only partly on show in the main area, <span> "in today's dollars": a person sees "in today's d[^"]*", and the rest is cut off with an ellipsis/);
+    });
+
+    it('judges the lines of a clamped box whose text is a span of its own as the box shows them', async () => {
+      const session = await open(appShell(`<h1>Notes</h1>${FILLER}<p id="box" style="${CLAMPED}"><span>${FOUR_LINES}</span></p>${TAIL}`));
+      const answers = await sameBelowAsInWindow(session, ['expect-text "Alder words"', 'expect-text "Cedar words"', 'expect-text "Dogwood words"']);
+      expect(answers[0]).toMatch(/^ok: found "Alder words" in the main area/);
+      expect(answers[1]).toMatch(/^fail: "Cedar words" is only partly on show in the main area, inside <span> "Alder words open the first line here\. Birch words fill th\.\.\.": a person sees "C/);
+      expect(answers[2]).toMatch(/^fail: "Dogwood words" is present in the main area, inside <span> "Alder words[^"]*", but a person cannot see it: it is clipped away by paragraph/);
+    });
+
+    it('gives the same answers for text placed straight in such boxes, as it did before', async () => {
+      const session = await open(appShell(`<h1>Accounts</h1>${FILLER}<div id="box" style="${SHORTENING}">Balance carried over from the old account</div><p style="${CLAMPED};margin-top:20px">${FOUR_LINES}</p>${TAIL}`));
+      await sameBelowAsInWindow(session, ['expect-text "from the old account"', 'expect-text "Alder words"', 'expect-text "Cedar words"']);
+    });
+
+    it('takes the failure shot of words cut by such a box without moving the box\'s content', async () => {
+      const session = await open(appShell(`<h1>Accounts</h1><p>Above</p><div id="box" style="${SHORTENING}">Balance <span>carried over from the old account</span></div>${TAIL}`));
+      await watchBox();
+      expect(failed(await step(session, 'expect-text "from the old account"'))).toMatch(/a person sees "from the old", and the rest is cut off with an ellipsis/);
+      const evidence = await session.failureEvidence(1);
+      expect(evidence.outlined).toBe('the box that holds "from the old account"');
+      expect(await boxMovedBy()).toBe(0);
+    });
+  });
+
   describe('the ellipsis and the first character of a line', () => {
     const WORDS = 'Sample Home · all payers';
     const narrowTo = (extra: 'whole-letter' | 'part-letter') =>

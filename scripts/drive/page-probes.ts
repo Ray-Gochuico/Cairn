@@ -1469,6 +1469,17 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       if (!everKept.has(a)) everKept.set(a, { left: a.scrollLeft, top: a.scrollTop });
     }
   };
+  const fixedAxis = (overflow: string): boolean => overflow === 'hidden' || overflow === 'clip';
+  const putBackFixed = (el: Element, kept: Kept): void => {
+    for (let a: Element | null = el.parentElement; a !== null; a = a.parentElement) {
+      const before = kept.get(a);
+      if (before === undefined) continue;
+      const style = styleOf(a);
+      const left = fixedAxis(style.overflowX) ? before.left : a.scrollLeft;
+      const top = fixedAxis(style.overflowY) ? before.top : a.scrollTop;
+      if (left !== a.scrollLeft || top !== a.scrollTop) a.scrollTo({ left, top, behavior: 'instant' });
+    }
+  };
   const scrollBack = (kept: Kept): boolean => {
     let moved = false;
     for (const [box, { left, top }] of kept) {
@@ -1559,6 +1570,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       centredCount += 1;
       keepScroll(el, kept);
       el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      putBackFixed(el, kept);
       await settle();
       placed = place(sizedOf());
     };
@@ -1894,6 +1906,12 @@ export async function wordsIntoView(args: WordsShotArgs): Promise<{ box: { x: nu
   for (let a: Element | null = el.parentElement; a !== null; a = a.parentElement) kept.push([a, a.scrollLeft, a.scrollTop]);
   (window as unknown as Record<string, unknown>)[args.key] = { kept, stopHover };
   el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+  for (const [box, left, top] of kept) {
+    const style = getComputedStyle(box);
+    const keepLeft = style.overflowX === 'hidden' || style.overflowX === 'clip' ? left : box.scrollLeft;
+    const keepTop = style.overflowY === 'hidden' || style.overflowY === 'clip' ? top : box.scrollTop;
+    if (keepLeft !== box.scrollLeft || keepTop !== box.scrollTop) box.scrollTo({ left: keepLeft, top: keepTop, behavior: 'instant' });
+  }
   await drawnAgainWithin(1000);
   return { box: measured(), scrolled: kept.some(([box, left, top]) => box.scrollLeft !== left || box.scrollTop !== top) };
 }
