@@ -1010,10 +1010,16 @@ export interface TextArgs {
   also?: { selector: string; place: string };
 }
 
+export interface DatedField {
+  name: string;
+  value: string;
+}
+
 export interface TextProbeResult {
   root: 'ready' | 'loading' | 'empty' | 'missing';
   blank: boolean;
   found: TextFound[];
+  dated: DatedField[];
 }
 
 export function wholeWordsAt(text: string, at: number, needle: string): boolean {
@@ -1120,9 +1126,22 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     el.matches('aside, nav, [role="navigation"], [role="complementary"]') && !inMain(el) && !inDialog(el);
   const BLOCKISH = /^(block|flex|grid|list-item|table|table-row|table-cell|table-caption|table-row-group|table-header-group|table-footer-group|flow-root|inline-block|inline-flex|inline-grid|inline-table)$/;
   const SKIP = new Set(['script', 'style', 'template', 'noscript', 'option', 'optgroup', 'datalist']);
+  const DATED_TYPES = ['date', 'time', 'datetime-local', 'month', 'week'];
+  const DATED_INPUT = (el: Element): boolean => el.tagName.toLowerCase() === 'input' && DATED_TYPES.includes((el as HTMLInputElement).type);
   const TEXT_INPUT = (el: Element): boolean =>
     el.tagName.toLowerCase() === 'textarea' ||
-    (el.tagName.toLowerCase() === 'input' && !['checkbox', 'radio', 'file', 'hidden', 'button', 'submit', 'reset', 'image', 'range', 'color'].includes((el as HTMLInputElement).type));
+    (el.tagName.toLowerCase() === 'input' && !['checkbox', 'radio', 'file', 'hidden', 'button', 'submit', 'reset', 'image', 'range', 'color', ...DATED_TYPES].includes((el as HTMLInputElement).type));
+  const fieldName = (el: Element): string => {
+    const labelledBy = (el.getAttribute('aria-labelledby') ?? '')
+      .split(/\s+/)
+      .filter((id) => id !== '')
+      .map((id) => norm(document.getElementById(id)?.textContent))
+      .join(' ');
+    const labels = Array.from((el as HTMLInputElement).labels ?? [])
+      .map((label) => norm(label.textContent))
+      .join(' ');
+    return norm(el.getAttribute('aria-label')) || norm(labelledBy) || norm(labels) || norm(el.getAttribute('title'));
+  };
 
   interface Slot {
     node: Text | null;
@@ -1133,6 +1152,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   let slots: Slot[] = [];
   let blockAt: boolean[] = [];
   let named: Element[] = [];
+  let dated: Array<{ el: Element; value: string }> = [];
   const space = (boundary: boolean) => {
     if (flat === '') return;
     if (flat.endsWith(' ')) {
@@ -1164,6 +1184,9 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (block) space(true);
     if (tag === 'select') {
       addField(el, (el as HTMLSelectElement).selectedOptions[0]?.textContent ?? '');
+    } else if (DATED_INPUT(el)) {
+      const value = (el as HTMLInputElement).value;
+      if (value !== '') dated.push({ el, value });
     } else if (TEXT_INPUT(el)) {
       const value = (el as HTMLInputElement).value;
       addField(el, value !== '' ? value : (el.getAttribute('placeholder') ?? ''));
@@ -1195,6 +1218,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     slots = [];
     blockAt = [];
     named = [];
+    dated = [];
     walk(scope);
     if (also === undefined) return;
     for (const el of Array.from(document.querySelectorAll(also.selector))) {
@@ -1806,7 +1830,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     const marks = (holder.getAttribute(args.markAttr) ?? '').split(' ').filter((mark) => mark !== '');
     holder.setAttribute(args.markAttr, [...marks, String(index)].join(' '));
   });
-  return { root: rootState, blank, found };
+  const datedHits = needle === '' ? [] : dated.filter((d) => d.value.toLowerCase().includes(lowerNeedle)).map((d) => ({ name: fieldName(d.el), value: d.value }));
+  return { root: rootState, blank, found, dated: datedHits };
 }
 
 export const textProbeInPage = inPage(textProbe, [wholeWordsAt, touchingAt]);

@@ -50,6 +50,7 @@ import {
   type ContrastPiece,
   type Extent,
   type PartialField,
+  type DatedField,
   type TextFound,
   type TextProbeResult,
 } from './page-probes';
@@ -403,6 +404,12 @@ function carrying(found: readonly TextFound[]): TextFound | undefined {
 
 function alsoLine(f: TextFound, scopeLabel: string): string {
   return `also ${f.exact ? '' : `as "${f.shows}" `}${foundPlace(f, scopeLabel)}: ${f.state}${f.reason !== '' ? ` (${f.reason})` : ''}`;
+}
+
+function datedNote(field: DatedField): string {
+  const name = field.name !== '' ? quote(field.name) : 'with no name';
+  const check = field.name !== '' ? `expect-value ${quote(field.name)} ${quote(field.value)}` : "expect-value, naming the field by its label";
+  return `the date or time field ${name} holds ${quote(field.value)} as its value, which the browser draws in its own form, so text steps leave it out; check it with ${check}`;
 }
 
 function failureDetails(found: readonly TextFound[], unseen: TextFound, scopeLabel: string): string[] {
@@ -1368,6 +1375,9 @@ export class Session {
     const watched = await this.watchText(text, region, full ? 'full' : 'default', timeoutMs, seen);
     if (!watched.ok) return watched.outcome;
     const { look, scoped } = watched;
+    const dated = look.ok ? look.probe.dated[0] : undefined;
+    const failing = (problem: string, next: string, files?: string[], details?: string[]): StepOutcome =>
+      fail(dated === undefined ? problem : `${problem} ${datedNote(dated).replace(/^t/, 'T')}.`, next, files, details);
     const later = mode === 'wait' ? 'Check the wording, or raise --timeout if the page is slow.' : 'Check the wording in the snapshot below. If the text arrives later, use wait-text.';
     if (!look.ok) {
       return fail(`${quote(text)} is not shown${scoped.inText} after ${seconds(timeoutMs)} (at ${this.where()}). The driver could not look: ${look.reason}.`, later);
@@ -1384,7 +1394,7 @@ export class Session {
     const unseen = look.found.find((f) => f.exact);
     if (unseen !== undefined) this.showWords(look, unseen);
     if (unseen !== undefined && unseen.partly !== undefined) {
-      return fail(
+      return failing(
         `${quote(text)} is only partly on show ${foundPlace(unseen, look.label)}: ${unseen.partly}.`,
         'A person sees only part of these words. If the page should show them whole, this is a real finding; look at the failure screenshot. To check the part that is on show, give only those words.',
         undefined,
@@ -1392,7 +1402,7 @@ export class Session {
       );
     }
     if (unseen !== undefined) {
-      return fail(
+      return failing(
         `${quote(text)} is present ${foundPlace(unseen, look.label)}, but ${unseen.state === 'unsure' ? 'the driver cannot be sure a person sees it' : 'a person cannot see it'}: ${unseen.reason}.`,
         'If the text should show, this is a real finding; look at the failure screenshot.',
         undefined,
@@ -1402,31 +1412,31 @@ export class Session {
     const loose = look.found[0];
     if (loose !== undefined) {
       this.showWords(look, loose);
-      return fail(
+      return failing(
         `${quote(text)} is not shown${scoped.inText} as whole words in that case; the page shows ${quote(loose.shows)} ${foundPlace(loose, look.label)}${loose.state === 'drawn' ? '' : ` (${loose.reason})`}.`,
         'Text checks match whole words in the case given. If that is the text you mean, write it exactly as shown.',
       );
     }
     const blank = this.blankReason(look.probe, look.label);
-    if (blank !== null) return fail(`Could not look for ${quote(text)}${scoped.inText}: ${blank}, after ${seconds(timeoutMs)} (at ${this.where()}).`, 'Look at the failure screenshot; if the app is slow to start, raise --timeout.');
+    if (blank !== null) return failing(`Could not look for ${quote(text)}${scoped.inText}: ${blank}, after ${seconds(timeoutMs)} (at ${this.where()}).`, 'Look at the failure screenshot; if the app is slow to start, raise --timeout.');
     if (region === undefined && !full) {
       const wide = await this.lookFor(text, { kind: 'full' });
       const elsewhere = wide.ok ? carrying(wide.found) : undefined;
       if (wide.ok && elsewhere !== undefined) this.showWords(wide, elsewhere);
       if (elsewhere !== undefined && look.modal !== null) {
-        return fail(
+        return failing(
           `${quote(text)} is not shown in ${searchedIn(look.modal)}. It is on the page behind that modal dialog, ${foundPlace(elsewhere, 'the page')}, which a person cannot reach while the dialog is open.`,
           `Close the dialog first, or add full after the quoted text to search behind it as well: ${mode === 'wait' ? 'wait-text' : 'expect-text'} ${quote(text)} full`,
         );
       }
       if (elsewhere !== undefined) {
-        return fail(
+        return failing(
           `${quote(text)} is not shown ${look.label === 'the page outside the sidebar' ? 'outside the sidebar' : `in ${look.label}`}; it is shown ${foundPlace(elsewhere, 'the page')}.`,
           `To check it there, add full after the quoted text: ${mode === 'wait' ? 'wait-text' : 'expect-text'} ${quote(text)} full`,
         );
       }
     }
-    return fail(`${quote(text)} is not shown${inScope} after ${seconds(timeoutMs)} (at ${this.where()}).`, later);
+    return failing(`${quote(text)} is not shown${inScope} after ${seconds(timeoutMs)} (at ${this.where()}).`, later);
   }
 
   private async expectNoText(text: string, region: string | undefined, full: boolean): Promise<StepOutcome> {
@@ -1466,7 +1476,8 @@ export class Session {
     }
     const hidden = look.found[0];
     const note = hidden !== undefined ? `; it is present but not visible: ${hidden.reason} (${hidden.what})` : '';
-    return pass(`${quote(text)} is not shown in ${look.label}${scoped.note}${note}`);
+    const dated = look.probe.dated[0];
+    return pass(`${quote(text)} is not shown in ${look.label}${scoped.note}${note}${dated !== undefined ? `; ${datedNote(dated)}` : ''}`);
   }
 
   private async expectUrl(expected: string): Promise<StepOutcome> {
