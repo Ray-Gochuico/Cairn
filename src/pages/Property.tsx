@@ -296,7 +296,7 @@ function PropertyUtilitiesCard({
           <div className="min-w-0 grow">
             <CardTitle className="text-base">Utilities</CardTitle>
             {/* Wave A C19: linked spending sums every payer, in every view. */}
-            <CardDescription className="text-xs truncate w-0 min-w-full">{propertyName} · all payers</CardDescription>
+            <CardDescription className="text-xs break-words w-0 min-w-full">{propertyName} · all payers</CardDescription>
           </div>
           <CategoryMultiSelect
             categories={categories}

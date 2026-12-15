@@ -1205,3 +1205,20 @@ describe('Property page — the rental card heading keeps its words beside its b
     expect(within(row).getByRole('button', { name: 'Remove' })).toBeEnabled();
   });
 });
+
+describe('Property page — the Utilities card subtitle keeps its words beside its categories button (v1.8.0 app-r8 B3)', () => {
+  beforeEach(() => {
+    resetStores();
+  });
+
+  it('the "· all payers" subtitle is never cut with an ellipsis: it wraps inside the heading column without widening it', () => {
+    seedPropertyWithUtilities();
+    renderPage();
+    const picker = screen.getByRole('button', { name: /edit utilities categories/i });
+    const row = picker.closest('.justify-between') as HTMLElement;
+    const subtitle = within(row).getByText('My Home · all payers');
+    expect(subtitle).not.toHaveClass('truncate');
+    expect(subtitle).toHaveClass('break-words');
+    expect(subtitle).toHaveClass('w-0', 'min-w-full');
+  });
+});
