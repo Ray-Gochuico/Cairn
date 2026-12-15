@@ -21,6 +21,7 @@ import {
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { VALUE_AXIS_TICK } from '@/components/charts/ValueAxisTick';
 import {
   RANGE_TABS,
   buildAssetValueView,
@@ -426,6 +427,7 @@ const ChartCanvas = memo(function ChartCanvas({
         <YAxis
           orientation="right"
           tickFormatter={formatCompactCurrency}
+          tick={VALUE_AXIS_TICK}
           width={60}
           tickLine={false}
           axisLine={false}
