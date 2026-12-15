@@ -403,9 +403,9 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
       'With a Roth IRA you contribute money',
     ]);
     expect(run.code).toBe(1);
-    expect(run.out).toMatch(/^fail +4 +expect-text "conversion fixes it without penalty\." +-> +"conversion fixes it without penalty\." is only partly on show in dialog "Fund a Roth IRA up to the annual limit", .*: a person sees "conversion fixes it wi[^"]*", and the rest is covered by dialog "Backdoor Roth/m);
+    expect(run.out).toMatch(/^fail +4 +expect-text "conversion fixes it without penalty\." +-> +"conversion fixes it without penalty\." is present in dialog "Fund a Roth IRA up to the annual limit", .*, but the driver cannot be sure a person sees it: a line or edge of dialog "Backdoor Roth [^"]*" is drawn through it, and the driver cannot tell what of it a person still reads\.$/m);
     expect(run.out).toMatch(/^fail +5 +expect-no-text "backdoor Roth path instead\." +-> +"backdoor Roth path instead\." is still partly shown in dialog "Fund a Roth IRA up to the annual limit", .*: a person sees "[^"]*instead\.", and the rest is covered by dialog "Backdoor Roth/m);
-    expect(run.out).toMatch(/^fail +6 +expect-no-text "without penalty" +-> +"without penalty" is still partly shown/m);
+    expect(run.out).toMatch(/^fail +6 +expect-no-text "without penalty" +-> +"without penalty" is still shown in dialog "Fund a Roth IRA up to the annual limit", .* after .*; a person may still see it: a line or edge of dialog "Backdoor Roth [^"]*" is drawn through it, and the driver cannot tell what of it a person still reads\.$/m);
     expect(run.out).toMatch(/^ok +7 +expect-text "With a Roth IRA you contribute money" +-> +found/m);
   }, 300_000);
 
