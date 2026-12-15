@@ -550,7 +550,11 @@ export default function PaycheckCalculator() {
                       })
                     }
                   >
-                    <SelectTrigger id="city" aria-label="City / locality (if applicable)">
+                    <SelectTrigger
+                      id="city"
+                      aria-label="City / locality (if applicable)"
+                      className="whitespace-normal text-balance text-left leading-4 [&>span]:line-clamp-2"
+                    >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
