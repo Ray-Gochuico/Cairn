@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -284,19 +284,11 @@ export default function PaycheckCalculator() {
         (r) =>
           r.jurisdictionType === 'CITY' &&
           r.filingStatus === 'SINGLE' &&
-          r.jurisdictionCode.startsWith(`${f.state}_`),
+          (r.jurisdictionCode.startsWith(`${f.state}_`) ||
+            (f.state.length < 2 && r.jurisdictionCode === f.city)),
       ),
-    [taxItems, f.state],
+    [taxItems, f.state, f.city],
   );
-
-  // When the state changes, clear a city whose prefix no longer matches
-  // (mirrors HouseholdForm.tsx:141-146 — a separate effect, never during render).
-  useEffect(() => {
-    const currentCity = form.getValues('city');
-    if (currentCity && !currentCity.startsWith(`${f.state}_`)) {
-      form.setValue('city', null, { shouldDirty: true });
-    }
-  }, [f.state]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- the annual computation ----
   // Reads the watched values `f`. The Finance-verified math (FICA split
@@ -531,14 +523,14 @@ export default function PaycheckCalculator() {
                     maxLength={2}
                     list="paycheck-us-states"
                     value={f.state}
-                    onChange={(e) =>
-                      // Uppercase as the user types; the separate effect above
-                      // clears a now-mismatched city. Keep this onChange (not
-                      // register) because of the toUpperCase transform.
-                      form.setValue('state', e.target.value.toUpperCase(), {
-                        shouldDirty: true,
-                      })
-                    }
+                    onChange={(e) => {
+                      const next = e.target.value.toUpperCase();
+                      form.setValue('state', next, { shouldDirty: true });
+                      const city = form.getValues('city');
+                      if (city && next.length === 2 && !city.startsWith(`${next}_`)) {
+                        form.setValue('city', null, { shouldDirty: true });
+                      }
+                    }}
                   />
                   <datalist id="paycheck-us-states">
                     {US_STATES.map((s) => <option key={s} value={s} />)}
