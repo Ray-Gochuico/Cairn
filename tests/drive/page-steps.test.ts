@@ -9,7 +9,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { imageSize } from '../../scripts/drive/image-size';
 import { networkLine } from '../../scripts/drive/network';
-import { Session, contextOptionsFor, failureShotNote, type SessionOptions, type StepOutcome } from '../../scripts/drive/session';
+import { Session, contextOptionsFor, countMutations, failureShotNote, type SessionOptions, type StepOutcome } from '../../scripts/drive/session';
 import { parseStep } from '../../scripts/drive/steps';
 import { MARKS_KEY, MARKS_VERSION, afterHold, installShimMarks, written } from '../../scripts/drive/shim-hooks/marks';
 import { readSavedDatabase } from '../../scripts/drive/shim-db';
@@ -1473,6 +1473,60 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const session = await open(shell(`<main><h1>Review</h1><button onclick="document.getElementById('root').innerHTML=''">Save</button></main>`));
       expect(failed(await step(session, 'click Save'))).toMatch(/The app went blank after clicking button "Save"/);
       expect(failed(await step(session, 'expect-no-text Review'))).toMatch(/Could not look for "Review": the page is blank/);
+    });
+  });
+
+  describe('press, resize and theme look at the page afterwards, as click does', () => {
+    const EMPTY_ROOT = "document.getElementById('root').innerHTML=''";
+    const KEEP_CHANGING = "setInterval(function(){var n=document.getElementById('ticker');n.textContent=String(Date.now())},50)";
+    const darkOn = (body: string) => `<script>matchMedia('(prefers-color-scheme: dark)').addEventListener('change',function(e){document.documentElement.classList.toggle('dark',e.matches);${body}})</script>`;
+
+    it('fails a key press after which the app root is empty', async () => {
+      const session = await open(shell(`<main><h1>Review</h1><input aria-label="Name" onkeydown="if(event.key==='Enter'){${EMPTY_ROOT}}"></main>`));
+      await pageNow().focus('input');
+      expect(failed(await step(session, 'press Enter'))).toMatch(/^The app went blank after pressing Enter: its root element holds nothing, which is how a crash looks \(at /);
+    });
+
+    it('fails a resize after which the app root is empty', async () => {
+      const session = await open(shell(`<main><h1>Review</h1></main><script>addEventListener('resize',function(){${EMPTY_ROOT}})</script>`));
+      expect(failed(await step(session, 'resize 800x600'))).toMatch(/^The app went blank after resizing the window to 800x600: its root element holds nothing/);
+    });
+
+    it('fails a theme change after which the app root is empty', async () => {
+      const session = await open(shell(`<main><h1>Review</h1></main>${darkOn(EMPTY_ROOT)}`));
+      expect(failed(await step(session, 'theme dark'))).toMatch(/^The app went blank after switching to the dark color scheme: its root element holds nothing/);
+    });
+
+    const restless = (on: 'press' | 'resize' | 'theme') =>
+      shell(
+        `<main><h1>Review</h1><p id="ticker">0</p><input aria-label="Name"${on === 'press' ? ` onkeydown="if(event.key==='Enter'){${KEEP_CHANGING}}"` : ''}></main>${on === 'resize' ? `<script>addEventListener('resize',function(){${KEEP_CHANGING}})</script>` : ''}${darkOn(on === 'theme' ? KEEP_CHANGING : '')}`,
+      );
+
+    it('says when the page did not settle after a key press', async () => {
+      const session = await open(restless('press'));
+      await pageNow().evaluate(countMutations, '__cairnDriveMutations');
+      await pageNow().focus('input');
+      expect(passed(await step(session, 'press Enter'))).toMatch(/^pressed Enter; focus is on .*; the page did not settle within 2 s after this step \(it kept changing\)$/);
+    });
+
+    it('says when the page did not settle after a resize', async () => {
+      const session = await open(restless('resize'));
+      await pageNow().evaluate(countMutations, '__cairnDriveMutations');
+      expect(passed(await step(session, 'resize 800x600'))).toBe('the window is 800x600; the page did not settle within 2 s after this step (it kept changing)');
+    });
+
+    it('says when the page did not settle after a theme change', async () => {
+      const session = await open(restless('theme'));
+      await pageNow().evaluate(countMutations, '__cairnDriveMutations');
+      expect(passed(await step(session, 'theme dark'))).toBe('the app follows the dark color scheme; the page did not settle within 2 s after this step (it kept changing)');
+    });
+
+    it('passes a key press, a resize and a theme change on a page that stays drawn and quiet, with nothing added', async () => {
+      const session = await open(shell(`<main><h1>Review</h1><input aria-label="Name"></main>${darkOn('')}`));
+      await pageNow().focus('input');
+      expect(passed(await step(session, 'press Tab'))).toMatch(/^pressed Tab; focus is on [^;]*$/);
+      expect(passed(await step(session, 'resize 800x600'))).toBe('the window is 800x600');
+      expect(passed(await step(session, 'theme dark'))).toBe('the app follows the dark color scheme');
     });
   });
 

@@ -813,10 +813,12 @@ export class Session {
         return this.expectSameRows(step.ref, step.sql, index);
       case 'screenshot':
         return this.screenshot(step.file, step.full);
-      case 'resize':
+      case 'resize': {
         await this.p.setViewportSize({ width: step.width, height: step.height });
-        await this.afterAction();
-        return pass(`the window is ${step.width}x${step.height}`);
+        const after = await this.afterAction();
+        if (after.blank) return this.blank(`resizing the window to ${step.width}x${step.height}`);
+        return pass(`the window is ${step.width}x${step.height}${after.note}`);
+      }
       case 'theme':
         return this.theme(step.scheme);
       case 'console':
@@ -1117,8 +1119,9 @@ export class Session {
       const message = error instanceof Error ? error.message.split('\n')[0] : String(error);
       return fail(`The key ${quote(key)} could not be pressed: ${message}`, 'Use key names such as Enter, Escape, Tab, ArrowDown, Shift+Tab or Control+a.');
     }
-    await this.afterAction();
-    return pass(`pressed ${key}; focus is on ${await this.p.evaluate(activeDescription)}`);
+    const after = await this.afterAction();
+    if (after.blank) return this.blank(`pressing ${key}`);
+    return pass(`pressed ${key}; focus is on ${await this.p.evaluate(activeDescription)}${after.note}`);
   }
 
   private async optionIn(container: Page | Locator, role: 'option' | 'radio' | 'tab', option: string): Promise<Locator | string[]> {
@@ -1951,8 +1954,9 @@ export class Session {
     const deadline = Date.now() + 3_000;
     while (Date.now() < deadline) {
       if ((await this.p.evaluate(isDarkNow)) === wantDark) {
-        await this.afterAction();
-        return pass(`the app follows the ${scheme} color scheme`);
+        const after = await this.afterAction();
+        if (after.blank) return this.blank(`switching to the ${scheme} color scheme`);
+        return pass(`the app follows the ${scheme} color scheme${after.note}`);
       }
       await this.p.waitForTimeout(100);
     }
