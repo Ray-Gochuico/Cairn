@@ -837,6 +837,25 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+  describe('a box shown inline clips nothing, whatever its overflow', () => {
+    it('reads words in an inline box with overflow hidden as a browser draws them, and still clips an inline-block', async () => {
+      const session = await open(
+        appShell(`<h1>Accounts</h1><p>Before <span style="overflow:hidden">Inline words</span> after</p>
+          <p>Name: <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:160px">Truncate class on an inline span</span></p>
+          <p>Bold: <span style="overflow:hidden"><b>Words in a child of the inline box</b></span></p>
+          <p>Control: <span style="display:inline-block;overflow:hidden;width:0">Inline block cut words</span></p>`),
+      );
+      expect(passed(await step(session, 'expect-text "Inline words"'))).toBe('found "Inline words" in the main area, <span> "Inline words"');
+      expect(passed(await step(session, 'expect-text "Before Inline words after"'))).toBe('found "Before Inline words after" in the main area, paragraph "Before Inline words after"');
+      expect(passed(await step(session, 'expect-text "Truncate class on an inline span"'))).toBe('found "Truncate class on an inline span" in the main area, <span> "Truncate class on an inline span"');
+      expect(passed(await step(session, 'expect-text "Words in a child of the inline box"'))).toBe('found "Words in a child of the inline box" in the main area, <b> "Words in a child of the inline box"');
+      for (const text of ['Inline words', 'Truncate class on an inline span', 'Words in a child of the inline box']) {
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, `));
+      }
+      expect(passed(await step(session, 'expect-text "Inline block cut words"'))).toMatch(/; it is screen-reader-only text, clipped to a box too small to draw it$/);
+    });
+  });
+
   describe('an SVG shape, a border and a layer drawn with ::before or ::after cover words', () => {
     const LAYERS =
       '<style>.veil{position:relative;width:320px}.veil::after{content:"";position:absolute;inset:0;background:#1d4ed8}.lid{position:absolute;inset:0}.lid::before{content:"";position:absolute;inset:0;background:#1d4ed8}.own{position:relative;width:320px;margin:0;line-height:40px}.own::after{content:"";position:absolute;inset:0;background:#1d4ed8}.tint::after{content:"";position:absolute;inset:0;background:rgba(29,78,216,.5)}.stretch{position:relative;width:320px}.stretch a::after{content:"";position:absolute;inset:0}.under::before{content:"";position:absolute;inset:0;background:#fde68a;z-index:-1}</style>';

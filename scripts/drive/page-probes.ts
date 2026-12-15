@@ -1339,6 +1339,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     const style = styleOf(el);
     if (style.clip !== 'auto' && style.clip !== '' && /rect\(\s*0(px)?[,\s]+0(px)?[,\s]+0(px)?[,\s]+0(px)?\s*\)/.test(style.clip)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false };
     if (/inset\(\s*50%/.test(style.clipPath)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false };
+    if (style.display === 'inline') return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false };
     const clipsX = style.overflowX !== 'visible';
     const clipsY = style.overflowY !== 'visible';
     if (!clipsX && !clipsY) return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false };
