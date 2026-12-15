@@ -1563,7 +1563,8 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
 
   describe('date and time fields', () => {
     const FIELDS = appShell(`<h1>Review transactions</h1><label>Date for HARBORVIEW GROCER <input type="date" value="2026-11-03"></label>
-      <input type="time" aria-label="Time paid" value="09:30"><input type="month" aria-label="Statement month" value="2026-10"><input type="week" aria-label="Statement week" value="2026-W45"><input type="datetime-local" aria-label="Paid at" value="2026-10-05T09:30">`);
+      <input type="time" aria-label="Time paid" value="09:30"><input type="month" aria-label="Statement month" value="2026-10"><input type="week" aria-label="Statement week" value="2026-W45"><input type="datetime-local" aria-label="Paid at" value="2026-10-05T09:30">
+      <section aria-label="Statement notes"><p>Paid on time this month.</p></section>`);
     const POINTER = (label: string, value: string) => `holds "${value}" as its value, which the browser draws in its own form, so text steps leave it out; check it with expect-value "${label}" "${value}".`;
 
     it('leaves their values out of the text search, says so when the wanted text is such a value, and points at expect-value, which still passes', async () => {
@@ -1576,9 +1577,19 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(failed(await step(session, 'expect-text "2026-W45"'))).toContain(`The date or time field "Statement week" ${POINTER('Statement week', '2026-W45')}`);
       expect(failed(await step(session, 'expect-text "2026-10-05T09:30"'))).toContain(`The date or time field "Paid at" ${POINTER('Paid at', '2026-10-05T09:30')}`);
       expect(passed(await step(session, 'expect-value "Date for HARBORVIEW GROCER" "2026-11-03"'))).toMatch(/holds "2026-11-03"/);
-      expect(passed(await step(session, 'expect-no-text "2026-11-03"'))).toBe(
-        `"2026-11-03" is not shown in the whole page; the date or time field "Date for HARBORVIEW GROCER" ${POINTER('Date for HARBORVIEW GROCER', '2026-11-03').replace(/\.$/, '')}`,
-      );
+    });
+
+    it('does not let expect-no-text pass while such a field holds the text in its value, since the form the browser draws can hold the same letters', async () => {
+      const session = await open(FIELDS);
+      const notSure = (text: string) =>
+        `The driver cannot say "${text}" is gone from the whole page: the date or time field "Date for HARBORVIEW GROCER" holds "2026-11-03" as its value, and the browser draws that value in its own form, which the driver does not read, so a person may see these letters there.`;
+      const whole = await step(session, 'expect-no-text "2026-11-03"');
+      expect(failed(whole)).toBe(notSure('2026-11-03'));
+      expect(whole.ok ? '' : whole.next).toBe('Check the field with expect-value "Date for HARBORVIEW GROCER" "2026-11-03", or point at a region that leaves the field out.');
+      expect(failed(await step(session, 'expect-no-text "2026"'))).toBe(notSure('2026'));
+      expect(failed(await step(session, 'expect-no-text "w45"'))).toMatch(/^The driver cannot say "w45" is gone from the whole page: the date or time field "Statement week" holds "2026-W45" as its value, /);
+      expect(passed(await step(session, 'expect-no-text "11/03/2026"'))).toBe('"11/03/2026" is not shown in the whole page');
+      expect(passed(await step(session, 'expect-no-text "2026" in "Statement notes"'))).toBe('"2026" is not shown in section "Statement notes"');
     });
   });
 

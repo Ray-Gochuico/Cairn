@@ -408,10 +408,16 @@ function alsoLine(f: TextFound, scopeLabel: string): string {
   return `also ${f.exact ? '' : `as "${f.shows}" `}${foundPlace(f, scopeLabel)}: ${f.state}${f.reason !== '' ? ` (${f.reason})` : ''}`;
 }
 
+function datedField(field: DatedField): string {
+  return `the date or time field ${field.name !== '' ? quote(field.name) : 'with no name'} holds ${quote(field.value)} as its value`;
+}
+
+function datedCheck(field: DatedField): string {
+  return field.name !== '' ? `expect-value ${quote(field.name)} ${quote(field.value)}` : 'expect-value, naming the field by its label';
+}
+
 function datedNote(field: DatedField): string {
-  const name = field.name !== '' ? quote(field.name) : 'with no name';
-  const check = field.name !== '' ? `expect-value ${quote(field.name)} ${quote(field.value)}` : "expect-value, naming the field by its label";
-  return `the date or time field ${name} holds ${quote(field.value)} as its value, which the browser draws in its own form, so text steps leave it out; check it with ${check}`;
+  return `${datedField(field)}, which the browser draws in its own form, so text steps leave it out; check it with ${datedCheck(field)}`;
 }
 
 function unjudgedNote(probe: TextProbeResult): string {
@@ -1462,7 +1468,7 @@ export class Session {
 
   private async expectNoText(text: string, region: string | undefined, full: boolean): Promise<StepOutcome> {
     const gone = (look: Extract<TextLook, { ok: true }>) =>
-      !look.found.some((f) => NOT_SURE_GONE.has(f.state)) && this.blankReason(look.probe, look.label) === null && look.probe.left === 0;
+      !look.found.some((f) => NOT_SURE_GONE.has(f.state)) && this.blankReason(look.probe, look.label) === null && look.probe.left === 0 && look.probe.dated.length === 0;
     const watched = await this.watchText(text, region, full ? 'full' : 'whole', this.expectMs, gone);
     if (!watched.ok) return watched.outcome;
     const { look, scoped } = watched;
@@ -1501,10 +1507,16 @@ export class Session {
         'Point at a region with in, or give longer words, so that fewer places hold these letters.',
       );
     }
+    const dated = look.probe.dated[0];
+    if (dated !== undefined) {
+      return fail(
+        `The driver cannot say ${quote(text)} is gone from ${look.label}${scoped.note}: ${datedField(dated)}, and the browser draws that value in its own form, which the driver does not read, so a person may see these letters there.`,
+        `Check the field with ${datedCheck(dated)}, or point at a region that leaves the field out.`,
+      );
+    }
     const hidden = look.found[0];
     const note = hidden !== undefined ? `; it is present but not visible: ${hidden.reason} (${hidden.what})` : '';
-    const dated = look.probe.dated[0];
-    return pass(`${quote(text)} is not shown in ${look.label}${scoped.note}${note}${dated !== undefined ? `; ${datedNote(dated)}` : ''}`);
+    return pass(`${quote(text)} is not shown in ${look.label}${scoped.note}${note}`);
   }
 
   private async expectUrl(expected: string): Promise<StepOutcome> {
