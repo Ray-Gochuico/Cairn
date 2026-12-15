@@ -394,3 +394,24 @@ describe('each setup screen renders its content in one main area (v1.8.0 app-r7 
     expect(mains[0]).toContainElement(screen.getByRole('heading', { name: /Section 4 of 4/i }));
   });
 });
+
+describe('the Setup wizard\'s loading screen holds its content in one main area (v1.8.0 app-r8 B2)', () => {
+  beforeEach(() => {
+    resetStores();
+    localStorage.clear();
+  });
+
+  it('while the people are still loading, the loading skeleton sits inside the one main area', () => {
+    usePersonsStore.setState({
+      persons: [],
+      isLoading: true,
+      error: null,
+      load: () => new Promise<void>(() => {}),
+    } as any);
+    renderAt(['/setup']);
+    const mains = screen.getAllByRole('main');
+    expect(mains).toHaveLength(1);
+    expect(within(mains[0]).getByRole('status', { name: 'Loading page' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useHouseholdStore } from '@/stores/household-store';
 import { useAcceptancesStore } from '@/stores/disclosure-acceptances-store';
@@ -63,6 +63,7 @@ export function AppDisclaimerGate({ children }: Props) {
   const acceptancesStatus = useAcceptancesStore((s) => s.status);
   const appWideAccepted = useAcceptancesStore((s) => s.acceptedVersions.app_wide ?? null);
   const gate = useDisclosureGate('app_wide');
+  const [promptHost, setPromptHost] = useState<HTMLElement | null>(null);
 
   // Ensure household is loaded so the gate can decide. The store is
   // idempotent; only the first call hits the DB.
@@ -115,7 +116,7 @@ export function AppDisclaimerGate({ children }: Props) {
   // Only a LOAD failure (error set AND no household) trips this fail-closed.
   if (!household && householdError) {
     return (
-      <div className="flex min-h-screen items-center justify-center p-6">
+      <main className="flex min-h-screen items-center justify-center p-6">
         <div className="max-w-md space-y-3 text-center">
           <h1 className="text-lg font-semibold">We couldn’t verify your settings</h1>
           <p className="text-sm text-muted-foreground">
@@ -126,7 +127,7 @@ export function AppDisclaimerGate({ children }: Props) {
             Reload
           </Button>
         </div>
-      </div>
+      </main>
     );
   }
 
@@ -134,7 +135,7 @@ export function AppDisclaimerGate({ children }: Props) {
   // loading state, never the (possibly un-consented) children. (A re-load after
   // the first resolution is latched above, so it does not re-enter this state.)
   if (effectiveStatus === 'loading') {
-    return <div className="p-6 text-sm text-muted-foreground">Loading…</div>;
+    return <main className="p-6 text-sm text-muted-foreground">Loading…</main>;
   }
 
   // FAIL CLOSED BY CONSTRUCTION: on a load error we cannot prove the user
@@ -177,14 +178,19 @@ export function AppDisclaimerGate({ children }: Props) {
   // dead (app_wide has shipped its own diff at every bump, and a missing prior
   // hides the box under D-R3-2); the fail-closed path is oriented by its note.
   return (
-    <DisclosureModal
-      document={baseDocument}
-      continueLabel="Accept and continue"
-      orientationNote={effectiveStatus === 'error' ? FAIL_CLOSED_ORIENTATION : undefined}
-      onAccept={async (version) => {
-        await acceptDisclaimer('app_wide', version);
-      }}
-    />
+    <main ref={setPromptHost}>
+      {promptHost && (
+        <DisclosureModal
+          container={promptHost}
+          document={baseDocument}
+          continueLabel="Accept and continue"
+          orientationNote={effectiveStatus === 'error' ? FAIL_CLOSED_ORIENTATION : undefined}
+          onAccept={async (version) => {
+            await acceptDisclaimer('app_wide', version);
+          }}
+        />
+      )}
+    </main>
   );
 }
 

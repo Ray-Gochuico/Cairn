@@ -84,7 +84,13 @@ export default function SetupWizard() {
     void loadAcceptances();
   }, [loadAcceptances]);
 
-  if (!gate.settled) return <PageLoadingSpinner />;
+  if (!gate.settled) {
+    return (
+      <main>
+        <PageLoadingSpinner />
+      </main>
+    );
+  }
 
   const queryParamSection = (() => {
     const raw = searchParams.get('section');
