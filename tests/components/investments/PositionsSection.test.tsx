@@ -331,3 +331,24 @@ describe('Sortable headers (Wave B, D-WB1/10/11, CP-W8/W9)', () => {
     expect(bodyRows[bodyRows.length - 1]).toHaveAttribute('data-testid', 'positions-total-1');
   });
 });
+
+describe('signed amounts stay on one line (v1.8.0 app-r7 A2)', () => {
+  it('no signed amount in a row or the account total can break between its sign and its dollars', () => {
+    const fx = buildPositions(
+      [{ id: 1, name: 'Roth IRA' }], [h(31, 1, 'FXAIX', 200, 32000)],
+      new Map([['FXAIX', info(null, null, null, -0.57, 154.8)]]),
+      [p('FXAIX', '2026-08-07', 156), p('FXAIX', '2026-08-08', 154.23)],
+    );
+    renderSection(fx);
+    const row = screen.getByTestId('position-row-31');
+    const total = screen.getByTestId('positions-total-1');
+    expect(row).toHaveTextContent('−$114.00');
+    expect(row).toHaveTextContent('−$354.00');
+    expect(row).toHaveTextContent('−$1,154.00');
+    expect(total).toHaveTextContent('−$114.00');
+    expect(total).toHaveTextContent('−$354.00');
+    const amounts = [...within(row).getAllByText(/^[+−]\$/), ...within(total).getAllByText(/^[+−]\$/)];
+    for (const el of amounts) expect(el.closest('.whitespace-nowrap'), el.textContent ?? '').not.toBeNull();
+    expect(amounts.map((el) => el.textContent)).toEqual(['−$114.00', '−$354.00', '−$1,154.00', '−$114.00', '−$354.00']);
+  });
+});
