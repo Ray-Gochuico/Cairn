@@ -1182,6 +1182,11 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     }
     space(false);
   };
+  const fieldText = (el: Element): string => {
+    if (el.tagName.toLowerCase() === 'select') return (el as HTMLSelectElement).selectedOptions[0]?.textContent ?? '';
+    const value = (el as HTMLInputElement).value;
+    return value !== '' ? value : (el.getAttribute('placeholder') ?? '');
+  };
   const walk = (el: Element): void => {
     const tag = el.tagName.toLowerCase();
     if (SKIP.has(tag)) return;
@@ -1191,13 +1196,12 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     const block = tag === 'br' || BLOCKISH.test(styleOf(el).display);
     if (block) space(true);
     if (tag === 'select') {
-      addField(el, (el as HTMLSelectElement).selectedOptions[0]?.textContent ?? '');
+      addField(el, fieldText(el));
     } else if (DATED_INPUT(el)) {
       const value = (el as HTMLInputElement).value;
       if (value !== '') dated.push({ el, value });
     } else if (TEXT_INPUT(el)) {
-      const value = (el as HTMLInputElement).value;
-      addField(el, value !== '' ? value : (el.getAttribute('placeholder') ?? ''));
+      addField(el, fieldText(el));
     } else {
       for (const child of Array.from(el.childNodes)) {
         if (child.nodeType === Node.TEXT_NODE) {
@@ -1933,14 +1937,17 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
         const origin = commonAncestor([...pieces.values()].map((piece) => piece.el));
         chosen.push({ at, pieces, origin, where: placeOf(origin) });
       }
-      const candidates: Array<{ el: Element; name: string; at: number; exact: boolean }> = [];
-      for (const el of named) {
+      const namesOf = (el: Element): string[] => {
         const labelledBy = (el.getAttribute('aria-labelledby') ?? '')
           .split(/\s+/)
           .filter((id) => id !== '')
           .map((id) => norm(document.getElementById(id)?.textContent))
           .join(' ');
-        const names = [el.getAttribute('aria-label'), labelledBy, el.getAttribute('alt'), el.getAttribute('title')].map(norm).filter((n) => n !== '');
+        return [el.getAttribute('aria-label'), labelledBy, el.getAttribute('alt'), el.getAttribute('title')].map(norm).filter((n) => n !== '');
+      };
+      const candidates: Array<{ el: Element; name: string; at: number; exact: boolean }> = [];
+      for (const el of named) {
+        const names = namesOf(el);
         let pick: { name: string; at: number; exact: boolean } | null = null;
         for (const name of names) {
           const lower = name.toLowerCase();
@@ -1983,7 +1990,12 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
             return [{ key: 0, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }];
           };
           const twin = (within: Element | null, shift: Shift): Twin | null => {
-            if (within === null || piece.field) return null;
+            if (within === null) return null;
+            if (piece.field) {
+              const value = norm(fieldText(piece.el));
+              const field = oneOf(Array.from(within.getElementsByTagName(piece.el.tagName)).filter((other) => norm(fieldText(other)) === value), (other) => other, piece.el, shift);
+              return field === null ? null : { el: field, measure: () => [{ key: 0, box: boxOf(field) }] };
+            }
             const copies: Node[] = [];
             const walker = document.createTreeWalker(within, NodeFilter.SHOW_TEXT);
             for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) if (text.textContent === node.textContent && text.parentElement?.tagName === piece.el.tagName) copies.push(text);
@@ -2056,12 +2068,13 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
           break;
         }
         const centredBeforeName = centredCount;
-        const judgedName = await judgeBox(
-          el,
-          () => [{ key: 0, box: boxOf(el) }],
-          null,
-          true,
-        );
+        const nameKey = namesOf(el).join('\n');
+        const twin = (within: Element | null, shift: Shift): Twin | null => {
+          if (within === null) return null;
+          const copy = oneOf(Array.from(within.getElementsByTagName(el.tagName)).filter((other) => namesOf(other).join('\n') === nameKey), (other) => other, el, shift);
+          return copy === null ? null : { el: copy, measure: () => [{ key: 0, box: boxOf(copy) }] };
+        };
+        const judgedName = await judgeBox(el, () => [{ key: 0, box: boxOf(el) }], null, true, twin);
         const seen: Seen = judgedName.partly ? { state: 'unsure', reason: `only part of it is on show: part of it is ${[...judgedName.glyphs.values()].find((g) => !g.seen)?.why ?? 'hidden'}` } : judgedName;
         const present = standIn(drawnAgainAs.get(el) ?? el, new Set()) ?? standIn(el, new Set()) ?? el;
         const item: TextFound = {

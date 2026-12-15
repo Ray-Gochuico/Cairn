@@ -962,6 +962,16 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(all(gone)).not.toMatch(/0% opacity|outside the main area|drew it again/);
     });
 
+    it('looks up a field value and an accessible name in a row the list drew again, as it does text', async () => {
+      const session = await open(appShell(virtual([], 'field')));
+      const value = await step(session, 'expect-text "Shop 14"');
+      expect(passed(value)).toBe('found "Shop 14" in the main area, inside textbox');
+      expect(failed(await step(session, 'expect-no-text "Shop 14"'))).toMatch(/^"Shop 14" is still shown in the main area, inside textbox after 1 s \(at [^)]*\)\.$/);
+      expect(passed(await step(session, 'expect-text "Edit row 14"'))).toBe('found "Edit row 14" in the main area, button "Edit row 14"; it is the accessible name of button "Edit row 14", not text drawn on screen');
+      expect(failed(await step(session, 'expect-no-text "Edit row 14"'))).toMatch(/^"Edit row 14" is still shown in the main area, button "Edit row 14" after 1 s \(at [^)]*\); it is the accessible name of button "Edit row 14", not text drawn on screen\.$/);
+      expect(all(value)).not.toMatch(/drew it again|outside the main area/);
+    });
+
     it('cannot be sure when no copy lies where the words were, names their place where they were, and does not let expect-no-text pass', async () => {
       const session = await open(appShell(below((i, draws) => ((i - (draws % 3) + 3) % 3 === 0 && i < 12 ? 'Coffee Stand' : `Row ${i + 1}`))));
       await scrolledDown();
