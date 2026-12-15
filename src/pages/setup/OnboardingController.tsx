@@ -235,19 +235,21 @@ export default function OnboardingController() {
 
   if (phase === 'tailor' && decisionRef.current) {
     return (
-      <TailorStep
-        result={decisionRef.current.result}
-        totalSteps={decisionRef.current.n}
-        onDone={handleTailorDone}
-        onSkip={handleTailorSkip}
-      />
+      <main>
+        <TailorStep
+          result={decisionRef.current.result}
+          totalSteps={decisionRef.current.n}
+          onDone={handleTailorDone}
+          onSkip={handleTailorSkip}
+        />
+      </main>
     );
   }
 
   // "You're set up" — renders immediately, data-independent. N is a quiet
   // placeholder ("Step 1") until resolved, then "Step 1 of N".
   return (
-    <div className="min-h-screen flex items-center justify-center p-6 bg-background text-foreground">
+    <main className="min-h-screen flex items-center justify-center p-6 bg-background text-foreground">
       <Card className="max-w-md w-full">
         <CardHeader className="space-y-1.5">
           <p
@@ -275,6 +277,6 @@ export default function OnboardingController() {
           </div>
         </CardContent>
       </Card>
-    </div>
+    </main>
   );
 }

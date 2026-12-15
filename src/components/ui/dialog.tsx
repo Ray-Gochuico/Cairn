@@ -28,7 +28,9 @@ const DialogOverlay = React.forwardRef<
 ))
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName
 
-type DialogContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
+type DialogContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
+  container?: HTMLElement | null
+}
 
 /**
  * The portal, overlay, box and X that DialogContent and EntryDialogContent
@@ -36,12 +38,12 @@ type DialogContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.
  * entries" closes it through the X, exactly as a click on the X does.
  */
 function dialogContentElement(
-  { className, children, ...props }: DialogContentProps,
+  { className, children, container, ...props }: DialogContentProps,
   ref: React.ForwardedRef<React.ElementRef<typeof DialogPrimitive.Content>>,
   closeRef?: React.Ref<HTMLButtonElement>,
 ) {
   return (
-    <DialogPortal>
+    <DialogPortal container={container}>
       <DialogOverlay />
       <DialogPrimitive.Content
         ref={ref}

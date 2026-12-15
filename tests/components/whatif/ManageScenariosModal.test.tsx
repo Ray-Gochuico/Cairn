@@ -146,3 +146,11 @@ describe('ManageScenariosModal', () => {
     expect(onClose).toHaveBeenCalled();
   });
 });
+
+describe('the manage list keeps a scenario\'s name and its baseline mark apart (v1.8.0 app-r7 A6)', () => {
+  it('the baseline row\'s name cell reads "Baseline baseline" in its text', () => {
+    setup();
+    const cell = screen.getByText('Baseline').closest('td')!;
+    expect(cell.textContent).toMatch(/^Baseline\sbaseline$/);
+  });
+});

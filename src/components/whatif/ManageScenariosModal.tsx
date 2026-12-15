@@ -8,6 +8,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { NoWidthSpace } from '@/components/ui/no-width-space';
 import { useScenariosStore } from '@/stores/scenarios-store';
 import { useLoansStore } from '@/stores/loans-store';
 import { summarizeLevers } from '@/lib/whatif/lever-summary';
@@ -93,9 +94,12 @@ export function ManageScenariosModal({
                       />
                       <span className="font-medium">{s.name}</span>
                       {s.isBaseline && (
-                        <span className="ml-1 text-[10px] uppercase text-muted-foreground">
-                          baseline
-                        </span>
+                        <>
+                          <NoWidthSpace />
+                          <span className="ml-1 text-[10px] uppercase text-muted-foreground">
+                            baseline
+                          </span>
+                        </>
                       )}
                     </td>
                     <td className="py-2 pr-2 align-top text-xs" data-testid="manage-levers">

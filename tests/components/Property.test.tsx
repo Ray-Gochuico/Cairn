@@ -1154,3 +1154,28 @@ describe('Property page — drawer create submits (W14 page-level create coverag
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 });
+
+describe('Property page — card headings keep their words beside their buttons (v1.8.0 app-r7 A1)', () => {
+  beforeEach(() => {
+    resetStores();
+  });
+
+  it('the property name heading is never cut with an ellipsis, and its buttons may move below it', () => {
+    seedPropertyWithUtilities();
+    renderPage();
+    const editDetails = screen.getByRole('button', { name: 'Edit details for My Home' });
+    const row = editDetails.parentElement!.parentElement!;
+    const heading = within(row).getByText('My Home');
+    expect(heading).not.toHaveClass('truncate');
+    expect(row).toHaveClass('flex-wrap');
+  });
+
+  it('the Utilities heading is never covered by its categories button: the button may move below it', () => {
+    seedPropertyWithUtilities();
+    renderPage();
+    const picker = screen.getByRole('button', { name: /edit utilities categories/i });
+    const row = picker.closest('.justify-between') as HTMLElement;
+    expect(within(row).getByText('Utilities')).toBeInTheDocument();
+    expect(row).toHaveClass('flex-wrap');
+  });
+});

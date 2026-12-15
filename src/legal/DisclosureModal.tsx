@@ -54,6 +54,7 @@ interface Props {
    * on screen said why the disclaimer is back. A plain string, never markdown.
    */
   orientationNote?: string;
+  container?: HTMLElement | null;
 }
 
 /**
@@ -103,6 +104,7 @@ export function DisclosureModal({
   dismissOnEscape = true,
   secondaryAction,
   orientationNote,
+  container,
 }: Props) {
   const [checked, setChecked] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -208,6 +210,7 @@ export function DisclosureModal({
   return (
     <Dialog open onOpenChange={handleOpenChange}>
       <DialogContent
+        container={container}
         // Wave-5 frontend A+ #4: explicit aria-modal. Radix infers this via
         // role="dialog" + portal-and-focus-trap, but older AT (VoiceOver
         // <=12, some Windows narrator builds, JAWS in browse mode) reads

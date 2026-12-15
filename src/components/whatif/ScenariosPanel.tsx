@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, MoreHorizontal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm-dialog';
+import { NoWidthSpace } from '@/components/ui/no-width-space';
 import { useScenariosStore } from '@/stores/scenarios-store';
 import { SaveCurrentDialog } from './SaveCurrentDialog';
 import { RenameScenarioDialog } from './RenameScenarioDialog';
@@ -190,9 +191,12 @@ export function ScenariosPanel({
                   >
                     <span className="font-medium">{s.name}</span>
                     {isActive && (
-                      <span className="ml-1 text-[10px] uppercase text-muted-foreground">
-                        active
-                      </span>
+                      <>
+                        <NoWidthSpace />
+                        <span aria-hidden="true" className="ml-1 text-[10px] uppercase text-muted-foreground">
+                          active
+                        </span>
+                      </>
                     )}
                     <div className="text-[10px] text-muted-foreground truncate">
                       Debt-free {formatMilestone(ms?.debtFreeISO)} · FI{' '}

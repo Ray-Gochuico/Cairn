@@ -44,7 +44,7 @@ function DeltaCell({ value, pct }: { value: number | null; pct: number | null })
   if (value === null) return <>{DASH}</>;
   return (
     <span className={deltaColor(value)}>
-      {signedCents(value)}{' '}
+      <span className="whitespace-nowrap">{signedCents(value)}</span>{' '}
       {pct !== null && <span className="text-muted-foreground font-normal">{signedPctParen(pct)}</span>}
     </span>
   );
@@ -207,7 +207,7 @@ function AccountTable({ account, sort, onSort }: {
                 {account.totalDayChange === null ? (
                   DASH
                 ) : (
-                  <span className={deltaColor(account.totalDayChange)}>
+                  <span className={`${deltaColor(account.totalDayChange)} whitespace-nowrap`}>
                     {signedCents(account.totalDayChange)}
                   </span>
                 )}
@@ -216,7 +216,7 @@ function AccountTable({ account, sort, onSort }: {
                 {account.totalSinceRefresh === null ? (
                   DASH
                 ) : (
-                  <span className={deltaColor(account.totalSinceRefresh)}>
+                  <span className={`${deltaColor(account.totalSinceRefresh)} whitespace-nowrap`}>
                     {signedCents(account.totalSinceRefresh)}
                   </span>
                 )}

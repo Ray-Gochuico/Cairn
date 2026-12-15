@@ -20,7 +20,7 @@ export default function NotFound() {
   const isDev = import.meta.env.DEV;
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-6 bg-background text-foreground">
+    <main className="min-h-screen flex items-center justify-center p-6 bg-background text-foreground">
       <Card className="max-w-md w-full">
         <CardContent className="py-10 px-6 space-y-4 text-center">
           <Compass
@@ -52,6 +52,6 @@ export default function NotFound() {
           ) : null}
         </CardContent>
       </Card>
-    </div>
+    </main>
   );
 }
