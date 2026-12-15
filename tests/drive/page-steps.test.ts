@@ -837,6 +837,39 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+  describe('words under a box that sticks beside them are brought out from under it, sideways too', () => {
+    const cells = ['Alpha cell', 'Bravo cell', 'Charlie cell', 'Delta cell', 'Echo cell', 'Foxtrot cell', 'Golf cell'].map((text) => `<td style="width:150px;min-width:150px">${text}</td>`).join('');
+    const wide = `<h1>Positions</h1><div id="wide" style="overflow-x:auto;width:400px"><table style="border-collapse:collapse"><tr><td style="position:sticky;left:0;background:#fff;width:150px;min-width:150px">Account name</td>${cells}</tr></table></div>`;
+    const sideways = () => pageNow().evaluate(() => (document.getElementById('wide') as HTMLElement).scrollLeft);
+
+    it('passes words scrolled sideways under a column that sticks at the left, fails expect-no-text on them, and puts the scroll back', async () => {
+      const session = await open(appShell(wide));
+      await pageNow().evaluate(() => {
+        (document.getElementById('wide') as HTMLElement).scrollLeft = 130;
+      });
+      expect(passed(await step(session, 'expect-text "Alpha cell"'))).toBe('found "Alpha cell" in the main area, cell "Alpha cell"');
+      expect(failed(await step(session, 'expect-no-text "Alpha cell"'))).toMatch(/^"Alpha cell" is still shown in the main area, cell "Alpha cell" after 1 s /);
+      expect(await sideways()).toBe(130);
+    });
+
+    it('passes words under a bar fixed at the foot of the window once the page is scrolled to them, and fails expect-no-text on them', async () => {
+      const session = await open(
+        shell(
+          '<main><h1>Report</h1><div style="height:560px">Top</div><p style="margin:0;line-height:30px">Words under the fixed bar</p><div style="height:900px"></div></main><div style="position:fixed;left:0;right:0;bottom:0;height:160px;background:#fff;border-top:1px solid #333">Fixed bar</div>',
+        ),
+      );
+      expect(passed(await step(session, 'expect-text "Words under the fixed bar"'))).toBe('found "Words under the fixed bar" in the main area, paragraph "Words under the fixed bar"');
+      expect(failed(await step(session, 'expect-no-text "Words under the fixed bar"'))).toMatch(/^"Words under the fixed bar" is still shown in the main area, paragraph "Words under the fixed bar" after 1 s /);
+      expect(await pageNow().evaluate(() => document.scrollingElement?.scrollTop)).toBe(0);
+    });
+
+    it('still reads words under a box fixed over the whole window as covered', async () => {
+      const session = await open(shell('<main><h1>Report</h1><p>Words under a full cover</p><div style="height:1400px"></div></main><div style="position:fixed;inset:0;background:#fff"></div>'));
+      expect(failed(await step(session, 'expect-text "Words under a full cover"'))).toMatch(/but a person cannot see it: it is covered by <div>\.$/);
+      expect(passed(await step(session, 'expect-no-text "Words under a full cover"'))).toMatch(/it is present but not visible: it is covered by <div>/);
+    });
+  });
+
   describe('a list that draws its rows again as the driver scrolls', () => {
     const all = (outcome: StepOutcome): string => [outcome.ok ? outcome.summary : outcome.problem, ...(outcome.details ?? [])].join('\n');
     const virtual = (labels: string[], row = 'text') => `<div id="virtual" style="height:300px;overflow:auto;position:relative"><div id="rows" style="height:4000px;position:relative"></div></div>

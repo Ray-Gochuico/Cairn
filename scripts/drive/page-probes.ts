@@ -1621,9 +1621,31 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     }
     return null;
   };
+  const POPUP_LAYERS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], dialog';
   const sticksInPlace = (el: Element): boolean => {
-    for (let a: Element | null = el; a !== null; a = a.parentElement) if (styleOf(a).position === 'sticky') return true;
+    for (let a: Element | null = el; a !== null; a = a.parentElement) {
+      const position = styleOf(a).position;
+      if (position === 'sticky') return true;
+      if (position === 'fixed') return el.closest(POPUP_LAYERS) === null;
+    }
     return false;
+  };
+  const userScrolls = (box: Element, axis: 'x' | 'y'): boolean => {
+    const overflowOf = (of: Element) => (axis === 'x' ? styleOf(of).overflowX : styleOf(of).overflowY);
+    const room = axis === 'x' ? box.scrollWidth - box.clientWidth : box.scrollHeight - box.clientHeight;
+    if (room < 1) return false;
+    if (box === document.scrollingElement) {
+      const own = overflowOf(box);
+      return !fixedAxis(own === 'visible' && document.body !== null ? overflowOf(document.body) : own);
+    }
+    return ['auto', 'scroll', 'overlay'].includes(overflowOf(box));
+  };
+  const viewOf = (box: Element): Box => {
+    if (box === document.scrollingElement) return { left: 0, top: 0, right: document.documentElement.clientWidth, bottom: document.documentElement.clientHeight };
+    const r = box.getBoundingClientRect();
+    const left = r.left + box.clientLeft;
+    const top = r.top + box.clientTop;
+    return { left, top, right: left + box.clientWidth, bottom: top + box.clientHeight };
   };
   type Seen = { state: TextState; reason: string };
   type Glyph = { key: number; box: Box };
@@ -1731,13 +1753,41 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     }
     const effect = drawnThrough(el);
     if (effect !== null) return whole({ state: 'unsure', reason: `it is drawn through ${effect}, which the driver does not read` }, keys);
-    let centred = false;
-    const centre = async () => {
-      centred = true;
+    let sideways = false;
+    const lettersOf = (): Box | null => {
+      const glyphs = sizedOf();
+      if (glyphs.length === 0) return null;
+      return {
+        left: Math.min(...glyphs.map((g) => g.box.left)),
+        top: Math.min(...glyphs.map((g) => g.box.top)),
+        right: Math.max(...glyphs.map((g) => g.box.right)),
+        bottom: Math.max(...glyphs.map((g) => g.box.bottom)),
+      };
+    };
+    const bring = (axis: 'x' | 'y', how: 'center' | 'nearest'): void => {
+      for (let a: Element | null = ownContent ? el : el.parentElement; a !== null; a = a.parentElement) {
+        if (userScrolls(a, axis)) {
+          const letters = lettersOf();
+          if (letters === null) return;
+          const view = viewOf(a);
+          const [from, to, start, end] = axis === 'x' ? [letters.left, letters.right, view.left, view.right] : [letters.top, letters.bottom, view.top, view.bottom];
+          const by = how === 'center' ? (from + to - start - end) / 2 : from < start ? from - start : to > end ? Math.min(from - start, to - end) : 0;
+          if (Math.abs(by) >= 0.5) {
+            if (!kept.has(a)) kept.set(a, { left: a.scrollLeft, top: a.scrollTop });
+            if (!everKept.has(a)) everKept.set(a, { left: a.scrollLeft, top: a.scrollTop });
+            a.scrollBy(axis === 'x' ? { left: by, behavior: 'instant' } : { top: by, behavior: 'instant' });
+          }
+        }
+        if (styleOf(a).position === 'fixed') return;
+      }
+    };
+    const centre = async (across: 'nearest' | 'center' = 'nearest') => {
       centredCount += 1;
+      if (across === 'center') sideways = true;
       keepScroll(el, kept);
       el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
       putBackFixed(el, kept);
+      if (across === 'center') bring('x', 'center');
       await settle();
       placed = place(sizedOf());
     };
@@ -1785,8 +1835,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       const lostFirst = lost();
       if (lostFirst !== null) return lostFirst;
       let covers = coversOf(linesOf(drawnOf()));
-      if (!centred && covers.some((c) => c.state !== 'clear' && c.by !== null && sticksInPlace(c.by))) {
-        await centre();
+      if (!sideways && covers.some((c) => c.state !== 'clear' && c.by !== null && sticksInPlace(c.by))) {
+        await centre('center');
         const lostAgain = lost();
         if (lostAgain !== null) return lostAgain;
         covers = coversOf(linesOf(drawnOf()));
