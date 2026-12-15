@@ -499,6 +499,7 @@ export default function Spending() {
                 subtitle={filter === 'joint'
                   ? 'Income is per-person — never joint.'
                   : "Not take-home surplus — taxes aren't deducted"}
+                subtitleWraps
               />
             </div>
             {cashflow.outflowByCategory.length > 0 && (
