@@ -1130,8 +1130,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   };
   const inMain = (el: Element) => el.closest('main, [role="main"]') !== null;
   const inDialog = (el: Element) => el.closest('[role="dialog"], [role="alertdialog"], dialog') !== null;
-  const isSidebar = (el: Element): boolean =>
-    el.matches('aside, nav, [role="navigation"], [role="complementary"]') && !inMain(el) && !inDialog(el);
+  const LANDMARK = 'aside, nav, [role="navigation"], [role="complementary"]';
+  const isSidebar = (el: Element): boolean => el.matches(LANDMARK) && !inMain(el) && !inDialog(el) && (el.parentElement?.querySelector('main, [role="main"]') ?? null) !== null;
   const BLOCKISH = /^(block|flex|grid|list-item|table|table-row|table-cell|table-caption|table-row-group|table-header-group|table-footer-group|flow-root|inline-block|inline-flex|inline-grid|inline-table)$/;
   const SKIP = new Set(['script', 'style', 'template', 'noscript', 'option', 'optgroup', 'datalist']);
   const DATED_TYPES = ['date', 'time', 'datetime-local', 'month', 'week'];
@@ -1891,8 +1891,11 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       return name !== '' ? `dialog "${clip(name, 40)}"` : 'the open dialog';
     }
     if (inMain(el)) return 'the main area';
-    for (let a: Element | null = el; a !== null; a = a.parentElement) if (isSidebar(a)) return `the sidebar (${describe(a, norm(a.getAttribute('aria-label')))})`;
-    return 'the page outside the main area';
+    const landmark = el.closest(LANDMARK);
+    if (landmark === null) return 'the page outside the main area';
+    const label = norm(landmark.getAttribute('aria-label'));
+    for (let a: Element | null = landmark; a !== null; a = a.parentElement) if (isSidebar(a)) return `the sidebar (${describe(landmark, label)})`;
+    return label === '' ? 'the page outside the main area' : describe(landmark, label);
   };
   const commonAncestor = (nodes: Element[]): Element => {
     let common = nodes[0];

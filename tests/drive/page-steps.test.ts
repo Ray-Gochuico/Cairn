@@ -628,6 +628,22 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(passed(await step(session, 'expect-text Settings'))).toMatch(/found "Settings" in the main area, heading "Settings"/);
     });
 
+    it('searches a navigation that is not the sidebar beside the main area, as on a page with no main area, and names it by its own name', async () => {
+      const session = await open(shell('<div><nav aria-label="Setup progress"><span>About you</span> <span>Work &amp; pay</span> <span>Accounts</span></nav><h1>Tell us about you</h1><p>Your first name.</p></div>'));
+      const found = await step(session, 'expect-text "Work & pay"');
+      expect(passed(found)).toBe('found "Work & pay" in navigation "Setup progress", <span> "Work & pay"');
+      const gone = await step(session, 'expect-no-text "Work & pay"');
+      expect(failed(gone)).toMatch(/^"Work & pay" is still shown in navigation "Setup progress", <span> "Work & pay" after 1 s /);
+      expect(passed(await step(session, 'expect-text "Work & pay" full'))).toBe('found "Work & pay" in navigation "Setup progress", <span> "Work & pay"');
+      expect([passed(found), failed(gone)].join('\n')).not.toContain('sidebar');
+    });
+
+    it('searches a navigation in the header beside the sidebar, and still leaves the sidebar out', async () => {
+      const session = await open(appShell('<h1>Settings</h1>', SIDEBAR).replace('<header style="height:40px">Header</header>', '<header style="height:40px"><nav aria-label="Account"><a href="#">Sign out</a></nav></header>'));
+      expect(passed(await step(session, 'expect-text "Sign out"'))).toBe('found "Sign out" in navigation "Account", link "Sign out"');
+      expect(failed(await step(session, 'expect-text "Net Worth"'))).toMatch(/^"Net Worth" is not shown outside the sidebar; it is shown in the sidebar \(navigation "Primary"\), link "Net Worth"/);
+    });
+
     it('counts text a person reaches by scrolling the main area as shown, and scrolls it into view to check what covers it', async () => {
       const session = await open(appShell('<div style="height:2000px">Top</div><p>Far down the list</p>'));
       expect(passed(await step(session, 'expect-text "Far down the list"'))).toMatch(/found "Far down the list" in the main area, paragraph "Far down the list"$/);
