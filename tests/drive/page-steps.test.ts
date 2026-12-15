@@ -9,7 +9,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { imageSize } from '../../scripts/drive/image-size';
 import { networkLine } from '../../scripts/drive/network';
-import { Session, contextOptionsFor, failureShotNote, type SessionOptions, type StepOutcome } from '../../scripts/drive/session';
+import { Session, contextOptionsFor, countMutations, failureShotNote, type SessionOptions, type StepOutcome } from '../../scripts/drive/session';
 import { parseStep } from '../../scripts/drive/steps';
 import { MARKS_KEY, MARKS_VERSION, afterHold, installShimMarks, written } from '../../scripts/drive/shim-hooks/marks';
 import { readSavedDatabase } from '../../scripts/drive/shim-db';
@@ -679,7 +679,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const session = await open(appShell('<p>Reopens guided setup with your saved answers filled in.</p><p>AAPL Apple Inc</p>'));
       expect(failed(await step(session, 'expect-text Saved'))).toMatch(/"Saved" is not shown as whole words in that case; the page shows "saved" in the main area, inside paragraph "Reopens guided setup/);
       expect(failed(await step(session, 'expect-text apple'))).toMatch(/the page shows "Apple"/);
-      expect(failed(await step(session, 'expect-text guide'))).toMatch(/the page shows "guide" in the main area, inside paragraph/);
+      expect(failed(await step(session, 'expect-text guide'))).toMatch(/the page shows "guided" in the main area, inside paragraph/);
       expect(passed(await step(session, 'expect-text saved'))).toMatch(/found "saved" in the main area, inside paragraph "Reopens guided setup with your saved answers filled in\."/);
     });
 
@@ -687,6 +687,99 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const session = await open(appShell('<p role="alert">Could not save your changes</p>'));
       expect(failed(await step(session, 'expect-no-text "could not save"'))).toMatch(/still shown as "Could not save" in the main area, inside alert/);
       expect(passed(await step(session, 'expect-no-text "Import failed"'))).toMatch(/"Import failed" is not shown in the whole page/);
+    });
+  });
+
+  describe('an amount is whole words only where no digit, point, comma or sign joins it', () => {
+    it('fails an amount that is part of a signed or longer one and says what the page shows there, and lets a left-out currency mark through', async () => {
+      const session = await open(appShell('<h1>Positions</h1><p>Day change <span>−</span><span>$114.00</span></p><p>Up 2.5% this year</p><p>Balance $1,250</p>'));
+      expect(failed(await step(session, 'expect-text "$114.00"'))).toMatch(/^"\$114\.00" is not shown as whole words in that case; the page shows "−\$114\.00" in the main area, <span> "\$114\.00"\.$/);
+      expect(failed(await step(session, 'expect-text "5%"'))).toMatch(/^"5%" is not shown as whole words in that case; the page shows "2\.5%" in the main area, inside paragraph "Up 2\.5% this year"\.$/);
+      expect(passed(await step(session, 'expect-text "1,250"'))).toMatch(/^found "1,250" in the main area, inside paragraph "Balance \$1,250"$/);
+      expect(passed(await step(session, 'expect-text "−$114.00"'))).toMatch(/^found "−\$114\.00" in the main area, inside paragraph "Day change −\$114\.00"$/);
+      expect(failed(await step(session, 'expect-no-text "$114.00"'))).toMatch(/^"\$114\.00" is still shown as "−\$114\.00" in the main area, <span> "\$114\.00" after /);
+    });
+
+    it('reads a - that follows a letter, a digit or a closing bracket as a hyphen, so the number after it stands whole, and keeps the other signs', async () => {
+      const session = await open(
+        appShell(
+          '<h1>Hyphens</h1><p>iShares 7-10 Year Treasury Bond ETF</p><p>Balance on 2026-11-30</p><p>Open a solo-401(k) first</p><p>The 1871-to-2022 replay</p><p>for the 2025-26 academic year</p><p>Plan for 10-20 years</p><p>Day loss -$20</p><p>Change (-10%)</p><p>Net −$5,732</p>',
+        ),
+      );
+      expect(passed(await step(session, 'expect-text "10 Year Treasury Bond ETF"'))).toBe('found "10 Year Treasury Bond ETF" in the main area, inside paragraph "iShares 7-10 Year Treasury Bond ETF"');
+      expect(passed(await step(session, 'expect-text "11-30"'))).toBe('found "11-30" in the main area, inside paragraph "Balance on 2026-11-30"');
+      expect(passed(await step(session, 'expect-text "401(k)"'))).toBe('found "401(k)" in the main area, inside paragraph "Open a solo-401(k) first"');
+      expect(passed(await step(session, 'expect-text "2022 replay"'))).toBe('found "2022 replay" in the main area, inside paragraph "The 1871-to-2022 replay"');
+      expect(passed(await step(session, 'expect-text "26 academic year"'))).toBe('found "26 academic year" in the main area, inside paragraph "for the 2025-26 academic year"');
+      expect(passed(await step(session, 'expect-text "20 years"'))).toBe('found "20 years" in the main area, inside paragraph "Plan for 10-20 years"');
+      expect(failed(await step(session, 'expect-text "$20"'))).toBe('"$20" is not shown as whole words in that case; the page shows "-$20" in the main area, inside paragraph "Day loss -$20".');
+      expect(failed(await step(session, 'expect-text "10%"'))).toBe('"10%" is not shown as whole words in that case; the page shows "-10%" in the main area, inside paragraph "Change (-10%)".');
+      expect(failed(await step(session, 'expect-text "$5,732"'))).toBe('"$5,732" is not shown as whole words in that case; the page shows "−$5,732" in the main area, inside paragraph "Net −$5,732".');
+    });
+  });
+
+  describe('every place where the letters occur is found', () => {
+    const CLIPPED = (copies: number, words: string) => `<div style="height:20px;overflow:hidden"><p style="margin:0;height:20px">Status of the car loan:</p>${Array.from({ length: copies }, () => `<p style="margin:0">${words}</p>`).join('')}</div>`;
+
+    it('judges whole words in the case given first, so a symbol after far more than thirty looser places is found', async () => {
+      const rows = Array.from({ length: 40 }, (_, i) => `<p style="margin:0">Account ${i + 1} cash and cards</p>`).join('');
+      const session = await open(appShell(`<h1>Tickers</h1>${rows}<table><tr><td>C</td><td>Citigroup Inc</td></tr><tr><td>V</td><td>Visa Inc</td></tr></table>`));
+      expect(passed(await step(session, 'expect-text "C"'))).toBe('found "C" in the main area, cell "C"');
+      expect(passed(await step(session, 'expect-text "V"'))).toBe('found "V" in the main area, cell "V"');
+    });
+
+    it('fails expect-no-text and passes expect-text on the copy on show after thirty hidden copies', async () => {
+      const session = await open(appShell(`<h1>Car loan</h1>${CLIPPED(30, 'Paid in full')}<p>Paid in full</p>`));
+      expect(failed(await step(session, 'expect-no-text "Paid in full"'))).toMatch(/^"Paid in full" is still shown in the main area, paragraph "Paid in full" after 1 s /);
+      expect(passed(await step(session, 'expect-text "Paid in full"'))).toBe('found "Paid in full" in the main area, paragraph "Paid in full"');
+    });
+
+    it('says how many places it left unjudged, and expect-no-text fails as not sure while any is left', async () => {
+      const session = await open(appShell(`<h1>Car loan</h1>${CLIPPED(45, 'Paid in full')}<p>Paid in full</p>`));
+      const text = failed(await step(session, 'expect-text "Paid in full"'));
+      expect(text).toMatch(/^"Paid in full" is present in the main area, paragraph "Paid in full", but a person cannot see it: it is clipped away by <div> /);
+      expect(text).toContain(' The driver judged 40 places where the letters occur and left 6 more unjudged, 6 of them whole words in that case, so it cannot be sure none of those is on show.');
+      expect(failed(await step(session, 'expect-no-text "Paid in full"'))).toMatch(
+        /^The driver cannot say "Paid in full" is gone from the whole page: a person sees none of the 40 places where the letters occur that it judged, but it left 6 more unjudged\.$/,
+      );
+    });
+
+    it('treats accessible names the same way: whole words first, the ones left unjudged counted', async () => {
+      const named = (n: number) => Array.from({ length: n }, (_, i) => `<span role="img" aria-label="Paid in full ${i + 1}" style="display:block;width:10px;height:10px"></span>`).join('');
+      const session = await open(appShell(`<h1>Car loan</h1><div style="height:20px;overflow:hidden"><p style="margin:0;height:20px">Status of the car loan:</p>${named(45)}</div><button aria-label="Paid in full">✓</button>`));
+      const text = failed(await step(session, 'expect-text "Paid in full"'));
+      expect(text).toContain('left 6 more unjudged, 6 of them whole words in that case');
+      expect(failed(await step(session, 'expect-no-text "Paid in full"'))).toMatch(/^The driver cannot say "Paid in full" is gone from the whole page: .* but it left 6 more unjudged\.$/);
+    });
+
+    it('says how many places it left unjudged when expect-no-text fails on a copy on show', async () => {
+      const rows = Array.from({ length: 400 }, (_, i) => `<p style="margin:0">Row ${i + 1}: the other brother gathers there</p>`).join('');
+      const session = await open(appShell(`<h1>Rows</h1>${rows}`));
+      expect(failed(await step(session, 'expect-no-text "her"'))).toMatch(
+        /^"her" is still shown as "other" in the main area, inside paragraph "Row 1: the other brother gathers there" after 1 s \(at [^)]*\)\. The driver judged 40 places where the letters occur and left 1560 more unjudged\.$/,
+      );
+    });
+
+    it('says how many places it left unjudged when expect-no-text fails on a copy only partly on show', async () => {
+      const cut = Array.from({ length: 45 }, () => '<p style="margin:0;width:70px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Paid in full</p>').join('');
+      const session = await open(appShell(`<h1>Rows</h1>${cut}`));
+      expect(failed(await step(session, 'expect-no-text "Paid in full"'))).toMatch(
+        /^"Paid in full" is still partly shown in the main area, paragraph "Paid in full" after 1 s \(at [^)]*\): a person sees "Paid in", and the rest is cut off with an ellipsis by paragraph "Paid in full"\. The driver judged 40 places where the letters occur and left 5 more unjudged, 5 of them whole words in that case, so it cannot be sure none of those is on show\.$/,
+      );
+    });
+
+    it('says how many places it left unjudged when expect-no-text could not look on a loading page', async () => {
+      const session = await open(appShell(`<h1>Rows</h1><div role="status" aria-label="Loading page">Loading</div>${CLIPPED(45, 'Paid in full')}`));
+      expect(failed(await step(session, 'expect-no-text "Paid in full"'))).toMatch(
+        /^Could not look for "Paid in full": the page is still loading \(it shows the loading skeleton\), after 1 s \(at [^)]*\)\. The driver judged 40 places where the letters occur and left 5 more unjudged, 5 of them whole words in that case, so it cannot be sure none of those is on show\.$/,
+      );
+    });
+
+    it('says how many places it left unjudged when expect-text finds no place it can name, every one it judged crossing elements', async () => {
+      const session = await open(appShell(`<h1>Rows</h1>${Array.from({ length: 45 }, () => '<div><p style="margin:0">Paid</p><p style="margin:0">in full</p></div>').join('')}`));
+      expect(failed(await step(session, 'expect-text "Paid in full"'))).toMatch(
+        /^"Paid in full" is not shown in the page outside the sidebar after 1 s \(at [^)]*\)\. The driver judged 40 places where the letters occur and left 5 more unjudged, 5 of them whole words in that case, so it cannot be sure none of those is on show\.$/,
+      );
     });
   });
 
@@ -940,6 +1033,139 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+  describe('a box that clamps its lines', () => {
+    const WORDS = 'Harbor Federal Credit Union savings certificate renewed for twelve months at the posted rate and paid out in spring';
+    const CLAMP = appShell(`<h1>Clamp</h1><p id="clamp" style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin:0 0 0 12px;line-height:22px;width:200px">${WORDS}</p>`);
+    const layOut = (fullest: boolean) =>
+      pageNow().evaluate((full) => {
+        const el = document.getElementById('clamp') as HTMLElement;
+        const text = el.firstChild as Text;
+        const ctx = document.createElement('canvas').getContext('2d') as CanvasRenderingContext2D;
+        ctx.font = getComputedStyle(el).font;
+        const ellipsis = ctx.measureText('…').width;
+        const measure = () => {
+          const box = el.getBoundingClientRect();
+          const rows: Array<{ top: number; bottom: number; right: number; text: string }> = [];
+          const range = document.createRange();
+          for (let i = 0; i < text.data.length; i++) {
+            range.setStart(text, i);
+            range.setEnd(text, i + 1);
+            const r = range.getBoundingClientRect();
+            if (r.width === 0 && r.height === 0) continue;
+            const middle = (r.top + r.bottom) / 2;
+            const row = rows.find((l) => middle >= l.top && middle <= l.bottom);
+            if (row === undefined) rows.push({ top: r.top, bottom: r.bottom, right: r.right, text: text.data[i] });
+            else {
+              row.text += text.data[i];
+              if (text.data[i].trim() !== '') row.right = Math.max(row.right, r.right);
+            }
+          }
+          return { rows, gap: rows.length > 2 ? box.right - rows[1].right : Infinity };
+        };
+        let pick = { width: 0, gap: full ? Infinity : -Infinity };
+        for (let width = 150; width <= 320; width += 1) {
+          el.style.width = `${width}px`;
+          const m = measure();
+          if (m.rows.length <= 2 || m.gap < 0) continue;
+          if (full ? m.gap < pick.gap : m.gap > pick.gap) pick = { width, gap: m.gap };
+        }
+        el.style.width = `${pick.width}px`;
+        const m = measure();
+        const words = m.rows[1].text.trim().split(' ');
+        return { gap: pick.gap, ellipsis, lastWord: words.at(-1) as string, lastTwo: words.slice(-2).join(' '), thirdLine: m.rows[2].text.trim() };
+      }, fullest);
+
+    it('reads the letters its ellipsis takes at the end of the last line kept as cut off with an ellipsis', async () => {
+      const session = await open(CLAMP);
+      const laid = await layOut(true);
+      expect(laid.gap).toBeLessThan(laid.ellipsis);
+      const problem = failed(await step(session, `expect-text "${laid.lastTwo}"`));
+      expect(problem).toMatch(new RegExp(`^"${laid.lastTwo}" is only partly on show in the main area, inside paragraph "Harbor Federal Credit Union[^"]*": a person sees "[^"]+", and the rest is cut off with an ellipsis by paragraph "Harbor Federal`));
+      const seen = problem.match(/a person sees "([^"]+)"/)?.[1] ?? '';
+      expect(laid.lastTwo.startsWith(seen) && seen.length < laid.lastTwo.length, seen).toBe(true);
+    });
+
+    it('reads a last line kept with room for the ellipsis as whole, and the lines below as clipped', async () => {
+      const session = await open(CLAMP);
+      const laid = await layOut(false);
+      expect(laid.gap).toBeGreaterThan(laid.ellipsis + 2);
+      expect(passed(await step(session, `expect-text "${laid.lastWord}"`))).toMatch(new RegExp(`^found "${laid.lastWord}" in the main area, inside paragraph "Harbor Federal`));
+      expect(failed(await step(session, `expect-text "${laid.thirdLine.split(' ').slice(0, 2).join(' ')}"`))).toMatch(/but a person cannot see it: it is clipped away by paragraph "Harbor Federal/);
+    });
+  });
+
+  describe('a box that only hides what does not fit, around words the driver scrolls to', () => {
+    const FILLER = '<div style="height:1500px">Filler above</div>';
+    const TAIL = '<div style="height:1400px">Filler below</div>';
+    const SHORTENING = 'width:260px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border:1px solid #999';
+    const CLAMPED = 'width:300px;margin:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;border:1px solid #999';
+    const FOUR_LINES = 'Alder words open the first line here. Birch words fill the second line now. Cedar words make the third line long. Dogwood words end the fourth.';
+    const said = (outcome: StepOutcome) => (outcome.ok ? `ok: ${outcome.summary}` : `fail: ${outcome.problem}`);
+    const watchBox = () =>
+      pageNow().evaluate(() => {
+        const box = document.getElementById('box') as HTMLElement;
+        const seen = { most: 0 };
+        (window as unknown as { boxSeen: typeof seen }).boxSeen = seen;
+        box.addEventListener('scroll', () => {
+          seen.most = Math.max(seen.most, Math.abs(box.scrollLeft), Math.abs(box.scrollTop));
+        });
+      });
+    const boxMovedBy = async () => {
+      await pageNow().evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      return pageNow().evaluate(() => (window as unknown as { boxSeen: { most: number } }).boxSeen.most);
+    };
+    const mainTo = (where: 'box' | 'top') =>
+      pageNow().evaluate((to) => {
+        const main = document.querySelector('main') as HTMLElement;
+        const box = document.getElementById('box') as HTMLElement;
+        main.scrollTo({ top: to === 'top' ? 0 : box.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop - 200, behavior: 'instant' });
+      }, where);
+    const sameBelowAsInWindow = async (session: Session, lines: string[]): Promise<string[]> => {
+      await mainTo('box');
+      const inWindow: string[] = [];
+      for (const line of lines) inWindow.push(said(await step(session, line)));
+      await mainTo('top');
+      await watchBox();
+      for (const [i, line] of lines.entries()) expect(said(await step(session, line)), `${line}, below the window`).toBe(inWindow[i]);
+      expect(await boxMovedBy()).toBe(0);
+      return inWindow;
+    };
+
+    it('judges words in a span of their own inside a box that shortens its text as the box draws them, whether the driver scrolls to them or not', async () => {
+      const session = await open(appShell(`<h1>Accounts</h1>${FILLER}<div id="box" style="${SHORTENING}">Balance <span>carried over from the old account</span></div>${TAIL}`));
+      const answers = await sameBelowAsInWindow(session, ['expect-text "from the old account"', 'expect-text "carried over from the old account"', 'expect-text "Balance carried over from the old account"']);
+      expect(answers[0]).toMatch(/^fail: "from the old account" is only partly on show in the main area, inside <span> "carried over from the old account": a person sees "from the old", and the rest is cut off with an ellipsis by <div>/);
+    });
+
+    it('judges the last words of a box that holds only a little more than it shows as it draws them', async () => {
+      const session = await open(appShell(`<h1>Accounts</h1>${FILLER}<div id="box" style="${SHORTENING.replace('260px', '300px')}"><b>$1,320,902</b> balance carried <span>in today's dollars</span></div>${TAIL}`));
+      const answers = await sameBelowAsInWindow(session, ['expect-text "in today\'s dollars"', 'expect-text "dollars"']);
+      expect(answers[0]).toMatch(/^fail: "in today's dollars" is only partly on show in the main area, <span> "in today's dollars": a person sees "in today's d[^"]*", and the rest is cut off with an ellipsis/);
+    });
+
+    it('judges the lines of a clamped box whose text is a span of its own as the box shows them', async () => {
+      const session = await open(appShell(`<h1>Notes</h1>${FILLER}<p id="box" style="${CLAMPED}"><span>${FOUR_LINES}</span></p>${TAIL}`));
+      const answers = await sameBelowAsInWindow(session, ['expect-text "Alder words"', 'expect-text "Cedar words"', 'expect-text "Dogwood words"']);
+      expect(answers[0]).toMatch(/^ok: found "Alder words" in the main area/);
+      expect(answers[1]).toMatch(/^fail: "Cedar words" is only partly on show in the main area, inside <span> "Alder words open the first line here\. Birch words fill th\.\.\.": a person sees "C/);
+      expect(answers[2]).toMatch(/^fail: "Dogwood words" is present in the main area, inside <span> "Alder words[^"]*", but a person cannot see it: it is clipped away by paragraph/);
+    });
+
+    it('gives the same answers for text placed straight in such boxes, as it did before', async () => {
+      const session = await open(appShell(`<h1>Accounts</h1>${FILLER}<div id="box" style="${SHORTENING}">Balance carried over from the old account</div><p style="${CLAMPED};margin-top:20px">${FOUR_LINES}</p>${TAIL}`));
+      await sameBelowAsInWindow(session, ['expect-text "from the old account"', 'expect-text "Alder words"', 'expect-text "Cedar words"']);
+    });
+
+    it('takes the failure shot of words cut by such a box without moving the box\'s content', async () => {
+      const session = await open(appShell(`<h1>Accounts</h1><p>Above</p><div id="box" style="${SHORTENING}">Balance <span>carried over from the old account</span></div>${TAIL}`));
+      await watchBox();
+      expect(failed(await step(session, 'expect-text "from the old account"'))).toMatch(/a person sees "from the old", and the rest is cut off with an ellipsis/);
+      const evidence = await session.failureEvidence(1);
+      expect(evidence.outlined).toBe('the box that holds "from the old account"');
+      expect(await boxMovedBy()).toBe(0);
+    });
+  });
+
   describe('the ellipsis and the first character of a line', () => {
     const WORDS = 'Sample Home · all payers';
     const narrowTo = (extra: 'whole-letter' | 'part-letter') =>
@@ -1016,6 +1242,64 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(failed(await step(session, 'expect-text "taxes aren\'t deducted"'))).toMatch(/^"taxes aren't deducted" is only partly on show in the main area/);
       expect(passed(await step(session, 'expect-text "Not take-home surplus"'))).toMatch(/^found "Not take-home surplus" in the main area, inside <div>/);
       expect(passed(await step(session, 'expect-text "Delete row"'))).toMatch(/; it is the accessible name of button "Delete row", not text drawn on screen/);
+    });
+  });
+
+  describe('an accessible name does not carry words drawn on the page where a person does not see them whole', () => {
+    const NAMED = appShell(`<section aria-label="Since November"><a href="#" aria-label="Net worth is up. See net worth." style="display:block">Net worth is up. <span style="opacity:0">See net worth</span></a></section>
+      <div style="display:flex;gap:8px;align-items:center"><div style="width:22px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis"><h3 style="margin:0;display:inline">Sample Home</h3></div><button aria-label="Edit details for Sample Home">Edit</button></div>
+      <div style="position:relative;width:max-content"><p style="margin:0">Harbor Federal savings</p><div style="position:absolute;inset:0;background:#fff"></div></div><img alt="Logo of Harbor Federal savings" width="20" height="20" style="background:#ccc">
+      <button aria-label="Delete row"><svg width="10" height="10"></svg></button>`);
+
+    const NOT_COUNTED = "holds these words too, and a name does not count while the page's own text holds them";
+
+    it('fails on the drawn copy at 0% opacity and names the element whose name holds the words, and still passes a name with no drawn copy', async () => {
+      const session = await open(NAMED);
+      const faded = await step(session, 'expect-text "See net worth"');
+      expect(failed(faded)).toMatch(/^"See net worth" is present in the main area, <span> "See net worth", but a person cannot see it: it is drawn at 0% opacity\.$/);
+      expect(faded.ok ? [] : faded.details).toContain(`not counted: the accessible name of link "Net worth is up. See net worth." in the main area ${NOT_COUNTED}`);
+      expect(failed(await step(session, 'expect-no-text "See net worth"'))).toMatch(/^"See net worth" is still shown in the main area, link "Net worth is up\. See net worth\." after 1 s .*; it is the accessible name of link/);
+      expect(passed(await step(session, 'expect-text "Delete row"'))).toBe('found "Delete row" in the main area, button "Delete row"; it is the accessible name of button "Delete row", not text drawn on screen');
+    });
+
+    it('fails on the drawn copy only partly on show beside a button whose name holds the words, and names the button', async () => {
+      const session = await open(NAMED);
+      const cut = await step(session, 'expect-text "Sample Home"');
+      expect(failed(cut)).toMatch(/^"Sample Home" is only partly on show in the main area, heading "Sample Home": a person sees "S", and the rest is cut off with an ellipsis by <div>/);
+      expect(cut.ok ? [] : cut.details).toContain(`not counted: the accessible name of button "Edit details for Sample Home" in the main area ${NOT_COUNTED}`);
+    });
+
+    it('fails on the drawn copy under a cover while an image elsewhere is named with the words, and names the image', async () => {
+      const session = await open(NAMED);
+      const covered = await step(session, 'expect-text "Harbor Federal savings"');
+      expect(failed(covered)).toMatch(/^"Harbor Federal savings" is present in the main area, paragraph "Harbor Federal savings", but a person cannot see it: it is covered by <div>\.$/);
+      expect(covered.ok ? [] : covered.details).toContain(`not counted: the accessible name of img "Logo of Harbor Federal savings" in the main area ${NOT_COUNTED}`);
+    });
+
+    it('tries every place in a name and keeps the one that is whole words in the case given', async () => {
+      const session = await open(
+        appShell(`<label>Withdrawal order <select><option>Taxable first</option></select></label>
+          <div aria-label="Safe Withdrawal Rate — annual % of your portfolio you can withdraw">4%</div>`),
+      );
+      expect(passed(await step(session, 'expect-text "withdraw"'))).toBe(
+        'found "withdraw" in the main area, <div> "Safe Withdrawal Rate — annual % of your portfolio you can..."; it is the accessible name of <div> "Safe Withdrawal Rate — annual % of your portfolio you can...", not text drawn on screen',
+      );
+    });
+
+    it('tries every name of an element, not only the first that holds the letters', async () => {
+      const session = await open(appShell('<h1>Plan</h1><img alt="Chart of withdrawals" title="How much you can withdraw" width="20" height="20" style="background:#ccc">'));
+      expect(passed(await step(session, 'expect-text "withdraw"'))).toBe(
+        'found "withdraw" in the main area, img "How much you can withdraw"; it is the accessible name of img "How much you can withdraw", not text drawn on screen',
+      );
+    });
+
+    it('reads a placeholder as the field\'s own drawn text while the field is empty, and not at all once it holds text', async () => {
+      const session = await open(appShell('<h1>Manage tickers</h1><input type="search" role="searchbox" aria-label="Search tickers" placeholder="Search 286 tickers…">'));
+      expect(passed(await step(session, 'expect-text "Search 286 tickers"'))).toBe('found "Search 286 tickers" in the main area, inside searchbox');
+      expect(failed(await step(session, 'expect-no-text "Search 286 tickers"'))).toMatch(/^"Search 286 tickers" is still shown in the main area, inside searchbox after 1 s /);
+      expect(passed(await step(session, 'fill "Search tickers" C'))).toMatch(/holds "C"/);
+      expect(failed(await step(session, 'expect-text "Search 286 tickers"'))).toMatch(/^"Search 286 tickers" is not shown in the page outside the sidebar after 1 s /);
+      expect(passed(await step(session, 'expect-no-text "Search 286 tickers"'))).toBe('"Search 286 tickers" is not shown in the whole page');
     });
   });
 
@@ -1239,6 +1523,60 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+  describe('press, resize and theme look at the page afterwards, as click does', () => {
+    const EMPTY_ROOT = "document.getElementById('root').innerHTML=''";
+    const KEEP_CHANGING = "setInterval(function(){var n=document.getElementById('ticker');n.textContent=String(Date.now())},50)";
+    const darkOn = (body: string) => `<script>matchMedia('(prefers-color-scheme: dark)').addEventListener('change',function(e){document.documentElement.classList.toggle('dark',e.matches);${body}})</script>`;
+
+    it('fails a key press after which the app root is empty', async () => {
+      const session = await open(shell(`<main><h1>Review</h1><input aria-label="Name" onkeydown="if(event.key==='Enter'){${EMPTY_ROOT}}"></main>`));
+      await pageNow().focus('input');
+      expect(failed(await step(session, 'press Enter'))).toMatch(/^The app went blank after pressing Enter: its root element holds nothing, which is how a crash looks \(at /);
+    });
+
+    it('fails a resize after which the app root is empty', async () => {
+      const session = await open(shell(`<main><h1>Review</h1></main><script>addEventListener('resize',function(){${EMPTY_ROOT}})</script>`));
+      expect(failed(await step(session, 'resize 800x600'))).toMatch(/^The app went blank after resizing the window to 800x600: its root element holds nothing/);
+    });
+
+    it('fails a theme change after which the app root is empty', async () => {
+      const session = await open(shell(`<main><h1>Review</h1></main>${darkOn(EMPTY_ROOT)}`));
+      expect(failed(await step(session, 'theme dark'))).toMatch(/^The app went blank after switching to the dark color scheme: its root element holds nothing/);
+    });
+
+    const restless = (on: 'press' | 'resize' | 'theme') =>
+      shell(
+        `<main><h1>Review</h1><p id="ticker">0</p><input aria-label="Name"${on === 'press' ? ` onkeydown="if(event.key==='Enter'){${KEEP_CHANGING}}"` : ''}></main>${on === 'resize' ? `<script>addEventListener('resize',function(){${KEEP_CHANGING}})</script>` : ''}${darkOn(on === 'theme' ? KEEP_CHANGING : '')}`,
+      );
+
+    it('says when the page did not settle after a key press', async () => {
+      const session = await open(restless('press'));
+      await pageNow().evaluate(countMutations, '__cairnDriveMutations');
+      await pageNow().focus('input');
+      expect(passed(await step(session, 'press Enter'))).toMatch(/^pressed Enter; focus is on .*; the page did not settle within 2 s after this step \(it kept changing\)$/);
+    });
+
+    it('says when the page did not settle after a resize', async () => {
+      const session = await open(restless('resize'));
+      await pageNow().evaluate(countMutations, '__cairnDriveMutations');
+      expect(passed(await step(session, 'resize 800x600'))).toBe('the window is 800x600; the page did not settle within 2 s after this step (it kept changing)');
+    });
+
+    it('says when the page did not settle after a theme change', async () => {
+      const session = await open(restless('theme'));
+      await pageNow().evaluate(countMutations, '__cairnDriveMutations');
+      expect(passed(await step(session, 'theme dark'))).toBe('the app follows the dark color scheme; the page did not settle within 2 s after this step (it kept changing)');
+    });
+
+    it('passes a key press, a resize and a theme change on a page that stays drawn and quiet, with nothing added', async () => {
+      const session = await open(shell(`<main><h1>Review</h1><input aria-label="Name"></main>${darkOn('')}`));
+      await pageNow().focus('input');
+      expect(passed(await step(session, 'press Tab'))).toMatch(/^pressed Tab; focus is on [^;]*$/);
+      expect(passed(await step(session, 'resize 800x600'))).toBe('the window is 800x600');
+      expect(passed(await step(session, 'theme dark'))).toBe('the app follows the dark color scheme');
+    });
+  });
+
   describe('click x2', () => {
     it('reaches the second click while the first is in flight and reports that it found the control disabled', async () => {
       const session = await open(
@@ -1267,6 +1605,49 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     it('fails when no click lands', async () => {
       const session = await open(shell(`<button disabled>Save</button>`));
       expect(failed(await step(session, 'click Save x2'))).toMatch(/0 landed on the enabled control, 2 did not/);
+    });
+  });
+
+  describe('date and time fields', () => {
+    const FIELDS = appShell(`<h1>Review transactions</h1><label>Date for HARBORVIEW GROCER <input type="date" value="2026-11-03"></label>
+      <input type="time" aria-label="Time paid" value="09:30"><input type="month" aria-label="Statement month" value="2026-10"><input type="week" aria-label="Statement week" value="2026-W45"><input type="datetime-local" aria-label="Paid at" value="2026-10-05T09:30">
+      <section aria-label="Statement notes"><p>Paid on time this month.</p></section>`);
+    const POINTER = (label: string, value: string) => `holds "${value}" as its value, which the browser draws in its own form, so text steps leave it out; check it with expect-value "${label}" "${value}".`;
+
+    it('leaves their values out of the text search, says so when the wanted text is such a value, and points at expect-value, which still passes', async () => {
+      const session = await open(FIELDS);
+      const problem = failed(await step(session, 'expect-text "2026-11-03"'));
+      expect(problem).toMatch(/^"2026-11-03" is not shown in the page outside the sidebar after 1 s \(at [^)]*\)\. /);
+      expect(problem).toContain(`The date or time field "Date for HARBORVIEW GROCER" ${POINTER('Date for HARBORVIEW GROCER', '2026-11-03')}`);
+      expect(failed(await step(session, 'expect-text "09:30"'))).toContain(`The date or time field "Time paid" ${POINTER('Time paid', '09:30')}`);
+      expect(failed(await step(session, 'expect-text "2026-10"'))).toContain(`The date or time field "Statement month" ${POINTER('Statement month', '2026-10')}`);
+      expect(failed(await step(session, 'expect-text "2026-W45"'))).toContain(`The date or time field "Statement week" ${POINTER('Statement week', '2026-W45')}`);
+      expect(failed(await step(session, 'expect-text "2026-10-05T09:30"'))).toContain(`The date or time field "Paid at" ${POINTER('Paid at', '2026-10-05T09:30')}`);
+      expect(passed(await step(session, 'expect-value "Date for HARBORVIEW GROCER" "2026-11-03"'))).toMatch(/holds "2026-11-03"/);
+    });
+
+    it('does not let expect-no-text pass while such a field holds the text in its value, since the form the browser draws can hold the same letters', async () => {
+      const session = await open(FIELDS);
+      const notSure = (text: string) =>
+        `The driver cannot say "${text}" is gone from the whole page: the date or time field "Date for HARBORVIEW GROCER" holds "2026-11-03" as its value, and the browser draws that value in its own form, which the driver does not read, so a person may see these letters there.`;
+      const whole = await step(session, 'expect-no-text "2026-11-03"');
+      expect(failed(whole)).toBe(notSure('2026-11-03'));
+      expect(whole.ok ? '' : whole.next).toBe('Check the field with expect-value "Date for HARBORVIEW GROCER" "2026-11-03", or point at a region that leaves the field out.');
+      expect(failed(await step(session, 'expect-no-text "2026"'))).toBe(notSure('2026'));
+      expect(failed(await step(session, 'expect-no-text "w45"'))).toMatch(/^The driver cannot say "w45" is gone from the whole page: the date or time field "Statement week" holds "2026-W45" as its value, /);
+      expect(passed(await step(session, 'expect-no-text "11/03/2026"'))).toBe('"11/03/2026" is not shown in the whole page');
+      expect(passed(await step(session, 'expect-no-text "2026" in "Statement notes"'))).toBe('"2026" is not shown in section "Statement notes"');
+    });
+
+    it('counts such a field for expect-no-text even where a person cannot see it, unless display none or visibility hidden keeps it from being drawn, as Limits says', async () => {
+      const session = await open(
+        appShell(
+          '<h1>Review transactions</h1><label>Paid on <input type="date" value="2026-11-03" style="opacity:0"></label><label>Due on <input type="date" value="2027-01-05" style="display:none"></label><label>Closed on <input type="date" value="2028-02-07" style="visibility:hidden"></label>',
+        ),
+      );
+      expect(failed(await step(session, 'expect-no-text "2026"'))).toMatch(/^The driver cannot say "2026" is gone from the whole page: the date or time field "Paid on" holds "2026-11-03" as its value, /);
+      expect(passed(await step(session, 'expect-no-text "2027"'))).toBe('"2027" is not shown in the whole page');
+      expect(passed(await step(session, 'expect-no-text "2028"'))).toBe('"2028" is not shown in the whole page');
     });
   });
 

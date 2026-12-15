@@ -994,9 +994,11 @@ export interface TextFound {
   where: string;
   what: string;
   matched: string;
+  shows: string;
   reason: string;
   ariaHidden: boolean;
   broughtToMiddle: boolean;
+  byName: boolean;
   partly?: string;
 }
 
@@ -1005,13 +1007,76 @@ export interface TextArgs {
   mode: 'default' | 'full' | 'region';
   styleId: string;
   markAttr: string;
+  placeCap: number;
+  nameCap: number;
   also?: { selector: string; place: string };
+}
+
+export interface DatedField {
+  name: string;
+  value: string;
 }
 
 export interface TextProbeResult {
   root: 'ready' | 'loading' | 'empty' | 'missing';
   blank: boolean;
   found: TextFound[];
+  dated: DatedField[];
+  judged: number;
+  left: number;
+  leftExact: number;
+}
+
+export const PLACE_CAP = 40;
+export const NAME_CAP = 40;
+
+export function wholeWordsAt(text: string, at: number, needle: string): boolean {
+  if (needle === '' || text.slice(at, at + needle.length) !== needle) return false;
+  const word = /[\p{L}\p{N}_]/u;
+  const digit = /\p{Nd}/u;
+  const point = /^[.,]$/;
+  const signAt = (i: number) => /^[−+]$/.test(text.charAt(i)) || (text.charAt(i) === '-' && !/[\p{L}\p{N})\]}]/u.test(text.charAt(i - 1)));
+  const currency = /\p{Sc}/u;
+  const before = text.charAt(at - 1);
+  const after = text.charAt(at + needle.length);
+  if ((word.test(needle.charAt(0)) && word.test(before)) || (word.test(needle.charAt(needle.length - 1)) && word.test(after))) return false;
+  if (!digit.test(needle)) return true;
+  if (digit.test(after) || (point.test(after) && digit.test(text.charAt(at + needle.length + 1)))) return false;
+  if (digit.test(before) || (point.test(before) && digit.test(text.charAt(at - 2)))) return false;
+  const first = needle.charAt(0);
+  const amountStart = digit.test(first) || currency.test(first);
+  return !(amountStart && (signAt(at - 1) || (currency.test(before) && signAt(at - 2))));
+}
+
+export function touchingAt(text: string, at: number, length: number): string {
+  const word = /[\p{L}\p{N}_]/u;
+  const digit = /\p{Nd}/u;
+  const point = /^[.,]$/;
+  const signAt = (i: number) => /^[−+]$/.test(text.charAt(i)) || (text.charAt(i) === '-' && !/[\p{L}\p{N})\]}]/u.test(text.charAt(i - 1)));
+  const currency = /\p{Sc}/u;
+  const place = text.slice(at, at + length);
+  const amount = digit.test(place);
+  let start = at;
+  let end = at + length;
+  const first = place.charAt(0);
+  const last = place.charAt(place.length - 1);
+  const runsOn = (from: number) => word.test(text.charAt(from)) || (point.test(text.charAt(from)) && digit.test(text.charAt(from + 1)) && (amount || digit.test(text.charAt(from - 1))));
+  const runsBack = (from: number) => word.test(text.charAt(from)) || (point.test(text.charAt(from)) && digit.test(text.charAt(from - 1)) && (amount || digit.test(text.charAt(from + 1))));
+  const touchesAfter = (word.test(last) && word.test(text.charAt(end))) || (amount && runsOn(end));
+  const signed = (digit.test(first) || currency.test(first)) && (signAt(at - 1) || (currency.test(text.charAt(at - 1)) && signAt(at - 2)));
+  const touchesBefore = (word.test(first) && word.test(text.charAt(at - 1))) || (amount && (runsBack(at - 1) || signed));
+  if (touchesAfter) while (end < text.length && runsOn(end)) end += 1;
+  if (touchesBefore) {
+    while (start > 0 && runsBack(start - 1)) start -= 1;
+    if (start > 0 && currency.test(text.charAt(start - 1)) && digit.test(text.charAt(start))) start -= 1;
+    if (start > 0 && signAt(start - 1) && (digit.test(text.charAt(start)) || currency.test(text.charAt(start)))) start -= 1;
+  }
+  return text.slice(start, end);
+}
+
+export function inPage<A, R>(probe: (scope: Element, args: A) => R, helpers: ReadonlyArray<(...args: never[]) => unknown>): (scope: Element, args: A) => R {
+  const defined = helpers.map((helper) => `const ${helper.name} = ${helper.toString()};`).join('\n');
+  return new Function('scope', 'args', `${defined}\nreturn (${probe.toString()})(scope, args);`) as (scope: Element, args: A) => R;
 }
 
 export async function textProbe(scope: Element, args: TextArgs): Promise<TextProbeResult> {
@@ -1069,9 +1134,22 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     el.matches('aside, nav, [role="navigation"], [role="complementary"]') && !inMain(el) && !inDialog(el);
   const BLOCKISH = /^(block|flex|grid|list-item|table|table-row|table-cell|table-caption|table-row-group|table-header-group|table-footer-group|flow-root|inline-block|inline-flex|inline-grid|inline-table)$/;
   const SKIP = new Set(['script', 'style', 'template', 'noscript', 'option', 'optgroup', 'datalist']);
+  const DATED_TYPES = ['date', 'time', 'datetime-local', 'month', 'week'];
+  const DATED_INPUT = (el: Element): boolean => el.tagName.toLowerCase() === 'input' && DATED_TYPES.includes((el as HTMLInputElement).type);
   const TEXT_INPUT = (el: Element): boolean =>
     el.tagName.toLowerCase() === 'textarea' ||
-    (el.tagName.toLowerCase() === 'input' && !['checkbox', 'radio', 'file', 'hidden', 'button', 'submit', 'reset', 'image', 'range', 'color'].includes((el as HTMLInputElement).type));
+    (el.tagName.toLowerCase() === 'input' && !['checkbox', 'radio', 'file', 'hidden', 'button', 'submit', 'reset', 'image', 'range', 'color', ...DATED_TYPES].includes((el as HTMLInputElement).type));
+  const fieldName = (el: Element): string => {
+    const labelledBy = (el.getAttribute('aria-labelledby') ?? '')
+      .split(/\s+/)
+      .filter((id) => id !== '')
+      .map((id) => norm(document.getElementById(id)?.textContent))
+      .join(' ');
+    const labels = Array.from((el as HTMLInputElement).labels ?? [])
+      .map((label) => norm(label.textContent))
+      .join(' ');
+    return norm(el.getAttribute('aria-label')) || norm(labelledBy) || norm(labels) || norm(el.getAttribute('title'));
+  };
 
   interface Slot {
     node: Text | null;
@@ -1082,6 +1160,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   let slots: Slot[] = [];
   let blockAt: boolean[] = [];
   let named: Element[] = [];
+  let dated: Array<{ el: Element; value: string }> = [];
   const space = (boundary: boolean) => {
     if (flat === '') return;
     if (flat.endsWith(' ')) {
@@ -1108,13 +1187,17 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (SKIP.has(tag)) return;
     if (args.mode === 'default' && isSidebar(el)) return;
     if (!visibleNow(el, false)) return;
-    if (el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') || el.hasAttribute('alt') || el.hasAttribute('title') || el.hasAttribute('placeholder')) named.push(el);
+    if (el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') || el.hasAttribute('alt') || el.hasAttribute('title')) named.push(el);
     const block = tag === 'br' || BLOCKISH.test(styleOf(el).display);
     if (block) space(true);
     if (tag === 'select') {
       addField(el, (el as HTMLSelectElement).selectedOptions[0]?.textContent ?? '');
+    } else if (DATED_INPUT(el)) {
+      const value = (el as HTMLInputElement).value;
+      if (value !== '') dated.push({ el, value });
     } else if (TEXT_INPUT(el)) {
-      addField(el, (el as HTMLInputElement).value);
+      const value = (el as HTMLInputElement).value;
+      addField(el, value !== '' ? value : (el.getAttribute('placeholder') ?? ''));
     } else {
       for (const child of Array.from(el.childNodes)) {
         if (child.nodeType === Node.TEXT_NODE) {
@@ -1143,6 +1226,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     slots = [];
     blockAt = [];
     named = [];
+    dated = [];
     walk(scope);
     if (also === undefined) return;
     for (const el of Array.from(document.querySelectorAll(also.selector))) {
@@ -1155,15 +1239,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   const blank = norm(flat) === '' && named.length === 0;
 
   const needle = norm(args.needle);
-  const wordChar = /[\p{L}\p{N}_]/u;
-  const isStrict = (text: string, at: number): boolean => {
-    if (text.slice(at, at + needle.length) !== needle) return false;
-    const before = at === 0 ? '' : text.charAt(at - 1);
-    const after = text.charAt(at + needle.length);
-    const startsWord = wordChar.test(needle.charAt(0));
-    const endsWord = wordChar.test(needle.charAt(needle.length - 1));
-    return (!startsWord || before === '' || !wordChar.test(before)) && (!endsWord || after === '' || !wordChar.test(after));
-  };
+  const isStrict = (text: string, at: number): boolean => wholeWordsAt(text, at, needle);
 
   const viewportRect = () => ({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight });
   type Box = { left: number; top: number; right: number; bottom: number };
@@ -1236,6 +1312,19 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (rtl) return r.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft) - left > LAYOUT_UNIT_PX / 2;
     return right - (r.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)) > LAYOUT_UNIT_PX / 2;
   };
+  const clampsAt = (el: Element, style: CSSStyleDeclaration, glyph: Box): boolean => {
+    const clamp = style.getPropertyValue('-webkit-line-clamp');
+    if (clamp === '' || clamp === 'none' || !/^(-webkit-(inline-)?box|(inline-)?flow-root)$/.test(style.display) || style.getPropertyValue('-webkit-box-orient') !== 'vertical') return false;
+    const r = el.getBoundingClientRect();
+    const bottom = r.top + el.clientTop + el.clientHeight - parseFloat(style.paddingBottom);
+    const middle = (line: Box) => (line.top + line.bottom) / 2;
+    const lines = glyphsOfLines(el);
+    const kept = lines.filter((line) => middle(line) < bottom);
+    if (kept.length === 0 || kept.length === lines.length) return false;
+    const last = kept.reduce((a, b) => (middle(b) > middle(a) ? b : a));
+    const at = middle(glyph);
+    return at >= last.top && at <= last.bottom;
+  };
   const clipperOf = (el: Element): Element | null | 'viewport' => {
     const position = styleOf(el).position;
     if (position === 'fixed') return 'viewport';
@@ -1259,7 +1348,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     const scrollsY = style.overflowY === 'auto' || style.overflowY === 'scroll';
     const reach = mode === 'reach';
     const rtl = style.direction === 'rtl';
-    const ellipsis = clipsX && !scrollsX && style.textOverflow === 'ellipsis' && textRunsPast(el, style, rtl) && !leadsItsLine(glyph, el, rtl);
+    const ellipsis = clipsX && !scrollsX && ((style.textOverflow === 'ellipsis' && textRunsPast(el, style, rtl)) || clampsAt(el, style, glyph)) && !leadsItsLine(glyph, el, rtl);
     const ellipsisSpan = ellipsis ? ellipsisWidth(style) + CUT_WIDTH_PX - LAYOUT_UNIT_PX : 0;
     if (ellipsis && rtl) inner.left = r.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft) + ellipsisSpan;
     if (ellipsis && !rtl) inner.right = r.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight) - ellipsisSpan;
@@ -1388,6 +1477,17 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       if (!everKept.has(a)) everKept.set(a, { left: a.scrollLeft, top: a.scrollTop });
     }
   };
+  const fixedAxis = (overflow: string): boolean => overflow === 'hidden' || overflow === 'clip';
+  const putBackFixed = (el: Element, kept: Kept): void => {
+    for (let a: Element | null = el.parentElement; a !== null; a = a.parentElement) {
+      const before = kept.get(a);
+      if (before === undefined) continue;
+      const style = styleOf(a);
+      const left = fixedAxis(style.overflowX) ? before.left : a.scrollLeft;
+      const top = fixedAxis(style.overflowY) ? before.top : a.scrollTop;
+      if (left !== a.scrollLeft || top !== a.scrollTop) a.scrollTo({ left, top, behavior: 'instant' });
+    }
+  };
   const scrollBack = (kept: Kept): boolean => {
     let moved = false;
     for (const [box, { left, top }] of kept) {
@@ -1478,6 +1578,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       centredCount += 1;
       keepScroll(el, kept);
       el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      putBackFixed(el, kept);
       await settle();
       placed = place(sizedOf());
     };
@@ -1594,9 +1695,22 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   let holders = new Map<TextFound, Element[]>();
   for (const old of Array.from(document.querySelectorAll(`[${args.markAttr}]`))) old.removeAttribute(args.markAttr);
   const lowerNeedle = needle.toLowerCase();
+  let left = 0;
+  let leftExact = 0;
   const judgeAll = async (): Promise<void> => {
       const lowerFlat = flat.toLowerCase();
-      for (let at = lowerFlat.indexOf(lowerNeedle); at >= 0 && found.length < 30; at = lowerFlat.indexOf(lowerNeedle, at + 1)) {
+      const places: number[] = [];
+      for (let at = lowerFlat.indexOf(lowerNeedle); at >= 0; at = lowerFlat.indexOf(lowerNeedle, at + 1)) places.push(at);
+      const exactAt = new Set(places.filter((at) => isStrict(flat, at)));
+      const ordered = [...places.filter((at) => exactAt.has(at)), ...places.filter((at) => !exactAt.has(at))];
+      let placesJudged = 0;
+      for (const [index, at] of ordered.entries()) {
+        if (placesJudged >= args.placeCap) {
+          const rest = ordered.slice(index);
+          left += rest.length;
+          leftExact += rest.filter((place) => exactAt.has(place)).length;
+          break;
+        }
         const end = at + needle.length;
         const covered = slots.slice(at, end);
         const crosses = blockAt.slice(at, end - 1).some(Boolean);
@@ -1612,6 +1726,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
         }
         for (const [node, piece] of pieces) if (!piece.field && (node.textContent ?? '').slice(piece.from, piece.to).trim() === '') pieces.delete(node);
         if (pieces.size === 0) continue;
+        placesJudged += 1;
         const judged = new Map<Node, Judged>();
         const centredBefore = centredCount;
         for (const [node, piece] of pieces) {
@@ -1676,63 +1791,78 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
         const holder = standIn(common, new Set()) ?? common;
         const holderText = norm((holder as HTMLElement).innerText ?? holder.textContent);
         const matched = flat.slice(at, end);
+        const exact = isStrict(flat, at);
         const item: TextFound = {
           state: partText !== undefined ? 'unsure' : worst.state,
-          exact: isStrict(flat, at),
+          exact,
           crosses,
           where: placeOf(holder),
           what: holderText === matched ? describe(holder, holderText) : `inside ${describe(holder, holderText)}`,
           matched,
+          shows: exact ? matched : touchingAt(flat, at, needle.length),
           reason: partText !== undefined ? `only part of it is on show: ${partText}` : worst.reason,
           ariaHidden: elements.some((el) => el.closest('[aria-hidden="true"]') !== null),
           broughtToMiddle: centredCount > centredBefore,
+          byName: false,
           ...(partText !== undefined ? { partly: partText } : {}),
         };
         found.push(item);
         holders.set(item, [holder, ...elements]);
+        if (item.exact && item.state === 'drawn' && !item.crosses) return;
       }
-      const drawnInPart = [...holders.entries()].filter(([item]) => item.partly !== undefined);
+      const candidates: Array<{ el: Element; name: string; at: number; exact: boolean }> = [];
       for (const el of named) {
-        if (found.length >= 40) break;
         const labelledBy = (el.getAttribute('aria-labelledby') ?? '')
           .split(/\s+/)
           .filter((id) => id !== '')
           .map((id) => norm(document.getElementById(id)?.textContent))
           .join(' ');
-        const names = [el.getAttribute('aria-label'), labelledBy, el.getAttribute('alt'), el.getAttribute('title'), el.getAttribute('placeholder')].map(norm).filter((n) => n !== '');
+        const names = [el.getAttribute('aria-label'), labelledBy, el.getAttribute('alt'), el.getAttribute('title')].map(norm).filter((n) => n !== '');
+        let pick: { name: string; at: number; exact: boolean } | null = null;
         for (const name of names) {
-          const at = name.toLowerCase().indexOf(lowerNeedle);
-          if (at < 0) continue;
-          const exact = isStrict(name, at);
-          const sameWordsInPart = drawnInPart.some(([item, els]) => (item.exact || !exact) && els.some((d) => d === el || el.contains(d) || d.contains(el)));
-          if (sameWordsInPart) break;
-          const centredBeforeName = centredCount;
-          const judgedName = await judgeBox(
-            el,
-            () => {
-              const r = el.getBoundingClientRect();
-              return [{ key: 0, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }];
-            },
-            null,
-            true,
-          );
-          const seen: Seen = judgedName.partly ? { state: 'unsure', reason: `only part of it is on show: part of it is ${[...judgedName.glyphs.values()].find((g) => !g.seen)?.why ?? 'hidden'}` } : judgedName;
-          const present = standIn(el, new Set()) ?? el;
-          const item: TextFound = {
-            state: seen.state === 'drawn' ? 'label' : seen.state,
-            exact,
-            crosses: false,
-            where: placeOf(present),
-            what: describe(el, name),
-            matched: name.slice(at, at + needle.length),
-            reason: seen.state === 'drawn' ? `it is the accessible name of ${describe(el, name)}, not text drawn on screen` : seen.reason,
-            ariaHidden: el.closest('[aria-hidden="true"]') !== null,
-            broughtToMiddle: centredCount > centredBeforeName,
-          };
-          found.push(item);
-          holders.set(item, [present]);
+          const lower = name.toLowerCase();
+          for (let at = lower.indexOf(lowerNeedle); at >= 0 && pick?.exact !== true; at = lower.indexOf(lowerNeedle, at + 1)) {
+            const exact = isStrict(name, at);
+            if (pick === null || exact) pick = { name, at, exact };
+          }
+        }
+        if (pick !== null) candidates.push({ el, ...pick });
+      }
+      const orderedNames = [...candidates.filter((c) => c.exact), ...candidates.filter((c) => !c.exact)];
+      for (const [index, { el, name, at, exact }] of orderedNames.entries()) {
+        if (index >= args.nameCap) {
+          const rest = orderedNames.slice(index);
+          left += rest.length;
+          leftExact += rest.filter((c) => c.exact).length;
           break;
         }
+        const centredBeforeName = centredCount;
+        const judgedName = await judgeBox(
+          el,
+          () => {
+            const r = el.getBoundingClientRect();
+            return [{ key: 0, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }];
+          },
+          null,
+          true,
+        );
+        const seen: Seen = judgedName.partly ? { state: 'unsure', reason: `only part of it is on show: part of it is ${[...judgedName.glyphs.values()].find((g) => !g.seen)?.why ?? 'hidden'}` } : judgedName;
+        const present = standIn(el, new Set()) ?? el;
+        const item: TextFound = {
+          state: seen.state === 'drawn' ? 'label' : seen.state,
+          exact,
+          crosses: false,
+          where: placeOf(present),
+          what: describe(el, name),
+          matched: name.slice(at, at + needle.length),
+          shows: exact ? name.slice(at, at + needle.length) : touchingAt(name, at, needle.length),
+          reason: seen.state === 'drawn' ? `it is the accessible name of ${describe(el, name)}, not text drawn on screen` : seen.reason,
+          ariaHidden: el.closest('[aria-hidden="true"]') !== null,
+          broughtToMiddle: centredCount > centredBeforeName,
+          byName: true,
+        };
+        found.push(item);
+        holders.set(item, [present]);
       }
   };
   if (needle !== '') {
@@ -1747,7 +1877,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       for (const type of HOVER_EVENTS) window.removeEventListener(type, stopHover, true);
     }
   }
-  found.sort((a, b) => Number(b.exact) - Number(a.exact) || RANK[a.state] - RANK[b.state]);
+  found.sort((a, b) => Number(b.exact) - Number(a.exact) || Number(a.byName) - Number(b.byName) || RANK[a.state] - RANK[b.state]);
   const connectedHolders = new Set([...holders.values()].map((els) => els[0]).filter((el) => el !== undefined && el.isConnected));
   found.forEach((item, index) => {
     const first = holders.get(item)?.[0];
@@ -1756,8 +1886,11 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     const marks = (holder.getAttribute(args.markAttr) ?? '').split(' ').filter((mark) => mark !== '');
     holder.setAttribute(args.markAttr, [...marks, String(index)].join(' '));
   });
-  return { root: rootState, blank, found };
+  const datedHits = needle === '' ? [] : dated.filter((d) => d.value.toLowerCase().includes(lowerNeedle)).map((d) => ({ name: fieldName(d.el), value: d.value }));
+  return { root: rootState, blank, found, dated: datedHits, judged: found.length, left, leftExact };
 }
+
+export const textProbeInPage = inPage(textProbe, [wholeWordsAt, touchingAt]);
 
 export interface WordsArgs {
   attr: string;
@@ -1804,6 +1937,12 @@ export async function wordsIntoView(args: WordsShotArgs): Promise<{ box: { x: nu
   for (let a: Element | null = el.parentElement; a !== null; a = a.parentElement) kept.push([a, a.scrollLeft, a.scrollTop]);
   (window as unknown as Record<string, unknown>)[args.key] = { kept, stopHover };
   el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+  for (const [box, left, top] of kept) {
+    const style = getComputedStyle(box);
+    const keepLeft = style.overflowX === 'hidden' || style.overflowX === 'clip' ? left : box.scrollLeft;
+    const keepTop = style.overflowY === 'hidden' || style.overflowY === 'clip' ? top : box.scrollTop;
+    if (keepLeft !== box.scrollLeft || keepTop !== box.scrollTop) box.scrollTo({ left: keepLeft, top: keepTop, behavior: 'instant' });
+  }
   await drawnAgainWithin(1000);
   return { box: measured(), scrolled: kept.some(([box, left, top]) => box.scrollLeft !== left || box.scrollTop !== top) };
 }
