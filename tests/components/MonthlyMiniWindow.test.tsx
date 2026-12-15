@@ -706,6 +706,27 @@ describe('MonthlyMiniWindow', () => {
       }
     });
 
+    it("the first section's header spans the cards' width and holds Confirm all on its title's line (v1.8.0 app-r8 B5)", async () => {
+      await seedDerivedAccount('Brokerage One', 5000, SnapshotSource.AUTO_DERIVED);
+      await seedDerivedAccount('Brokerage Two', 7000, SnapshotSource.AUTO_DERIVED);
+      render(
+        <MemoryRouter>
+          <MonthlyMiniWindow />
+        </MemoryRouter>,
+      );
+      const confirmAll = await screen.findByRole('button', { name: 'Confirm all (2)' });
+      const title = screen.getByText("Confirm last month's values");
+      const description = screen.getByText(/^Review the auto-derived end-of-month total for each account/);
+      const section = title.closest('section') as HTMLElement;
+      const header = title.closest('.rounded-lg.border') as HTMLElement;
+      const card = screen.getByText(/Brokerage One/).closest('.rounded-lg.border') as HTMLElement;
+      expect(header.parentElement).toBe(section);
+      expect(card.parentElement).toBe(section);
+      expect(header).toContainElement(confirmAll);
+      expect(title.compareDocumentPosition(description) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(description.compareDocumentPosition(confirmAll) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
     it('no Confirm all button when nothing is pending', async () => {
       await seedDerivedAccount('Already Done', 9000, SnapshotSource.USER_CONFIRMED);
       render(
