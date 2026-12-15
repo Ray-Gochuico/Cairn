@@ -751,6 +751,36 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(text).toContain('left 6 more unjudged, 6 of them whole words in that case');
       expect(failed(await step(session, 'expect-no-text "Paid in full"'))).toMatch(/^The driver cannot say "Paid in full" is gone from the whole page: .* but it left 6 more unjudged\.$/);
     });
+
+    it('says how many places it left unjudged when expect-no-text fails on a copy on show', async () => {
+      const rows = Array.from({ length: 400 }, (_, i) => `<p style="margin:0">Row ${i + 1}: the other brother gathers there</p>`).join('');
+      const session = await open(appShell(`<h1>Rows</h1>${rows}`));
+      expect(failed(await step(session, 'expect-no-text "her"'))).toMatch(
+        /^"her" is still shown as "other" in the main area, inside paragraph "Row 1: the other brother gathers there" after 1 s \(at [^)]*\)\. The driver judged 40 places where the letters occur and left 1560 more unjudged\.$/,
+      );
+    });
+
+    it('says how many places it left unjudged when expect-no-text fails on a copy only partly on show', async () => {
+      const cut = Array.from({ length: 45 }, () => '<p style="margin:0;width:70px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Paid in full</p>').join('');
+      const session = await open(appShell(`<h1>Rows</h1>${cut}`));
+      expect(failed(await step(session, 'expect-no-text "Paid in full"'))).toMatch(
+        /^"Paid in full" is still partly shown in the main area, paragraph "Paid in full" after 1 s \(at [^)]*\): a person sees "Paid in", and the rest is cut off with an ellipsis by paragraph "Paid in full"\. The driver judged 40 places where the letters occur and left 5 more unjudged, 5 of them whole words in that case, so it cannot be sure none of those is on show\.$/,
+      );
+    });
+
+    it('says how many places it left unjudged when expect-no-text could not look on a loading page', async () => {
+      const session = await open(appShell(`<h1>Rows</h1><div role="status" aria-label="Loading page">Loading</div>${CLIPPED(45, 'Paid in full')}`));
+      expect(failed(await step(session, 'expect-no-text "Paid in full"'))).toMatch(
+        /^Could not look for "Paid in full": the page is still loading \(it shows the loading skeleton\), after 1 s \(at [^)]*\)\. The driver judged 40 places where the letters occur and left 5 more unjudged, 5 of them whole words in that case, so it cannot be sure none of those is on show\.$/,
+      );
+    });
+
+    it('says how many places it left unjudged when expect-text finds no place it can name, every one it judged crossing elements', async () => {
+      const session = await open(appShell(`<h1>Rows</h1>${Array.from({ length: 45 }, () => '<div><p style="margin:0">Paid</p><p style="margin:0">in full</p></div>').join('')}`));
+      expect(failed(await step(session, 'expect-text "Paid in full"'))).toMatch(
+        /^"Paid in full" is not shown in the page outside the sidebar after 1 s \(at [^)]*\)\. The driver judged 40 places where the letters occur and left 5 more unjudged, 5 of them whole words in that case, so it cannot be sure none of those is on show\.$/,
+      );
+    });
   });
 
   describe('text a person cannot see', () => {

@@ -1445,25 +1445,25 @@ export class Session {
       );
     }
     const blank = this.blankReason(look.probe, look.label);
-    if (blank !== null) return failing(`Could not look for ${quote(text)}${scoped.inText}: ${blank}, after ${seconds(timeoutMs)} (at ${this.where()}).`, 'Look at the failure screenshot; if the app is slow to start, raise --timeout.');
+    if (blank !== null) return failing(`Could not look for ${quote(text)}${scoped.inText}: ${blank}, after ${seconds(timeoutMs)} (at ${this.where()}).${unjudgedNote(look.probe)}`, 'Look at the failure screenshot; if the app is slow to start, raise --timeout.');
     if (region === undefined && !full) {
       const wide = await this.lookFor(text, { kind: 'full' });
       const elsewhere = wide.ok ? carrying(wide.found) : undefined;
       if (wide.ok && elsewhere !== undefined) this.showWords(wide, elsewhere);
       if (elsewhere !== undefined && look.modal !== null) {
         return failing(
-          `${quote(text)} is not shown in ${searchedIn(look.modal)}. It is on the page behind that modal dialog, ${foundPlace(elsewhere, 'the page')}, which a person cannot reach while the dialog is open.`,
+          `${quote(text)} is not shown in ${searchedIn(look.modal)}. It is on the page behind that modal dialog, ${foundPlace(elsewhere, 'the page')}, which a person cannot reach while the dialog is open.${unjudgedNote(look.probe)}`,
           `Close the dialog first, or add full after the quoted text to search behind it as well: ${mode === 'wait' ? 'wait-text' : 'expect-text'} ${quote(text)} full`,
         );
       }
       if (elsewhere !== undefined) {
         return failing(
-          `${quote(text)} is not shown ${look.label === 'the page outside the sidebar' ? 'outside the sidebar' : `in ${look.label}`}; it is shown ${foundPlace(elsewhere, 'the page')}.`,
+          `${quote(text)} is not shown ${look.label === 'the page outside the sidebar' ? 'outside the sidebar' : `in ${look.label}`}; it is shown ${foundPlace(elsewhere, 'the page')}.${unjudgedNote(look.probe)}`,
           `To check it there, add full after the quoted text: ${mode === 'wait' ? 'wait-text' : 'expect-text'} ${quote(text)} full`,
         );
       }
     }
-    return failing(`${quote(text)} is not shown${inScope} after ${seconds(timeoutMs)} (at ${this.where()}).`, later);
+    return failing(`${quote(text)} is not shown${inScope} after ${seconds(timeoutMs)} (at ${this.where()}).${unjudgedNote(look.probe)}`, later);
   }
 
   private async expectNoText(text: string, region: string | undefined, full: boolean): Promise<StepOutcome> {
@@ -1480,7 +1480,7 @@ export class Session {
     if (visible !== undefined && visible.partly !== undefined) {
       const as = visible.exact ? '' : ` as ${quote(visible.shows)}`;
       return fail(
-        `${quote(text)} is still partly shown${as} ${foundPlace(visible, look.label)} after ${seconds(this.expectMs)} (at ${this.where()}): ${visible.partly}.`,
+        `${quote(text)} is still partly shown${as} ${foundPlace(visible, look.label)} after ${seconds(this.expectMs)} (at ${this.where()}): ${visible.partly}.${unjudgedNote(look.probe)}`,
         'Part of it is on show, so a person still sees it. If it should be gone, this is a real finding; look at the failure screenshot. If the page is right to show that part, change the step or point at a region with in.',
       );
     }
@@ -1493,13 +1493,13 @@ export class Session {
             ? ''
             : `; ${visible.reason}`;
       return fail(
-        `${quote(text)} is still shown${as} ${foundPlace(visible, look.label)} after ${seconds(this.expectMs)} (at ${this.where()})${how}.`,
+        `${quote(text)} is still shown${as} ${foundPlace(visible, look.label)} after ${seconds(this.expectMs)} (at ${this.where()})${how}.${unjudgedNote(look.probe)}`,
         'expect-no-text fails on any case and on part of a word. If the page is right to show it, change the step or point at a region with in; if not, this is a real finding.',
       );
     }
     const blank = this.blankReason(look.probe, look.label);
     if (blank !== null) {
-      return fail(`Could not look for ${quote(text)}${scoped.inText}: ${blank}, after ${seconds(this.expectMs)} (at ${this.where()}).`, 'A blank or loading page shows no text at all, so it proves nothing. Look at the failure screenshot.');
+      return fail(`Could not look for ${quote(text)}${scoped.inText}: ${blank}, after ${seconds(this.expectMs)} (at ${this.where()}).${unjudgedNote(look.probe)}`, 'A blank or loading page shows no text at all, so it proves nothing. Look at the failure screenshot.');
     }
     if (look.probe.left > 0) {
       return fail(
