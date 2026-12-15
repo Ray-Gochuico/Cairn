@@ -1063,6 +1063,60 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         expect(passed(await step(session, `expect-text "${text}"`)), text).toMatch(new RegExp(`^found "${text}" in the main area, paragraph "${text}"$`));
       }
     });
+
+    const esc = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const THIN = (what: string) => `a line or edge of ${what} is drawn through it, and the driver cannot tell what of it a person still reads`;
+
+    it('cannot be sure of words with a thin line or edge drawn through their middle, never says a person cannot see them, and fails expect-no-text on them', async () => {
+      const line = (words: string, cover: string) => `<div style="position:relative;width:320px;height:40px"><p style="margin:0;line-height:40px">${words}</p>${cover}</div>`;
+      const svg = (inner: string) => `<svg style="position:absolute;left:0;top:0" width="320" height="40">${inner}</svg>`;
+      const session = await open(
+        appShell(`<h1>Lines</h1>
+          ${line('Struck by a 1 px SVG line', svg('<line x1="0" y1="20" x2="320" y2="20" stroke="#c00" stroke-width="1"/>'))}
+          ${line('Struck by a 3 px SVG line', svg('<line x1="0" y1="20" x2="320" y2="20" stroke="#c00" stroke-width="3"/>'))}
+          ${line('Struck by a 2 px SVG rect', svg('<rect x="0" y="19" width="320" height="2" fill="#c00"/>'))}
+          ${line('Struck by a 1 px border edge', '<div style="position:absolute;left:0;top:-20.5px;width:318px;height:40px;border-bottom:1px solid #333"></div>')}
+          ${line('Struck by a 1 px HTML box', '<div style="position:absolute;left:0;top:19.5px;width:320px;height:1px;background:#c00"></div>')}
+          <svg width="400" height="60" style="display:block"><text x="10" y="30" dominant-baseline="central" font-size="12">$2,250 mirrored tick</text><line x1="0" y1="30" x2="400" y2="30" stroke="#bbb" stroke-width="1"/></svg>
+          <svg width="400" height="80" style="display:block"><text id="slab" x="20" y="45" font-size="14">Slanted line label</text><path id="slant" d="M0 70 L 400 8" fill="none" stroke="#1d4ed8" stroke-width="2"/></svg>`),
+      );
+      await pageNow().evaluate(() => {
+        const label = (document.getElementById('slab') as Element).getBoundingClientRect();
+        const frame = ((document.getElementById('slab') as Element).closest('svg') as SVGSVGElement).getBoundingClientRect();
+        const x = (label.left + label.right) / 2 - frame.left;
+        const y = (label.top + label.bottom) / 2 - frame.top;
+        (document.getElementById('slant') as Element).setAttribute('d', `M${x - 120} ${y + 18} L ${x + 120} ${y - 18}`);
+      });
+      for (const [text, holder, what] of [
+        ['Struck by a 1 px SVG line', 'paragraph', '<line>'],
+        ['Struck by a 3 px SVG line', 'paragraph', '<line>'],
+        ['Struck by a 2 px SVG rect', 'paragraph', '<rect>'],
+        ['Struck by a 1 px border edge', 'paragraph', '<div>'],
+        ['Struck by a 1 px HTML box', 'paragraph', '<div>'],
+        ['$2,250 mirrored tick', '<text>', '<line>'],
+        ['Slanted line label', '<text>', '<path>'],
+      ]) {
+        const shown = failed(await step(session, `expect-text "${text}"`));
+        expect(shown, text).toBe(`"${text}" is present in the main area, ${holder} "${text}", but the driver cannot be sure a person sees it: ${THIN(what)}.`);
+        expect(shown, text).not.toContain('a person cannot see it');
+        const gone = failed(await step(session, `expect-no-text "${text}"`));
+        expect(gone, text).toMatch(new RegExp(`^"${esc(text)}" is still shown in the main area, ${esc(holder)} "${esc(text)}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(THIN(what))}\\.$`));
+      }
+    }, 30_000);
+
+    it('names the letters under a thin line as under a line or edge, beside letters a solid box hides, when words are only partly on show', async () => {
+      const session = await open(
+        appShell(`<h1>Partly</h1><div style="position:relative;width:max-content"><p style="margin:0;line-height:40px">Harborview Grocer and Bakery</p>
+          <svg style="position:absolute;left:0;top:0" width="60" height="40"><line x1="0" y1="20" x2="60" y2="20" stroke="#c00" stroke-width="1"/></svg>
+          <div style="position:absolute;top:0;bottom:0;right:0;width:30%;background:#fff"></div></div>`),
+      );
+      const rest = `, and the rest is under a line or edge of <line> and covered by <div>.`;
+      const shown = failed(await step(session, 'expect-text "Harborview Grocer and Bakery"'));
+      expect(shown).toMatch(new RegExp(`^"Harborview Grocer and Bakery" is only partly on show in the main area, paragraph "Harborview Grocer and Bakery": a person sees "[^"]+"${esc(rest)}$`));
+      expect(shown).not.toContain('covered by <line>');
+      const gone = failed(await step(session, 'expect-no-text "Harborview Grocer and Bakery"'));
+      expect(gone).toMatch(new RegExp(`^"Harborview Grocer and Bakery" is still partly shown in the main area, paragraph "Harborview Grocer and Bakery" after 1 s \\(at [^)]*\\): a person sees "[^"]+"${esc(rest)}$`));
+    });
   });
 
   describe('words a person sees only in part', () => {

@@ -1506,7 +1506,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     }
     return null;
   };
-  type Cover = { state: 'clear' | 'hidden' | 'unsure'; by: Element | null; layer?: Layer; over?: boolean };
+  type Cover = { state: 'clear' | 'hidden' | 'unsure'; by: Element | null; layer?: Layer; over?: boolean; thin?: boolean };
   const CLEAR: Cover = { state: 'clear', by: null };
   const coveredBy = (paint: Paint, el: Element, target: Element, layer?: Layer): Cover => {
     const state = paint === 'opaque' && fadedBetween(el, target) === null ? 'hidden' : 'unsure';
@@ -1545,6 +1545,14 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       return coveredBy(paint, el, target);
     }
     return CLEAR;
+  };
+  const liesOver = (cover: Cover, x: number, y: number, target: Element, asName: boolean): boolean => {
+    const by = cover.by;
+    if (by === null) return false;
+    const hit = document.elementsFromPoint(x, y).some((el) => el === target || (asName && target.contains(el)));
+    const over = by === target || !hit ? null : target;
+    if (cover.layer !== undefined) return partAt(by, cover.layer === '::after' ? 'after' : 'before', x, y, over);
+    return partAt(by, 'own', x, y, over) && paintAt(by, x, y) === 'opaque';
   };
   const withPointers = <T>(look: () => T): T => {
     const force = document.createElement('style');
@@ -1796,6 +1804,12 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       }
       return lines;
     };
+    const sureOf = (cover: Cover, x: number, top: number, bottom: number): Cover => {
+      if (cover.state !== 'hidden') return cover;
+      const fifth = (bottom - top) / 5;
+      if (liesOver(cover, x, top + fifth, el, asName) && liesOver(cover, x, bottom - fifth, el, asName)) return cover;
+      return { ...cover, state: 'unsure', thin: true };
+    };
     const coversOf = (lines: Placed[][]): Array<Cover & { at: Placed }> =>
       withPointers(() => {
         const covers: Array<Cover & { at: Placed }> = [];
@@ -1803,11 +1817,13 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
           const boxes = line.map((p) => p.now as Box);
           const left = boxes[0].left;
           const right = boxes[boxes.length - 1].right;
-          const y = (Math.min(...boxes.map((b) => b.top)) + Math.max(...boxes.map((b) => b.bottom))) / 2;
+          const top = Math.min(...boxes.map((b) => b.top));
+          const bottom = Math.max(...boxes.map((b) => b.bottom));
+          const y = (top + bottom) / 2;
           const inset = Math.min(2, (right - left) / 4);
           for (const x of [left + inset, (left + right) / 2, right - inset]) {
             const at = line.find((p) => x <= (p.now as Box).right) ?? line[line.length - 1];
-            covers.push({ ...coverAt(x, y, el, asName), at });
+            covers.push({ ...sureOf(coverAt(x, y, el, asName), x, top, bottom), at });
           }
         }
         return covers;
@@ -1839,7 +1855,14 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       const glyphs = new Map<number, GlyphSeen>(keys.map((key) => [key, { seen: false, why: 'cut off' }]));
       for (const p of placed) glyphs.set(p.glyph.key, { seen: p.kind === 'whole', why: p.why });
       const coverName = (cover: Cover) => (cover.layer !== undefined ? `a layer that ${describe(cover.by as Element)} draws with ${cover.layer}` : describe(cover.by as Element));
-      const coverWhy = (cover: Cover) => (cover.state === 'hidden' ? `covered by ${coverName(cover)}` : cover.over === true ? `under ${coverName(cover)}` : `under something see-through (${coverName(cover)})`);
+      const coverWhy = (cover: Cover) =>
+        cover.thin === true
+          ? `under a line or edge of ${coverName(cover)}`
+          : cover.state === 'hidden'
+            ? `covered by ${coverName(cover)}`
+            : cover.over === true
+              ? `under ${coverName(cover)}`
+              : `under something see-through (${coverName(cover)})`;
       for (const cover of covers) if (cover.state !== 'clear') glyphs.set(cover.at.glyph.key, { seen: false, why: coverWhy(cover) });
       const shown = covers.some((c) => c.state === 'clear');
       const hiddenAt = covers.find((c) => c.state === 'hidden');
@@ -1853,7 +1876,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
             const mark = glyphs.get(p.glyph.key);
             if (mark === undefined || !mark.seen) continue;
             const box = p.now as Box;
-            const cover = coverAt((box.left + box.right) / 2, (box.top + box.bottom) / 2, el, asName);
+            const x = (box.left + box.right) / 2;
+            const cover = sureOf(coverAt(x, (box.top + box.bottom) / 2, el, asName), x, box.top, box.bottom);
             if (cover.state !== 'clear') glyphs.set(p.glyph.key, { seen: false, why: coverWhy(cover) });
           }
         });
@@ -1864,7 +1888,12 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
         return { state: 'hidden', reason: `it is ${why}`, partly: false, glyphs: new Map(keys.map((key) => [key, { seen: false, why }])) };
       }
       if (seeThrough !== undefined) {
-        const reason = seeThrough.over === true ? `${coverName(seeThrough)} is drawn over it, and the driver cannot tell what of it a person sees through that` : `something see-through is drawn over it (${coverName(seeThrough)})`;
+        const reason =
+          seeThrough.thin === true
+            ? `a line or edge of ${coverName(seeThrough)} is drawn through it, and the driver cannot tell what of it a person still reads`
+            : seeThrough.over === true
+              ? `${coverName(seeThrough)} is drawn over it, and the driver cannot tell what of it a person sees through that`
+              : `something see-through is drawn over it (${coverName(seeThrough)})`;
         return { state: 'unsure', reason, partly: false, glyphs };
       }
       if (!shown) return { state: 'unsure', reason: 'it could not be brought into the window to check what is drawn over it', partly: false, glyphs };
