@@ -270,3 +270,12 @@ describe('ScenariosPanel collapse under explore mode (W4 pref ratchet)', () => {
     expect(screen.getByText('Aggressive payoff')).toBeInTheDocument();
   });
 });
+
+describe('the scenario button keeps the name and its mark apart (v1.8.0 app-r7 A6)', () => {
+  it('the active scenario\'s text reads "Baseline active"; its name leaves the mark to aria-pressed', () => {
+    setup();
+    const button = screen.getByRole('button', { pressed: true });
+    expect(button).toHaveAccessibleName('Baseline Debt-free Jun 2029 · FI Apr 2042');
+    expect(button.textContent).toMatch(/^Baseline\sactiveDebt-free Jun 2029 · FI Apr 2042$/);
+  });
+});
