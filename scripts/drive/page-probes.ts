@@ -1,0 +1,1843 @@
+export const REGION_ATTR = 'data-cairn-drive-region';
+export const CLICKS_KEY = '__cairnDriveClicks';
+export const LAYER_ATTR = 'data-cairn-drive-layer';
+
+export interface LayerResult {
+  dialog: boolean;
+  modal: boolean;
+  name: string;
+  popups: number;
+}
+
+export function layerProbe(_scope: Element, attr: string): LayerResult {
+  for (const old of Array.from(document.querySelectorAll(`[${attr}]`))) old.removeAttribute(attr);
+  const shown = (el: Element): boolean => {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const check = (el as Element & { checkVisibility?: (o: object) => boolean }).checkVisibility;
+    return check ? check.call(el, { checkVisibilityCSS: true, visibilityProperty: true }) : true;
+  };
+  const hiddenFromReaders = (el: Element): boolean => el.closest('[aria-hidden="true"], [inert]') !== null;
+  const nameOf = (el: Element): string => {
+    const labelledBy = el.getAttribute('aria-labelledby');
+    const byId = labelledBy
+      ? labelledBy
+          .split(/\s+/)
+          .map((id) => document.getElementById(id)?.textContent ?? '')
+          .join(' ')
+      : '';
+    const heading = el.querySelector('h1, h2, h3, [role="heading"]')?.textContent ?? '';
+    return (el.getAttribute('aria-label') || byId || heading).replace(/\s+/g, ' ').trim();
+  };
+  const topOf = (el: Element): Element => {
+    let a = el;
+    while (a.parentElement !== null && a.parentElement !== document.body) a = a.parentElement;
+    return a;
+  };
+  const LAYERS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], dialog[open]';
+  const popupsOf = (dialog: Element): Element[] => {
+    const ids = Array.from(dialog.querySelectorAll('[aria-controls], [aria-owns]')).flatMap((el) =>
+      `${el.getAttribute('aria-controls') ?? ''} ${el.getAttribute('aria-owns') ?? ''}`.split(/\s+/).filter((id) => id !== ''),
+    );
+    const linked = ids.map((id) => document.getElementById(id)).filter((el): el is HTMLElement => el !== null);
+    const home = topOf(dialog);
+    const LATER = `${LAYERS}, [aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="log"]`;
+    const seenMessage = (el: Element) => {
+      const rect = el.getBoundingClientRect();
+      return el.matches(LAYERS) || (rect.width > 2 && rect.height > 2);
+    };
+    const later = Array.from(document.querySelectorAll(LATER)).filter(
+      (el) => topOf(el) !== home && (home.compareDocumentPosition(topOf(el)) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 && (el.parentElement?.closest(LATER) ?? null) === null && seenMessage(el),
+    );
+    return [...new Set([...linked, ...later])].filter((el) => !dialog.contains(el) && shown(el) && !hiddenFromReaders(el));
+  };
+  const SKIPPED = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'LINK', 'META']);
+  const LIVE = '[aria-live], [role="status"], [role="alert"], [role="log"]';
+  const outsideHidden = (dialog: Element, popups: readonly Element[]): boolean => {
+    let sawHidden = false;
+    const closed = (el: Element): boolean => {
+      if (SKIPPED.has(el.tagName) || el.matches(LIVE) || popups.includes(el) || !shown(el)) return true;
+      if (hiddenFromReaders(el)) {
+        sawHidden = true;
+        return true;
+      }
+      if (Array.from(el.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? '').trim() !== '')) return false;
+      const children = Array.from(el.children);
+      return children.length > 0 && children.every(closed);
+    };
+    for (let a: Element = dialog; a.parentElement !== null && a !== document.body; a = a.parentElement) {
+      for (const sibling of Array.from(a.parentElement.children)) if (sibling !== a && !closed(sibling)) return false;
+    }
+    return sawHidden;
+  };
+  const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')).filter((el) => shown(el) && el.getAttribute('data-state') !== 'closed');
+  if (dialogs.length === 0) return { dialog: false, modal: false, name: '', popups: 0 };
+  const verdicts = dialogs.map((dialog) => {
+    const popups = popupsOf(dialog);
+    const why =
+      dialog.getAttribute('aria-modal') === 'true'
+        ? 'it is marked aria-modal'
+        : dialog.getAttribute('role') === 'alertdialog'
+          ? 'it is an alert dialog'
+          : dialog.matches(':modal')
+            ? 'it was opened as a modal dialog'
+            : outsideHidden(dialog, popups)
+              ? 'the page outside it is hidden from assistive technology while it is open'
+              : '';
+    return { dialog, popups, why };
+  });
+  const modal = verdicts.filter((v) => v.why !== '').at(-1);
+  if (modal === undefined) {
+    const top = verdicts[verdicts.length - 1];
+    top.dialog.setAttribute(attr, 'dialog');
+    return { dialog: true, modal: false, name: nameOf(top.dialog), popups: 0 };
+  }
+  modal.dialog.setAttribute(attr, 'modal');
+  for (const popup of modal.popups) popup.setAttribute(attr, 'popup');
+  return { dialog: true, modal: true, name: nameOf(modal.dialog), popups: modal.popups.length };
+}
+
+export interface RegionArgs {
+  mode: 'mark' | 'describe';
+  name: string;
+  attr: string;
+  token: string;
+  layerAttr: string;
+}
+
+export type RegionResult =
+  | { status: 'one'; kind: string; label: string; how: 'exact' | 'any case' | 'start'; line: number; first: string }
+  | { status: 'none'; near: string[] }
+  | { status: 'many'; candidates: string[] }
+  | { status: 'described'; text: string | null };
+
+export function regionProbe(target: Element, args: RegionArgs): RegionResult {
+  const norm = (text: string | null | undefined): string => (text ?? '').replace(/\s+/g, ' ').trim();
+  const clip = (text: string, max = 60): string => (text.length > max ? `${text.slice(0, max - 3)}...` : text);
+  const shown = (el: Element): boolean => {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const check = (el as Element & { checkVisibility?: (o: object) => boolean }).checkVisibility;
+    return check ? check.call(el, { checkVisibilityCSS: true, visibilityProperty: true }) : true;
+  };
+  const CONTROLS =
+    'input,select,textarea,button,a,img,svg,canvas,video,label,[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="switch"],[role="combobox"],[role="tab"],[role="option"],[role="menuitem"],[role="slider"],[role="spinbutton"],[role="textbox"],[role="status"]';
+  const kindOf = (el: Element): string | null => {
+    const role = el.getAttribute('role');
+    const tag = el.tagName.toLowerCase();
+    if (role === 'dialog' || role === 'alertdialog' || tag === 'dialog') return 'dialog';
+    if (role === 'row' || (tag === 'tr' && role === null)) return 'row';
+    if (role === 'listitem' || (tag === 'li' && role === null)) return 'list item';
+    if (role === 'region' || (tag === 'section' && role === null)) return 'section';
+    if (role === 'article' || (tag === 'article' && role === null)) return 'article';
+    if (role === 'navigation' || (tag === 'nav' && role === null)) return 'navigation';
+    if (role === 'form' || (tag === 'form' && role === null)) return 'form';
+    if (role === 'group' || (tag === 'fieldset' && role === null)) return 'group';
+    if (tag === 'details') return 'details';
+    if (role === 'tabpanel') return 'tab panel';
+    if (role === 'table' || role === 'grid' || (tag === 'table' && role === null)) return 'table';
+    if (role === 'list' || ((tag === 'ul' || tag === 'ol') && role === null)) return 'list';
+    if (role === 'alert') return 'alert';
+    if (el.matches(CONTROLS) || tag === 'body' || tag === 'html' || tag === 'main') return null;
+    const style = getComputedStyle(el);
+    const boxed = (['Top', 'Right', 'Bottom', 'Left'] as const).every((side) => {
+      const width = parseFloat(style.getPropertyValue(`border-${side.toLowerCase()}-width`));
+      const kind = style.getPropertyValue(`border-${side.toLowerCase()}-style`);
+      return width > 0 && kind !== 'none' && kind !== 'hidden';
+    });
+    return boxed || ringed(style.boxShadow) ? 'card' : null;
+  };
+  function ringed(shadow: string): boolean {
+    if (shadow === '' || shadow === 'none') return false;
+    const layers: string[] = [];
+    let depth = 0;
+    let current = '';
+    for (const ch of shadow) {
+      if (ch === '(') depth += 1;
+      if (ch === ')') depth -= 1;
+      if (ch === ',' && depth === 0) {
+        layers.push(current);
+        current = '';
+      } else current += ch;
+    }
+    layers.push(current);
+    return layers.some((layer) => {
+      const color = layer.match(/(rgba?|hsla?|oklch|oklab|lab|lch|color)\([^)]*\)|#[0-9a-f]{3,8}\b|\b[a-z]+\b(?<!inset|px)/i)?.[0] ?? '';
+      const alpha = color.match(/^rgba\([^)]*,\s*([\d.]+)\)$/i)?.[1] ?? color.match(/\/\s*([\d.]+%?)\s*\)$/)?.[1];
+      if (color.toLowerCase() === 'transparent' || (alpha !== undefined && parseFloat(alpha) === 0)) return false;
+      const lengths = (layer.replace(color, '').match(/-?[\d.]+px/g) ?? []).map(parseFloat);
+      if (lengths.length < 4) return false;
+      const [x, y, blur, spread] = lengths;
+      return x === 0 && y === 0 && blur === 0 && spread >= 1;
+    });
+  }
+  const ownName = (el: Element, kind: string): string => {
+    const label = norm(el.getAttribute('aria-label'));
+    if (label !== '') return label;
+    const by = el.getAttribute('aria-labelledby');
+    if (by) {
+      const text = norm(by.split(/\s+/).map((id) => document.getElementById(id)?.textContent ?? '').join(' '));
+      if (text !== '') return text;
+    }
+    const tag = el.tagName.toLowerCase();
+    const own =
+      tag === 'fieldset'
+        ? el.querySelector(':scope > legend')
+        : tag === 'details'
+          ? el.querySelector(':scope > summary')
+          : tag === 'table'
+            ? el.querySelector(':scope > caption')
+            : kind === 'dialog'
+              ? el.querySelector('h1, h2, h3, [role="heading"]')
+              : null;
+    return own ? norm(own.textContent) : '';
+  };
+  const BLOCKISH = /^(block|flex|grid|list-item|table|table-row|table-cell|table-caption|flow-root)$/;
+  const linesOf = (el: Element): string[] => {
+    const lines: string[] = [];
+    let current = '';
+    const flush = () => {
+      const text = norm(current);
+      if (text !== '') lines.push(text);
+      current = '';
+    };
+    const walk = (node: Node): void => {
+      if (lines.length >= 3) return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        current += node.textContent ?? '';
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const element = node as Element;
+      const tag = element.tagName.toLowerCase();
+      if (element.getAttribute('aria-hidden') === 'true' || tag === 'script' || tag === 'style' || tag === 'template') return;
+      const check = (element as Element & { checkVisibility?: (o: object) => boolean }).checkVisibility;
+      if (check && !check.call(element, { checkVisibilityCSS: true, visibilityProperty: true })) return;
+      const block = tag === 'br' || BLOCKISH.test(getComputedStyle(element).display);
+      if (block) flush();
+      if (tag === 'select') {
+        current += ` ${(element as HTMLSelectElement).selectedOptions[0]?.textContent ?? ''} `;
+      } else if (tag === 'textarea' || (tag === 'input' && !['checkbox', 'radio', 'file', 'hidden', 'button', 'submit', 'reset', 'image'].includes((element as HTMLInputElement).type))) {
+        current += ` ${(element as HTMLInputElement).value} `;
+      } else {
+        for (const child of Array.from(element.childNodes)) walk(child);
+      }
+      if (block) flush();
+    };
+    for (const child of Array.from(el.childNodes)) walk(child);
+    flush();
+    return lines.slice(0, 3);
+  };
+  const nth = (n: number) => (n === 1 ? '1st' : n === 2 ? '2nd' : n === 3 ? '3rd' : `${n}th`);
+
+  if (args.mode === 'describe') {
+    let holder = target.parentElement;
+    while (holder && holder !== document.body) {
+      const kind = shown(holder) ? kindOf(holder) : null;
+      if (kind !== null) {
+        const name = ownName(holder, kind) || linesOf(holder)[0] || '';
+        if (name !== '') return { status: 'described', text: `${kind} "${clip(name, 50)}"` };
+      }
+      holder = holder.parentElement;
+    }
+    return { status: 'described', text: null };
+  }
+
+  for (const old of Array.from(document.querySelectorAll(`[${args.attr}]`))) old.removeAttribute(args.attr);
+  const root = document.querySelector(`[${args.layerAttr}="modal"]`) ?? document.body;
+  const wanted = norm(args.name);
+  const low = wanted.toLowerCase();
+  const tierOf = (label: string): number => {
+    if (label === wanted) return 0;
+    const l = label.toLowerCase();
+    if (l === low) return 1;
+    if (l.startsWith(low) && !/[a-z0-9]/i.test(l.charAt(low.length))) return 2;
+    return -1;
+  };
+
+  interface Match {
+    el: Element;
+    kind: string;
+    tier: number;
+    line: number;
+    label: string;
+    first: string;
+    shortName: string;
+    matchedLine?: string;
+  }
+  const all: Array<{ el: Element; kind: string; name: string; lines: string[] }> = [];
+  for (const el of [root, ...Array.from(root.querySelectorAll('*'))]) {
+    if (el === document.body) continue;
+    const kind = kindOf(el);
+    if (kind === null || !shown(el)) continue;
+    all.push({ el, kind, name: ownName(el, kind), lines: linesOf(el) });
+  }
+  const matches: Match[] = [];
+  const LATER_LINES = ['card', 'row', 'list item'];
+  for (const candidate of all) {
+    const lines = LATER_LINES.includes(candidate.kind) ? candidate.lines : candidate.lines.slice(0, 1);
+    const labels: Array<[string, number]> = [
+      ...(candidate.name !== '' ? [[candidate.name, 0] as [string, number]] : []),
+      ...lines.map((line, i) => [line, i + 1] as [string, number]),
+      ...(candidate.lines.length > 1 ? [[candidate.lines.join(' '), 1] as [string, number]] : []),
+    ];
+    let best: Match | null = null;
+    for (const [label, line] of labels) {
+      const tier = tierOf(label);
+      if (tier < 0) continue;
+      if (best === null || tier < best.tier || (tier === best.tier && line < best.line)) {
+        best = {
+          el: candidate.el,
+          kind: candidate.kind,
+          tier,
+          line,
+          label,
+          first: candidate.lines[0] ?? '',
+          shortName: candidate.name || candidate.lines[0] || '',
+        };
+        if (line > 1) best.label = candidate.lines[0] ?? label;
+        if (line > 1) best.matchedLine = label;
+      }
+    }
+    if (best !== null) matches.push(best);
+  }
+  const holds = (outer: Match, inner: Match) => outer.el !== inner.el && outer.el.contains(inner.el);
+  const HEADED = ['section', 'article', 'dialog', 'form', 'group', 'details', 'navigation', 'tab panel'];
+  const isHeader = (outer: Match, inner: Match) =>
+    holds(outer, inner) && HEADED.includes(outer.kind) && (inner.kind === 'card' || inner.kind === 'alert') && outer.first !== '' && outer.first === inner.first;
+  let kept = matches.filter((inner) => !matches.some((outer) => isHeader(outer, inner)));
+  kept = kept.filter((outer) => !kept.some((inner) => holds(outer, inner) && (outer.line > 1 || inner.tier <= outer.tier)));
+  if (kept.length > 0) {
+    const tier = Math.min(...kept.map((m) => m.tier));
+    kept = kept.filter((m) => m.tier === tier);
+    const line = Math.min(...kept.map((m) => m.line));
+    kept = kept.filter((m) => m.line === line);
+  }
+  const describe = (m: Match): string =>
+    `${m.kind} "${clip(m.label)}"${m.line > 1 ? ` (matched on its ${nth(m.line)} line "${clip(m.matchedLine ?? '', 50)}")` : ''}`;
+  if (kept.length === 1) {
+    const [only] = kept;
+    only.el.setAttribute(args.attr, args.token);
+    return { status: 'one', kind: only.kind, label: only.label, how: (['exact', 'any case', 'start'] as const)[only.tier], line: only.line, first: only.matchedLine ?? only.first };
+  }
+  if (kept.length > 1) return { status: 'many', candidates: kept.slice(0, 8).map(describe) };
+  const words = low.split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+  const near: string[] = [];
+  for (const candidate of all) {
+    const name = candidate.name || candidate.lines[0] || '';
+    const text = [candidate.name, ...candidate.lines].join(' ').toLowerCase();
+    if (name === '' || !words.some((w) => text.includes(w))) continue;
+    const entry = `${candidate.kind} "${clip(name, 50)}"`;
+    if (!near.includes(entry)) near.push(entry);
+    if (near.length >= 8) break;
+  }
+  return { status: 'none', near };
+}
+
+export interface SidewaysFinding {
+  what: string;
+  px: number;
+}
+
+export interface SidewaysBox {
+  where: string;
+  px: number;
+  worst: SidewaysFinding | null;
+}
+
+export interface PartialField {
+  what: string;
+  px: number;
+  value: string;
+  axis: 'right' | 'bottom';
+}
+
+export interface SidewaysResult {
+  width: number;
+  scrollers: SidewaysBox[];
+  clipped: SidewaysBox[];
+  cutOff: SidewaysFinding[];
+  inner: SidewaysFinding[];
+  checked: string[];
+}
+
+export function partialFieldsIn(scope: Element): { checked: number; partial: PartialField[] } {
+  const norm = (text: string | null | undefined): string => (text ?? '').replace(/\s+/g, ' ').trim();
+  const clip = (text: string, max = 40): string => (text.length > max ? `${text.slice(0, max - 3)}...` : text);
+  const TEXT_TYPES = ['', 'text', 'search', 'email', 'url', 'tel', 'password', 'number'];
+  const fields = Array.from(scope.querySelectorAll('input, textarea')).filter((el) => {
+    if (el instanceof HTMLInputElement && !TEXT_TYPES.includes(el.type.toLowerCase())) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 1 || rect.height <= 1) return false;
+    const check = (el as Element & { checkVisibility?: (o: object) => boolean }).checkVisibility;
+    return check ? check.call(el, { checkVisibilityCSS: true, visibilityProperty: true }) : true;
+  }) as Array<HTMLInputElement | HTMLTextAreaElement>;
+  const nameOf = (el: HTMLInputElement | HTMLTextAreaElement): string => {
+    const byId = (el.getAttribute('aria-labelledby') ?? '')
+      .split(/\s+/)
+      .map((id) => (id === '' ? '' : (document.getElementById(id)?.textContent ?? '')))
+      .join(' ');
+    const label = norm(el.getAttribute('aria-label')) || norm(byId) || norm(Array.from(el.labels ?? []).map((l) => Array.from(l.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(' ')).join(' ')) || norm(el.getAttribute('placeholder')) || norm(el.getAttribute('name'));
+    return label !== '' ? `textbox "${clip(label)}"` : 'a textbox with no name';
+  };
+  const partial: PartialField[] = [];
+  for (const el of fields) {
+    const across = Math.round(el.scrollWidth - el.clientWidth);
+    const down = el instanceof HTMLTextAreaElement ? Math.round(el.scrollHeight - el.clientHeight) : 0;
+    if (across > 1) partial.push({ what: nameOf(el), px: across, value: clip(el.value), axis: 'right' });
+    else if (down > 1) partial.push({ what: nameOf(el), px: down, value: clip(el.value), axis: 'bottom' });
+  }
+  return { checked: fields.length, partial };
+}
+
+export function sidewaysProbe(): SidewaysResult {
+  const norm = (text: string | null | undefined): string => (text ?? '').replace(/\s+/g, ' ').trim();
+  const clip = (text: string, max = 40): string => (text.length > max ? `${text.slice(0, max - 3)}...` : text);
+  const implicit: Record<string, string> = {
+    a: 'link',
+    button: 'button',
+    table: 'table',
+    img: 'img',
+    input: 'textbox',
+    select: 'combobox',
+    textarea: 'textbox',
+    nav: 'navigation',
+    ul: 'list',
+    ol: 'list',
+    li: 'listitem',
+    dialog: 'dialog',
+    h1: 'heading',
+    h2: 'heading',
+    h3: 'heading',
+    h4: 'heading',
+    h5: 'heading',
+    h6: 'heading',
+  };
+  const describe = (el: Element): string => {
+    const tag = el.tagName.toLowerCase();
+    const role = el.getAttribute('role') ?? implicit[tag] ?? null;
+    const name = norm(el.getAttribute('aria-label')) || clip(norm((el as HTMLElement).innerText ?? el.textContent));
+    if (role !== null) return name !== '' ? `${role} "${name}"` : role;
+    return name !== '' ? `<${tag}> "${name}"` : `<${tag}>`;
+  };
+  const styles = new Map<Element, CSSStyleDeclaration>();
+  const styleOf = (el: Element): CSSStyleDeclaration => {
+    let style = styles.get(el);
+    if (style === undefined) {
+      style = getComputedStyle(el);
+      styles.set(el, style);
+    }
+    return style;
+  };
+  const visible = (el: Element): boolean => {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 1 || rect.height <= 1) return false;
+    const check = (el as Element & { checkVisibility?: (o: object) => boolean }).checkVisibility;
+    return check ? check.call(el, { checkVisibilityCSS: true, visibilityProperty: true, checkOpacity: true, opacityProperty: true }) : true;
+  };
+  const scrollsSideways = (el: Element): boolean => {
+    const overflow = styleOf(el).overflowX;
+    return (overflow === 'auto' || overflow === 'scroll') && el.scrollWidth - el.clientWidth > 1;
+  };
+  const clientRight = (el: Element): number => el.getBoundingClientRect().left + el.clientLeft + el.clientWidth;
+  const width = document.documentElement.clientWidth;
+  const scrolling = document.scrollingElement ?? document.documentElement;
+  const strict: Array<{ el: Element; where: string }> = [];
+  const viewportOverflow = (() => {
+    const html = styleOf(document.documentElement).overflowX;
+    return html === 'visible' ? styleOf(document.body).overflowX : html;
+  })();
+  const pageScrolls = scrolling.scrollWidth - scrolling.clientWidth > 1 && viewportOverflow !== 'hidden' && viewportOverflow !== 'clip';
+  const checked = ['the page'];
+  for (const main of Array.from(document.querySelectorAll('main, [role="main"]')).filter(visible)) {
+    strict.push({ el: main, where: 'the main area' });
+    checked.push('the main area');
+  }
+  for (const dialog of Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')).filter(visible)) {
+    const name = norm(dialog.getAttribute('aria-label')) || norm(dialog.querySelector('h1, h2, h3, [role="heading"]')?.textContent);
+    const where = name !== '' ? `dialog "${clip(name)}"` : 'the open dialog';
+    strict.push({ el: dialog, where });
+    checked.push(where);
+  }
+  const strictSet = new Set(strict.map((s) => s.el));
+  const elements = Array.from(document.body.querySelectorAll('*')).filter(visible);
+  const shownSet = new Set<Element>(elements);
+
+  const worstIn = (container: Element | null, edge: number, scrollLeft: number): SidewaysFinding | null => {
+    let worst: SidewaysFinding | null = null;
+    for (const el of elements) {
+      if (container !== null && !container.contains(el)) continue;
+      if (el === container) continue;
+      let right = el.getBoundingClientRect().right + scrollLeft;
+      let skip = false;
+      let holder = el.parentElement;
+      while (holder && holder !== container && holder !== document.body) {
+        if (scrollsSideways(holder)) {
+          skip = true;
+          break;
+        }
+        const overflow = styleOf(holder).overflowX;
+        if (overflow === 'hidden' || overflow === 'clip') right = Math.min(right, clientRight(holder) + scrollLeft);
+        holder = holder.parentElement;
+      }
+      if (skip) continue;
+      const px = Math.round(right - edge);
+      if (px > 1 && (worst === null || px > worst.px)) worst = { what: describe(el), px };
+    }
+    return worst;
+  };
+
+  const widest = (): SidewaysFinding | null => {
+    let best: SidewaysFinding | null = null;
+    for (const el of Array.from(document.body.querySelectorAll('*'))) {
+      const px = Math.round(el.getBoundingClientRect().right + scrolling.scrollLeft - width);
+      if (px > 1 && (best === null || px > best.px)) best = { what: `${describe(el)}${shownSet.has(el) ? '' : ' (not visible)'} sets the page width`, px };
+    }
+    return best;
+  };
+  const scrollers: SidewaysBox[] = [];
+  const clipped: SidewaysBox[] = [];
+  if (pageScrolls) {
+    scrollers.push({ where: 'the page', px: Math.round(scrolling.scrollWidth - scrolling.clientWidth), worst: worstIn(null, width, scrolling.scrollLeft) ?? widest() });
+  }
+  for (const { el, where } of strict) {
+    const hidden = Math.round(el.scrollWidth - el.clientWidth);
+    if (hidden <= 1) continue;
+    const overflow = styleOf(el).overflowX;
+    if (overflow === 'auto' || overflow === 'scroll') scrollers.push({ where, px: hidden, worst: worstIn(el, clientRight(el), el.scrollLeft) });
+    else if (overflow === 'hidden' || overflow === 'clip') clipped.push({ where, px: hidden, worst: worstIn(el, clientRight(el), el.scrollLeft) });
+  }
+  const fieldSet = new Set<Element>(Array.from(document.querySelectorAll('input, textarea')));
+  for (const el of elements) {
+    if (strictSet.has(el) || fieldSet.has(el)) continue;
+    const style = styleOf(el);
+    if (style.overflowX !== 'hidden' && style.overflowX !== 'clip') continue;
+    if (style.textOverflow === 'ellipsis' || el.clientWidth <= 2 || el.clientHeight <= 2) continue;
+    const hidden = Math.round(el.scrollWidth - el.clientWidth);
+    if (hidden <= 1) continue;
+    if (clipped.length < 12) clipped.push({ where: describe(el), px: hidden, worst: worstIn(el, clientRight(el), el.scrollLeft) });
+  }
+
+  const cutOff: SidewaysFinding[] = [];
+  const inner = new Map<Element, SidewaysFinding>();
+  for (const el of elements) {
+    const own = el.getBoundingClientRect();
+    let right = own.right;
+    let skip = false;
+    if (styleOf(el).position !== 'fixed') {
+      let holder = el.parentElement;
+      while (holder && holder !== document.body && holder !== document.documentElement) {
+        if (scrollsSideways(holder)) {
+          if (!strictSet.has(holder) && !inner.has(holder)) {
+            inner.set(holder, { what: describe(holder), px: Math.round(holder.scrollWidth - holder.clientWidth) });
+          }
+          skip = true;
+          break;
+        }
+        const overflow = styleOf(holder).overflowX;
+        if (overflow === 'hidden' || overflow === 'clip') {
+          const edge = clientRight(holder);
+          if (edge < width - 1) right = Math.min(right, edge);
+        }
+        if (styleOf(holder).position === 'fixed') break;
+        holder = holder.parentElement;
+      }
+    }
+    if (skip) continue;
+    const px = Math.round(right - width);
+    if (px > 1) cutOff.push({ what: describe(el), px });
+  }
+  const textWalker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = textWalker.nextNode(); node !== null; node = textWalker.nextNode()) {
+    if (norm(node.textContent) === '' || node.parentElement === null || !shownSet.has(node.parentElement)) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const rect = range.getBoundingClientRect();
+    if (rect.width <= 1 || rect.right - width <= 1) continue;
+    let right = rect.right;
+    let skip = false;
+    let holder: Element | null = node.parentElement;
+    while (holder && holder !== document.body && holder !== document.documentElement) {
+      if (scrollsSideways(holder)) {
+        skip = true;
+        break;
+      }
+      const overflow = styleOf(holder).overflowX;
+      if (overflow === 'hidden' || overflow === 'clip') {
+        const edge = clientRight(holder);
+        if (edge < width - 1) right = Math.min(right, edge);
+      }
+      if (styleOf(holder).position === 'fixed') break;
+      holder = holder.parentElement;
+    }
+    if (skip) continue;
+    const px = Math.round(right - width);
+    if (px > 1) cutOff.push({ what: `text "${clip(norm(node.textContent))}" in ${describe(node.parentElement)}`, px });
+  }
+  cutOff.sort((a, b) => b.px - a.px);
+  return { width, scrollers, clipped, cutOff, inner: [...inner.values()], checked };
+}
+
+export interface ContrastPiece {
+  text: string;
+  ratio: number;
+  needed: number;
+  large: boolean;
+  fontPx: number;
+  weight: number;
+  fg: string;
+  bg: string;
+  line: number;
+  at: 'left end' | 'middle' | 'right end';
+  opacity: number;
+  node: number;
+}
+
+export type ContrastResult = { status: 'measured'; pieces: ContrastPiece[]; points: number; lines: number } | { status: 'unmeasurable'; reason: string };
+
+export function contrastProbe(target: Element, args: { needle: string; ratio: number | null; styleId: string }): ContrastResult {
+  const norm = (text: string | null | undefined): string => (text ?? '').replace(/\s+/g, ' ').trim();
+  const clip = (text: string, max = 40): string => (text.length > max ? `${text.slice(0, max - 3)}...` : text);
+  const describe = (el: Element): string => {
+    const tag = el.tagName.toLowerCase();
+    const role = el.getAttribute('role');
+    const name = norm(el.getAttribute('aria-label')) || clip(norm((el as HTMLElement).innerText ?? el.textContent));
+    return `${role ?? `<${tag}>`}${name !== '' ? ` "${name}"` : ''}`;
+  };
+  const canvas = document.createElement('canvas');
+  canvas.width = 1;
+  canvas.height = 1;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (ctx === null) return { status: 'unmeasurable', reason: 'the browser gave no 2D canvas to read colours with' };
+  type Rgba = [number, number, number, number];
+  const paint = (color: string): Rgba => {
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = '#000000';
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 1, 1);
+    const data = ctx.getImageData(0, 0, 1, 1).data;
+    return [data[0] / 255, data[1] / 255, data[2] / 255, data[3] / 255];
+  };
+  const over = (top: Rgba, bottom: Rgba): Rgba => {
+    const alpha = top[3] + bottom[3] * (1 - top[3]);
+    if (alpha === 0) return [0, 0, 0, 0];
+    const mix = (i: number) => (top[i] * top[3] + bottom[i] * bottom[3] * (1 - top[3])) / alpha;
+    return [mix(0), mix(1), mix(2), alpha];
+  };
+  const bytes = (color: Rgba): number[] => color.slice(0, 3).map((c) => Math.round(c * 255));
+  const hex = (rgb: number[]) => `#${rgb.map((n) => n.toString(16).padStart(2, '0')).join('')}`;
+  const luminance = ([r, g, b]: number[]) => {
+    const channel = (value: number) => {
+      const c = value / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+  };
+  const nodes: Text[] = [];
+  const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if (norm(node.textContent) !== '') nodes.push(node as Text);
+  }
+  const chars: Array<{ ch: string; node: Text; offset: number; size: number }> = [];
+  for (const node of nodes) {
+    let offset = 0;
+    for (const ch of node.textContent ?? '') {
+      const space = /\s/.test(ch);
+      const size = ch.length;
+      if (!(space && (chars.length === 0 || chars[chars.length - 1].ch === ' '))) chars.push({ ch: space ? ' ' : ch, node, offset, size });
+      offset += size;
+    }
+  }
+  const haystack = chars.map((c) => c.ch.toLowerCase()).join('');
+  const needle = norm(args.needle).toLowerCase();
+  const at = haystack.indexOf(needle);
+  if (at < 0) return { status: 'unmeasurable', reason: `"${args.needle}" is not drawn as text here (it may be only an accessible label)` };
+  const spans = new Map<Text, { start: number; end: number }>();
+  for (const c of chars.slice(at, at + needle.length)) {
+    if (c.ch === ' ') continue;
+    const span = spans.get(c.node);
+    spans.set(c.node, span === undefined ? { start: c.offset, end: c.offset + c.size } : { start: Math.min(span.start, c.offset), end: Math.max(span.end, c.offset + c.size) });
+  }
+  const lineTops: number[] = [];
+  const lineOf = (top: number): number => {
+    let index = lineTops.findIndex((t) => Math.abs(t - top) < 2);
+    if (index < 0) {
+      lineTops.push(top);
+      lineTops.sort((a, b) => a - b);
+      index = lineTops.findIndex((t) => Math.abs(t - top) < 2);
+    }
+    return index;
+  };
+  const samples: Array<{ node: Text; order: number; host: Element; x: number; y: number; top: number; at: ContrastPiece['at'] }> = [];
+  let order = -1;
+  for (const [node, span] of spans) {
+    order += 1;
+    const host = node.parentElement;
+    if (host === null) continue;
+    const range = document.createRange();
+    range.setStart(node, span.start);
+    range.setEnd(node, span.end);
+    for (const rect of Array.from(range.getClientRects())) {
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      const y = rect.top + rect.height / 2;
+      const inset = Math.min(2, rect.width / 4);
+      const spots: Array<[number, ContrastPiece['at']]> =
+        rect.width < 8 ? [[rect.left + rect.width / 2, 'middle']] : [[rect.left + inset, 'left end'], [rect.left + rect.width / 2, 'middle'], [rect.right - inset, 'right end']];
+      for (const [x, spot] of spots) samples.push({ node, order, host, x, y, top: rect.top, at: spot });
+      lineOf(rect.top);
+    }
+  }
+  const where = (sample: { top: number; at: string }) => `at the ${sample.at} of line ${lineOf(sample.top) + 1}`;
+  const pieces: ContrastPiece[] = [];
+  for (const sample of samples) {
+    const { node, host, x, y } = sample;
+    const label = `"${clip(norm(node.textContent))}" ${where(sample)}`;
+    if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) {
+      return { status: 'unmeasurable', reason: `${label} is outside the window, so what is drawn behind it cannot be read` };
+    }
+    const force = document.createElement('style');
+    force.id = args.styleId;
+    force.textContent = '* { pointer-events: auto !important; }';
+    document.head.appendChild(force);
+    const stack = document.elementsFromPoint(x, y);
+    force.remove();
+    const top = stack[0];
+    if (top !== host) {
+      return { status: 'unmeasurable', reason: `something is drawn over ${label}: ${top ? describe(top) : 'nothing at all'}` };
+    }
+    const faded: Array<{ el: Element; opacity: number }> = [];
+    for (let el: Element | null = host; el !== null; el = el.parentElement) {
+      const opacity = parseFloat(getComputedStyle(el).opacity);
+      if (opacity < 1) faded.unshift({ el, opacity });
+    }
+    const depthOf = (el: Element) => faded.filter((f) => f.el === el || f.el.contains(el)).length;
+    const layers: Array<{ color: Rgba; depth: number }> = [];
+    let opaque = false;
+    for (const el of stack) {
+      const style = getComputedStyle(el);
+      if (el !== host && !el.contains(host)) {
+        for (let a: Element | null = el; a !== null && !a.contains(host); a = a.parentElement) {
+          const layerOpacity = parseFloat(getComputedStyle(a).opacity);
+          if (layerOpacity < 1) return { status: 'unmeasurable', reason: `a layer behind the text (${describe(a)}) is drawn at ${Math.round(layerOpacity * 100)}% opacity` };
+        }
+      }
+      const tag = el.tagName.toLowerCase();
+      if (['img', 'video', 'canvas', 'iframe', 'picture'].includes(tag) || (tag === 'svg' && !el.contains(host))) {
+        return { status: 'unmeasurable', reason: `an image (${describe(el)}) is drawn behind the text` };
+      }
+      if (style.backgroundImage !== 'none') {
+        return { status: 'unmeasurable', reason: `the text sits on an image or gradient (background-image on ${describe(el)})` };
+      }
+      if (style.filter !== 'none' || style.mixBlendMode !== 'normal' || (style.backdropFilter ?? 'none') !== 'none') {
+        return { status: 'unmeasurable', reason: `a filter or blend mode on ${describe(el)} changes the colours` };
+      }
+      for (const pseudo of ['::before', '::after']) {
+        const decoration = getComputedStyle(el, pseudo);
+        if (decoration.content !== 'none' && decoration.content !== 'normal' && (decoration.backgroundImage !== 'none' || paint(decoration.backgroundColor)[3] > 0)) {
+          return { status: 'unmeasurable', reason: `a decorative layer (${pseudo} on ${describe(el)}) may be drawn behind the text` };
+        }
+      }
+      const color = paint(style.backgroundColor);
+      if (color[3] === 0) continue;
+      const depth = depthOf(el);
+      layers.push({ color, depth });
+      if (color[3] === 1 && depth === 0) {
+        opaque = true;
+        break;
+      }
+    }
+    if (!opaque) {
+      return { status: 'unmeasurable', reason: 'nothing opaque is drawn behind the text outside a faded box, so its background depends on the browser' };
+    }
+    const hostStyle = getComputedStyle(host);
+    const fill = paint(hostStyle.getPropertyValue('-webkit-text-fill-color') || hostStyle.color);
+    if (fill[3] === 0) return { status: 'unmeasurable', reason: `the text in ${describe(host)} is transparent (it may be painted with a background clip)` };
+    const render = (depth: number, items: Array<{ color: Rgba; depth: number }>): Rgba => {
+      let result: Rgba = [0, 0, 0, 0];
+      let i = 0;
+      while (i < items.length) {
+        if (items[i].depth === depth) {
+          result = over(items[i].color, result);
+          i += 1;
+          continue;
+        }
+        let j = i;
+        while (j < items.length && items[j].depth > depth) j += 1;
+        const inner = render(depth + 1, items.slice(i, j));
+        result = over([inner[0], inner[1], inner[2], inner[3] * faded[depth].opacity], result);
+        i = j;
+      }
+      return result;
+    };
+    const bottomUp = [...layers].reverse();
+    const background = bytes(render(0, bottomUp));
+    const foreground = bytes(render(0, [...bottomUp, { color: fill, depth: faded.length }]));
+    const lighter = Math.max(luminance(foreground), luminance(background));
+    const darker = Math.min(luminance(foreground), luminance(background));
+    const ratio = (lighter + 0.05) / (darker + 0.05);
+    const fontPx = parseFloat(hostStyle.fontSize);
+    const weight = parseInt(hostStyle.fontWeight, 10) || 400;
+    const large = fontPx >= 24 || (fontPx >= 18.66 && weight >= 700);
+    pieces.push({
+      text: clip(norm(node.textContent), 50),
+      ratio,
+      needed: args.ratio ?? (large ? 3 : 4.5),
+      large,
+      fontPx,
+      weight,
+      fg: hex(foreground),
+      bg: hex(background),
+      line: lineOf(sample.top) + 1,
+      at: sample.at,
+      opacity: faded.reduce((product, f) => product * f.opacity, 1),
+      node: sample.order,
+    });
+  }
+  if (pieces.length === 0) return { status: 'unmeasurable', reason: `"${args.needle}" takes up no space on screen` };
+  return { status: 'measured', pieces, points: pieces.length, lines: lineTops.length };
+}
+
+export interface Extent {
+  viewport: { width: number; height: number };
+  documentHeight: number;
+  sideways: number;
+  scrollers: Array<{ what: string; hidden: number; clientHeight: number; scrollHeight: number }>;
+  sidewaysInside: Array<{ what: string; hidden: number }>;
+}
+
+export function extentProbe(): Extent {
+  const norm = (text: string | null | undefined): string => (text ?? '').replace(/\s+/g, ' ').trim();
+  const clip = (text: string, max = 40): string => (text.length > max ? `${text.slice(0, max - 3)}...` : text);
+  const describe = (el: Element): string => {
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'main' || el.getAttribute('role') === 'main') return 'the main area';
+    const role = el.getAttribute('role');
+    const name = norm(el.getAttribute('aria-label')) || clip(norm((el as HTMLElement).innerText ?? '').split(' ').slice(0, 6).join(' '));
+    return `${role ?? `<${tag}>`}${name !== '' ? ` "${name}"` : ''}`;
+  };
+  const scrollers: Extent['scrollers'] = [];
+  const sidewaysInside: Extent['sidewaysInside'] = [];
+  for (const el of Array.from(document.body.querySelectorAll('*'))) {
+    const style = getComputedStyle(el);
+    const across = el.scrollWidth - el.clientWidth;
+    if ((style.overflowX === 'auto' || style.overflowX === 'scroll') && across > 1 && el.clientWidth > 0 && !el.matches('main, [role="main"]')) {
+      const visibleAcross = (el as Element & { checkVisibility?: (o: object) => boolean }).checkVisibility;
+      if (!visibleAcross || visibleAcross.call(el, { checkVisibilityCSS: true, visibilityProperty: true })) sidewaysInside.push({ what: describe(el), hidden: across });
+    }
+    if (style.overflowY !== 'auto' && style.overflowY !== 'scroll') continue;
+    const hidden = el.scrollHeight - el.clientHeight;
+    if (hidden <= 2 || el.clientHeight <= 0) continue;
+    const check = (el as Element & { checkVisibility?: (o: object) => boolean }).checkVisibility;
+    if (check && !check.call(el, { checkVisibilityCSS: true, visibilityProperty: true })) continue;
+    scrollers.push({ what: describe(el), hidden, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight });
+  }
+  const scrolling = document.scrollingElement ?? document.documentElement;
+  const sideways = Math.max(
+    scrolling.scrollWidth - scrolling.clientWidth,
+    ...Array.from(document.querySelectorAll('main, [role="main"]')).map((main) => main.scrollWidth - main.clientWidth),
+  );
+  return { viewport: { width: window.innerWidth, height: window.innerHeight }, documentHeight: scrolling.scrollHeight, sideways, scrollers, sidewaysInside };
+}
+
+export interface ClickRecord {
+  landed: number;
+  refused: number;
+  elsewhere: string[];
+  gone: boolean;
+  disabledNow: boolean;
+  covered: string | null;
+}
+
+export function armClicks(target: Element, key: string): void {
+  const describe = (el: Element): string => {
+    const name = (el.getAttribute('aria-label') ?? (el as HTMLElement).innerText ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    return `${el.getAttribute('role') ?? `<${el.tagName.toLowerCase()}>`}${name !== '' ? ` "${name}"` : ''}`;
+  };
+  const record: { target: Element; landed: number; refused: number; elsewhere: string[]; stop: () => void } = {
+    target,
+    landed: 0,
+    refused: 0,
+    elsewhere: [],
+    stop: () => {},
+  };
+  const onClick = (event: Event) => {
+    const hit = event.target as Element | null;
+    if (hit === null || !event.isTrusted) return;
+    if (hit === target || target.contains(hit)) {
+      const disabled = target.matches(':disabled') || target.getAttribute('aria-disabled') === 'true';
+      if (disabled) record.refused += 1;
+      else record.landed += 1;
+      return;
+    }
+    record.elsewhere.push(describe(hit.nodeType === Node.ELEMENT_NODE ? hit : (hit.parentElement ?? document.body)));
+  };
+  window.addEventListener('click', onClick, { capture: true });
+  record.stop = () => window.removeEventListener('click', onClick, { capture: true });
+  (window as unknown as Record<string, unknown>)[key] = record;
+}
+
+export function readClicks(key: string): ClickRecord | null {
+  const record = (window as unknown as Record<string, { target: Element; landed: number; refused: number; elsewhere: string[]; stop: () => void } | undefined>)[key];
+  if (record === undefined) return null;
+  record.stop();
+  const target = record.target;
+  const gone = !target.isConnected;
+  let covered: string | null = null;
+  if (!gone) {
+    const rect = target.getBoundingClientRect();
+    const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    covered = top !== null && !(top === target || target.contains(top)) ? `<${top.tagName.toLowerCase()}>` : null;
+  }
+  return {
+    landed: record.landed,
+    refused: record.refused,
+    elsewhere: record.elsewhere,
+    gone,
+    disabledNow: !gone && (target.matches(':disabled') || target.getAttribute('aria-disabled') === 'true'),
+    covered,
+  };
+}
+
+export function coverProbe(target: Element): string | null {
+  const rect = target.getBoundingClientRect();
+  const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  if (top === null) return 'nothing (the point is outside the window)';
+  if (top === target || target.contains(top)) return null;
+  const name = (top.getAttribute('aria-label') ?? (top as HTMLElement).innerText ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  return `${top.getAttribute('role') ?? `<${top.tagName.toLowerCase()}>`}${name !== '' ? ` "${name}"` : ''}`;
+}
+
+export interface DroppedFile {
+  name: string;
+  type: string;
+  base64: string;
+}
+
+export function dragDrop(target: Element, files: DroppedFile[]): { entered: boolean; accepted: boolean; handled: boolean } {
+  const transfer = new DataTransfer();
+  for (const file of files) {
+    const binary = atob(file.base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    transfer.items.add(new File([bytes], file.name, { type: file.type }));
+  }
+  const rect = target.getBoundingClientRect();
+  const init: DragEventInit = {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    dataTransfer: transfer,
+    clientX: rect.left + rect.width / 2,
+    clientY: rect.top + rect.height / 2,
+  };
+  const fire = (type: string) => !target.dispatchEvent(new DragEvent(type, init));
+  const entered = fire('dragenter');
+  const accepted = fire('dragover');
+  if (!accepted) {
+    fire('dragleave');
+    return { entered, accepted, handled: false };
+  }
+  const handled = fire('drop');
+  return { entered, accepted, handled };
+}
+
+export function detailsState(target: Element): { isSummary: boolean; open: boolean } {
+  const summary = target.closest('summary');
+  const details = summary?.parentElement;
+  if (!summary || !details || details.tagName.toLowerCase() !== 'details') return { isSummary: false, open: false };
+  return { isSummary: true, open: (details as HTMLDetailsElement).open };
+}
+
+export function fieldValue(target: Element): { kind: 'select' | 'field' | 'other'; value: string; label: string; unreadable: boolean } {
+  const tag = target.tagName.toLowerCase();
+  if (tag === 'select') {
+    const select = target as HTMLSelectElement;
+    const option = select.selectedOptions[0];
+    return { kind: 'select', value: select.value, label: (option?.textContent ?? '').replace(/\s+/g, ' ').trim(), unreadable: false };
+  }
+  if (tag === 'input' || tag === 'textarea') {
+    const field = target as HTMLInputElement;
+    return { kind: 'field', value: field.value, label: field.value, unreadable: field.validity?.badInput === true };
+  }
+  if ((target as HTMLElement).isContentEditable) {
+    const value = (target as HTMLElement).innerText;
+    return { kind: 'field', value, label: value, unreadable: false };
+  }
+  const text = ((target as HTMLElement).innerText ?? '').replace(/\s+/g, ' ').trim();
+  return { kind: 'other', value: text, label: text, unreadable: false };
+}
+
+export function caretToEnd(target: Element): boolean {
+  const field = target as HTMLInputElement;
+  try {
+    if (typeof field.setSelectionRange === 'function' && field.value !== undefined) {
+      field.setSelectionRange(field.value.length, field.value.length);
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export function selectAllIn(target: Element): void {
+  const field = target as HTMLInputElement;
+  if (typeof field.select === 'function') field.select();
+}
+
+export type TextState = 'drawn' | 'reader' | 'label' | 'unsure' | 'hidden';
+
+export interface TextFound {
+  state: TextState;
+  exact: boolean;
+  crosses: boolean;
+  where: string;
+  what: string;
+  matched: string;
+  reason: string;
+  ariaHidden: boolean;
+  broughtToMiddle: boolean;
+  partly?: string;
+}
+
+export interface TextArgs {
+  needle: string;
+  mode: 'default' | 'full' | 'region';
+  styleId: string;
+  markAttr: string;
+  also?: { selector: string; place: string };
+}
+
+export interface TextProbeResult {
+  root: 'ready' | 'loading' | 'empty' | 'missing';
+  blank: boolean;
+  found: TextFound[];
+}
+
+export async function textProbe(scope: Element, args: TextArgs): Promise<TextProbeResult> {
+  const norm = (text: string | null | undefined): string => (text ?? '').replace(/\s+/g, ' ').trim();
+  const clip = (text: string, max = 60): string => (text.length > max ? `${text.slice(0, max - 3)}...` : text);
+  const implicit: Record<string, string> = {
+    a: 'link', button: 'button', p: 'paragraph', li: 'listitem', td: 'cell', th: 'columnheader', label: 'label', table: 'table', nav: 'navigation',
+    h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', h5: 'heading', h6: 'heading', select: 'combobox', textarea: 'textbox', input: 'textbox', img: 'img',
+  };
+  const describe = (el: Element, text?: string): string => {
+    const tag = el.tagName.toLowerCase();
+    const role = el.getAttribute('role') ?? implicit[tag] ?? `<${tag}>`;
+    const name = text ?? (norm(el.getAttribute('aria-label')) || norm((el as HTMLElement).innerText ?? el.textContent));
+    return name !== '' ? `${role} "${clip(name)}"` : role;
+  };
+  const appRoot = document.getElementById('root');
+  const rootState: TextProbeResult['root'] =
+    appRoot === null ? 'missing' : appRoot.childElementCount === 0 ? 'empty' : document.querySelector('[role="status"][aria-label="Loading page"]') ? 'loading' : 'ready';
+  const styleCache = new Map<Element, CSSStyleDeclaration>();
+  const styleOf = (el: Element): CSSStyleDeclaration => {
+    let style = styleCache.get(el);
+    if (style === undefined) {
+      style = getComputedStyle(el);
+      styleCache.set(el, style);
+    }
+    return style;
+  };
+  const canvas = document.createElement('canvas');
+  canvas.width = 1;
+  canvas.height = 1;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const alphaOf = (color: string): number => {
+    if (ctx === null) return color === 'transparent' || /rgba\([^)]*,\s*0\)$/.test(color) ? 0 : 255;
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = '#000000';
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 1, 1);
+    return ctx.getImageData(0, 0, 1, 1).data[3];
+  };
+  const visibleNow = (el: Element, opacity: boolean): boolean => {
+    const check = (el as Element & { checkVisibility?: (o: object) => boolean }).checkVisibility;
+    return check ? check.call(el, { visibilityProperty: true, checkOpacity: opacity, opacityProperty: opacity }) : true;
+  };
+  const CUT_WIDTH_PX = 1;
+  const LAYOUT_UNIT_PX = 1 / 64;
+  const REDRAW_LIMIT_MS = 1000;
+  const ellipsisWidth = (style: CSSStyleDeclaration): number => {
+    if (ctx === null) return parseFloat(style.fontSize);
+    ctx.font = style.font || `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    return ctx.measureText('…').width;
+  };
+  const inMain = (el: Element) => el.closest('main, [role="main"]') !== null;
+  const inDialog = (el: Element) => el.closest('[role="dialog"], [role="alertdialog"], dialog') !== null;
+  const isSidebar = (el: Element): boolean =>
+    el.matches('aside, nav, [role="navigation"], [role="complementary"]') && !inMain(el) && !inDialog(el);
+  const BLOCKISH = /^(block|flex|grid|list-item|table|table-row|table-cell|table-caption|table-row-group|table-header-group|table-footer-group|flow-root|inline-block|inline-flex|inline-grid|inline-table)$/;
+  const SKIP = new Set(['script', 'style', 'template', 'noscript', 'option', 'optgroup', 'datalist']);
+  const TEXT_INPUT = (el: Element): boolean =>
+    el.tagName.toLowerCase() === 'textarea' ||
+    (el.tagName.toLowerCase() === 'input' && !['checkbox', 'radio', 'file', 'hidden', 'button', 'submit', 'reset', 'image', 'range', 'color'].includes((el as HTMLInputElement).type));
+
+  interface Slot {
+    node: Text | null;
+    offset: number;
+    field: Element | null;
+  }
+  let flat = '';
+  let slots: Slot[] = [];
+  let blockAt: boolean[] = [];
+  let named: Element[] = [];
+  const space = (boundary: boolean) => {
+    if (flat === '') return;
+    if (flat.endsWith(' ')) {
+      if (boundary) blockAt[flat.length - 1] = true;
+      return;
+    }
+    flat += ' ';
+    slots.push({ node: null, offset: 0, field: null });
+    blockAt.push(boundary);
+  };
+  const addField = (el: Element, value: string) => {
+    const text = norm(value);
+    if (text === '') return;
+    space(false);
+    for (const ch of text) {
+      flat += ch;
+      slots.push({ node: null, offset: 0, field: el });
+      blockAt.push(false);
+    }
+    space(false);
+  };
+  const walk = (el: Element): void => {
+    const tag = el.tagName.toLowerCase();
+    if (SKIP.has(tag)) return;
+    if (args.mode === 'default' && isSidebar(el)) return;
+    if (!visibleNow(el, false)) return;
+    if (el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') || el.hasAttribute('alt') || el.hasAttribute('title') || el.hasAttribute('placeholder')) named.push(el);
+    const block = tag === 'br' || BLOCKISH.test(styleOf(el).display);
+    if (block) space(true);
+    if (tag === 'select') {
+      addField(el, (el as HTMLSelectElement).selectedOptions[0]?.textContent ?? '');
+    } else if (TEXT_INPUT(el)) {
+      addField(el, (el as HTMLInputElement).value);
+    } else {
+      for (const child of Array.from(el.childNodes)) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          if (styleOf(el).visibility !== 'visible') continue;
+          const data = child.textContent ?? '';
+          for (let i = 0; i < data.length; i++) {
+            if (/\s/.test(data[i])) {
+              if (flat === '' || flat.endsWith(' ')) continue;
+              flat += ' ';
+            } else {
+              flat += data[i];
+            }
+            slots.push({ node: child as Text, offset: i, field: null });
+            blockAt.push(false);
+          }
+        } else if (child.nodeType === Node.ELEMENT_NODE) {
+          walk(child as Element);
+        }
+      }
+    }
+    if (block) space(true);
+  };
+  const also = args.also;
+  const collect = () => {
+    flat = '';
+    slots = [];
+    blockAt = [];
+    named = [];
+    walk(scope);
+    if (also === undefined) return;
+    for (const el of Array.from(document.querySelectorAll(also.selector))) {
+      if (el === scope || scope.contains(el) || (el.parentElement?.closest(also.selector) ?? null) !== null) continue;
+      space(true);
+      walk(el);
+    }
+  };
+  collect();
+  const blank = norm(flat) === '' && named.length === 0;
+
+  const needle = norm(args.needle);
+  const wordChar = /[\p{L}\p{N}_]/u;
+  const isStrict = (text: string, at: number): boolean => {
+    if (text.slice(at, at + needle.length) !== needle) return false;
+    const before = at === 0 ? '' : text.charAt(at - 1);
+    const after = text.charAt(at + needle.length);
+    const startsWord = wordChar.test(needle.charAt(0));
+    const endsWord = wordChar.test(needle.charAt(needle.length - 1));
+    return (!startsWord || before === '' || !wordChar.test(before)) && (!endsWord || after === '' || !wordChar.test(after));
+  };
+
+  const viewportRect = () => ({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight });
+  type Box = { left: number; top: number; right: number; bottom: number };
+  const intersect = (a: Box, b: Box): Box => ({ left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) });
+  const empty = (b: Box) => b.right - b.left < 1 || b.bottom - b.top < 1;
+  const tiny = (el: Element) => {
+    const r = el.getBoundingClientRect();
+    return r.width <= 2 || r.height <= 2;
+  };
+  type Clipped = { box: Box | null; by: Element | 'page' | null; byEllipsis: boolean; reader: boolean; part: Box; cutBy: Element | 'page' | null; cutByEllipsis: boolean };
+  type Clip = { box: Box | null; by: Element | null; reader: boolean; area: Box | null; scroller: boolean; ellipsis: boolean };
+  const OWN_BOX = /^(block|flex|grid|list-item|flow-root|table|table-.*)$/;
+  const ownLineText = (el: Element): Node[] => {
+    const nodes: Node[] = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => {
+        if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+        return node !== el && OWN_BOX.test(styleOf(node as Element).display) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+      },
+    });
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) nodes.push(node);
+    return nodes;
+  };
+  const lineStarts = new Map<Element, Array<{ top: number; bottom: number; left: number; right: number }>>();
+  const glyphsOfLines = (el: Element) => {
+    let lines = lineStarts.get(el);
+    if (lines !== undefined) return lines;
+    lines = [];
+    const range = document.createRange();
+    for (const node of ownLineText(el)) {
+      const data = node.textContent ?? '';
+      for (let i = 0; i < data.length; i++) {
+        if (/\s/.test(data[i])) continue;
+        range.setStart(node, i);
+        range.setEnd(node, i + 1);
+        const r = range.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) continue;
+        const middle = (r.top + r.bottom) / 2;
+        const line = lines.find((l) => middle >= l.top && middle <= l.bottom);
+        if (line === undefined) lines.push({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
+        else {
+          line.left = Math.min(line.left, r.left);
+          line.right = Math.max(line.right, r.right);
+        }
+      }
+    }
+    lineStarts.set(el, lines);
+    return lines;
+  };
+  const leadsItsLine = (glyph: Box, el: Element, rtl: boolean): boolean => {
+    const middle = (glyph.top + glyph.bottom) / 2;
+    const line = glyphsOfLines(el).find((l) => middle >= l.top && middle <= l.bottom);
+    if (line === undefined) return false;
+    return rtl ? Math.abs(line.right - glyph.right) < LAYOUT_UNIT_PX : Math.abs(line.left - glyph.left) < LAYOUT_UNIT_PX;
+  };
+  const textRunsPast = (el: Element, style: CSSStyleDeclaration, rtl: boolean): boolean => {
+    const range = document.createRange();
+    let left = Infinity;
+    let right = -Infinity;
+    for (const node of ownLineText(el)) {
+      if ((node.textContent ?? '').trim() === '') continue;
+      range.selectNodeContents(node);
+      const text = range.getBoundingClientRect();
+      if (text.width === 0) continue;
+      left = Math.min(left, text.left);
+      right = Math.max(right, text.right);
+    }
+    if (right < left) return false;
+    const r = el.getBoundingClientRect();
+    if (rtl) return r.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft) - left > LAYOUT_UNIT_PX / 2;
+    return right - (r.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)) > LAYOUT_UNIT_PX / 2;
+  };
+  const clipperOf = (el: Element): Element | null | 'viewport' => {
+    const position = styleOf(el).position;
+    if (position === 'fixed') return 'viewport';
+    if (position !== 'absolute') return el.parentElement;
+    for (let a: Element | null = el.parentElement; a !== null; a = a.parentElement) {
+      const style = styleOf(a);
+      if (style.position !== 'static' || style.transform !== 'none' || style.filter !== 'none' || /paint|layout|strict|content/.test(style.contain)) return a;
+    }
+    return null;
+  };
+  const clipBy = (box: Box, el: Element, mode: 'reach' | 'now', glyph: Box): Clip => {
+    const style = styleOf(el);
+    if (style.clip !== 'auto' && style.clip !== '' && /rect\(\s*0(px)?[,\s]+0(px)?[,\s]+0(px)?[,\s]+0(px)?\s*\)/.test(style.clip)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false };
+    if (/inset\(\s*50%/.test(style.clipPath)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false };
+    const clipsX = style.overflowX !== 'visible';
+    const clipsY = style.overflowY !== 'visible';
+    if (!clipsX && !clipsY) return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false };
+    const r = el.getBoundingClientRect();
+    const inner: Box = { left: r.left + el.clientLeft, top: r.top + el.clientTop, right: r.left + el.clientLeft + el.clientWidth, bottom: r.top + el.clientTop + el.clientHeight };
+    const scrollsX = style.overflowX === 'auto' || style.overflowX === 'scroll';
+    const scrollsY = style.overflowY === 'auto' || style.overflowY === 'scroll';
+    const reach = mode === 'reach';
+    const rtl = style.direction === 'rtl';
+    const ellipsis = clipsX && !scrollsX && style.textOverflow === 'ellipsis' && textRunsPast(el, style, rtl) && !leadsItsLine(glyph, el, rtl);
+    const ellipsisSpan = ellipsis ? ellipsisWidth(style) + CUT_WIDTH_PX - LAYOUT_UNIT_PX : 0;
+    if (ellipsis && rtl) inner.left = r.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft) + ellipsisSpan;
+    if (ellipsis && !rtl) inner.right = r.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight) - ellipsisSpan;
+    const area: Box = {
+      left: clipsX ? (scrollsX && reach ? inner.left - el.scrollLeft : inner.left) : -Infinity,
+      right: clipsX ? (scrollsX && reach ? inner.left - el.scrollLeft + el.scrollWidth : inner.right) : Infinity,
+      top: clipsY ? (scrollsY && reach ? inner.top - el.scrollTop : inner.top) : -Infinity,
+      bottom: clipsY ? (scrollsY && reach ? inner.top - el.scrollTop + el.scrollHeight : inner.bottom) : Infinity,
+    };
+    const next = intersect(box, area);
+    const scroller = reach && (scrollsX || scrollsY);
+    if (empty(next)) return { box: null, by: el, reader: tiny(el), area, scroller, ellipsis };
+    if (scroller) {
+      return { box: { left: scrollsX ? inner.left : next.left, right: scrollsX ? inner.right : next.right, top: scrollsY ? inner.top : next.top, bottom: scrollsY ? inner.bottom : next.bottom }, by: null, reader: false, area, scroller, ellipsis };
+    }
+    return { box: next, by: null, reader: false, area, scroller, ellipsis };
+  };
+  const narrowed = (before: Box, after: Box) => after.left - before.left > 0.5 || before.right - after.right > 0.5 || after.top - before.top > 0.5 || before.bottom - after.bottom > 0.5;
+  const clipThrough = (rect: Box, start: Element, ownContent: boolean, mode: 'reach' | 'now'): Clipped => {
+    let box: Box = rect;
+    let part: Box = rect;
+    let open = true;
+    let cutBy: Element | 'page' | null = null;
+    let cutByEllipsis = false;
+    const narrow = (area: Box | null, by: Element | 'page', scroller: boolean, ellipsis: boolean) => {
+      if (!open || area === null) return;
+      const next = intersect(part, area);
+      if (cutBy === null && narrowed(part, next)) {
+        cutBy = by;
+        cutByEllipsis = ellipsis;
+      }
+      part = next;
+      if (scroller) open = false;
+    };
+    let el: Element = start;
+    if (ownContent) {
+      const own = clipBy(box, el, mode, rect);
+      narrow(own.area, el, own.scroller, own.ellipsis);
+      if (own.box === null) return { box: null, by: own.by, byEllipsis: own.ellipsis, reader: own.reader, part, cutBy, cutByEllipsis };
+      box = own.box;
+    }
+    let fixed = false;
+    for (;;) {
+      const next = clipperOf(el);
+      if (next === 'viewport') {
+        fixed = true;
+        break;
+      }
+      if (next === null || next === document.documentElement || next === document.body.parentElement) break;
+      const clipped = clipBy(box, next, mode, rect);
+      narrow(clipped.area, next, clipped.scroller, clipped.ellipsis);
+      if (clipped.box === null) return { box: null, by: clipped.by, byEllipsis: clipped.ellipsis, reader: clipped.reader, part, cutBy, cutByEllipsis };
+      box = clipped.box;
+      el = next;
+    }
+    const scroller = document.scrollingElement ?? document.documentElement;
+    const page: Box =
+      fixed || mode === 'now' ? viewportRect() : { left: -scroller.scrollLeft, top: -scroller.scrollTop, right: scroller.scrollWidth - scroller.scrollLeft, bottom: scroller.scrollHeight - scroller.scrollTop };
+    narrow(page, 'page', false, false);
+    box = intersect(box, page);
+    if (empty(box)) return { box: null, by: 'page', byEllipsis: false, reader: false, part, cutBy, cutByEllipsis };
+    return { box, by: null, byEllipsis: false, reader: false, part, cutBy, cutByEllipsis };
+  };
+  const paints = (el: Element): 'opaque' | 'partial' | 'none' => {
+    const tag = el.tagName.toLowerCase();
+    const style = styleOf(el);
+    if (['img', 'video', 'canvas', 'iframe', 'picture'].includes(tag)) return 'opaque';
+    if (style.backgroundImage !== 'none') return 'partial';
+    const alpha = alphaOf(style.backgroundColor);
+    if (alpha === 0) return 'none';
+    return alpha === 255 ? 'opaque' : 'partial';
+  };
+  const fadedBetween = (el: Element, stopAt: Element): Element | null => {
+    for (let a: Element | null = el; a !== null && !a.contains(stopAt); a = a.parentElement) {
+      if (parseFloat(styleOf(a).opacity) < 1) return a;
+    }
+    return null;
+  };
+  type Cover = { state: 'clear' | 'hidden' | 'unsure'; by: Element | null };
+  const coverAt = (x: number, y: number, target: Element, asName: boolean): Cover => {
+    const stack = document.elementsFromPoint(x, y);
+    for (const el of stack) {
+      if (el === target || el.contains(target) || (asName && target.contains(el))) return { state: 'clear', by: null };
+      const paint = paints(el);
+      if (paint === 'none') continue;
+      const faded = fadedBetween(el, target);
+      if (paint === 'opaque' && faded === null) return { state: 'hidden', by: el };
+      return { state: 'unsure', by: el };
+    }
+    return { state: 'clear', by: null };
+  };
+  const withPointers = <T>(look: () => T): T => {
+    const force = document.createElement('style');
+    force.id = args.styleId;
+    force.textContent = '* { pointer-events: auto !important; }';
+    document.head.appendChild(force);
+    try {
+      return look();
+    } finally {
+      force.remove();
+    }
+  };
+  let undrawn = false;
+  const drawnAgain = (): Promise<boolean> =>
+    new Promise((resolve) => {
+      const late = setTimeout(() => resolve(false), REDRAW_LIMIT_MS);
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+          setTimeout(() => {
+            clearTimeout(late);
+            resolve(true);
+          }, 0),
+        ),
+      );
+    });
+  const settle = async (): Promise<void> => {
+    if (!(await drawnAgain())) undrawn = true;
+    lineStarts.clear();
+  };
+  type Kept = Map<Element, { left: number; top: number }>;
+  const everKept: Kept = new Map();
+  const keepScroll = (el: Element, kept: Kept): void => {
+    for (let a: Element | null = el.parentElement; a !== null; a = a.parentElement) {
+      if (kept.has(a)) continue;
+      kept.set(a, { left: a.scrollLeft, top: a.scrollTop });
+      if (!everKept.has(a)) everKept.set(a, { left: a.scrollLeft, top: a.scrollTop });
+    }
+  };
+  const scrollBack = (kept: Kept): boolean => {
+    let moved = false;
+    for (const [box, { left, top }] of kept) {
+      if (box.scrollLeft === left && box.scrollTop === top) continue;
+      box.scrollTo({ left, top, behavior: 'instant' });
+      moved = true;
+    }
+    return moved;
+  };
+  const zeroOpacity = (el: Element): Element | null => {
+    for (let a: Element | null = el; a !== null; a = a.parentElement) if (parseFloat(styleOf(a).opacity) === 0) return a;
+    return null;
+  };
+  const clippedText = (el: Element): boolean => {
+    for (let a: Element | null = el; a !== null; a = a.parentElement) {
+      const style = styleOf(a) as CSSStyleDeclaration & { webkitBackgroundClip?: string };
+      if ((style.backgroundClip === 'text' || style.webkitBackgroundClip === 'text') && (style.backgroundImage !== 'none' || alphaOf(style.backgroundColor) > 0)) return true;
+    }
+    return false;
+  };
+  const sticksInPlace = (el: Element): boolean => {
+    for (let a: Element | null = el; a !== null; a = a.parentElement) if (styleOf(a).position === 'sticky') return true;
+    return false;
+  };
+  type Seen = { state: TextState; reason: string };
+  type Glyph = { key: number; box: Box };
+  type GlyphSeen = { seen: boolean; why: string };
+  type Judged = Seen & { partly: boolean; glyphs: Map<number, GlyphSeen> };
+  const restOf = (reason: string): string => (reason === 'its text colour is transparent' ? 'drawn in a transparent text colour' : reason.replace(/^it is /, ''));
+  const whole = (seen: Seen, keys: readonly number[]): Judged => ({ ...seen, partly: false, glyphs: new Map(keys.map((key) => [key, { seen: seen.state === 'drawn', why: restOf(seen.reason) }])) });
+  const cutText = (by: Element | 'page' | null, ellipsis: boolean): string => {
+    if (by === 'page') return 'placed partly outside the page';
+    if (by === null) return 'cut off';
+    return `cut off${ellipsis ? ' with an ellipsis' : ''} by ${describe(by)}`;
+  };
+  const REDRAWN = 'the page drew it again when the driver scrolled to it, and not as one copy of the same text, so what a person sees there could not be checked';
+  type Twin = { el: Element; measure: () => Glyph[] };
+  const drawnAgainAs = new Map<Element, Element>();
+  let centredCount = 0;
+  const UNDRAWN = 'the page did not draw again within a second after the driver scrolled it, so what is drawn over it could not be checked';
+  const judgeBox = async (start: Element, measured: () => Glyph[], textColorFrom: Element | null, asName = false, twin?: (within: Element | null) => Twin | null): Promise<Judged> => {
+    let el = start;
+    let measure = measured;
+    const ownContent = textColorFrom !== null;
+    const keys = measure().map((g) => g.key);
+    if (!visibleNow(el, true)) {
+      const faded = zeroOpacity(el);
+      return whole({ state: 'hidden', reason: `it is drawn at 0% opacity${faded !== null && faded !== el ? ` (${describe(faded)})` : ''}` }, keys);
+    }
+    if (textColorFrom !== null) {
+      const style = styleOf(textColorFrom);
+      const fill = style.getPropertyValue('-webkit-text-fill-color') || style.color;
+      if (alphaOf(fill) === 0 && !clippedText(textColorFrom)) return whole({ state: 'hidden', reason: 'its text colour is transparent' }, keys);
+    }
+    type Placed = { glyph: Glyph; reach: Clipped; kind: 'whole' | 'cut' | 'gone' | 'away'; why: string; now: Box | null };
+    const sizedOf = () => measure().filter((g) => g.box.right - g.box.left >= 0.5 && g.box.bottom - g.box.top >= 0.5);
+    const place = (glyphs: Glyph[]): Placed[] =>
+      glyphs.map((glyph) => {
+        const reach = clipThrough(glyph.box, el, ownContent, 'reach');
+        if (reach.box === null || empty(reach.part)) {
+          const why = reach.reader ? 'screen-reader-only text' : reach.by === 'page' ? 'placed outside the page' : cutText(reach.by, reach.byEllipsis);
+          return { glyph, reach, kind: 'gone', why, now: null };
+        }
+        const g = glyph.box;
+        const p = reach.part;
+        const slack = Math.max(1, 0.2 * (g.bottom - g.top));
+        const cut = g.right - g.left - (p.right - p.left) >= CUT_WIDTH_PX || p.top - g.top > slack || g.bottom - p.bottom > slack;
+        if (cut && reach.cutBy instanceof Element && tiny(reach.cutBy)) return { glyph, reach: { ...reach, reader: true }, kind: 'gone', why: 'screen-reader-only text', now: null };
+        const now = clipThrough(glyph.box, el, ownContent, 'now');
+        const seenNow = now.box === null || empty(now.part) ? null : now.part;
+        const inWindow = seenNow !== null && !(p.right - p.left - (seenNow.right - seenNow.left) >= 1 || seenNow.top - p.top > slack || p.bottom - seenNow.bottom > slack);
+        if (cut) return { glyph, reach, kind: 'cut', why: cutText(reach.cutBy, reach.cutByEllipsis), now: seenNow };
+        return { glyph, reach, kind: inWindow ? 'whole' : 'away', why: 'outside the window, where the driver could not bring it to check what is drawn over it', now: seenNow };
+      });
+    const sized = sizedOf();
+    if (sized.length === 0) return whole({ state: 'hidden', reason: 'it takes up no space' }, keys);
+    let placed = place(sized);
+    if (placed.every((p) => p.kind === 'gone')) {
+      const first = placed[0].reach;
+      if (first.reader) return whole({ state: 'reader', reason: 'it is screen-reader-only text, clipped to a box too small to draw it' }, keys);
+      if (first.by === 'page') return whole({ state: 'hidden', reason: 'it is placed outside the page' }, keys);
+      return whole({ state: 'hidden', reason: `it is clipped away by ${first.by instanceof Element ? describe(first.by) : 'a box around it'}` }, keys);
+    }
+    const kept: Kept = new Map();
+    let centred = false;
+    const centre = async () => {
+      centred = true;
+      centredCount += 1;
+      keepScroll(el, kept);
+      el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      await settle();
+      placed = place(sizedOf());
+    };
+    const linesOf = (from: Placed[]): Placed[][] => {
+      const lines: Placed[][] = [];
+      for (const p of from) {
+        const line = lines.at(-1);
+        const last = line?.at(-1);
+        const box = p.now as Box;
+        const lastBox = last?.now ?? null;
+        if (line === undefined || lastBox === null || Math.abs((box.top + box.bottom) / 2 - (lastBox.top + lastBox.bottom) / 2) > (lastBox.bottom - lastBox.top) / 2 || box.left < lastBox.left - 1) lines.push([p]);
+        else line.push(p);
+      }
+      return lines;
+    };
+    const coversOf = (lines: Placed[][]): Array<Cover & { at: Placed }> =>
+      withPointers(() => {
+        const covers: Array<Cover & { at: Placed }> = [];
+        for (const line of lines) {
+          const boxes = line.map((p) => p.now as Box);
+          const left = boxes[0].left;
+          const right = boxes[boxes.length - 1].right;
+          const y = (Math.min(...boxes.map((b) => b.top)) + Math.max(...boxes.map((b) => b.bottom))) / 2;
+          const inset = Math.min(2, (right - left) / 4);
+          for (const x of [left + inset, (left + right) / 2, right - inset]) {
+            const at = line.find((p) => x <= (p.now as Box).right) ?? line[line.length - 1];
+            covers.push({ ...coverAt(x, y, el, asName), at });
+          }
+        }
+        return covers;
+      });
+    const drawnOf = () => placed.filter((p) => p.now !== null && p.kind !== 'gone');
+    const lost = (): Judged | null => {
+      if (el.isConnected) return null;
+      const copy = twin?.([...kept.keys()].find((box) => box.isConnected) ?? null) ?? null;
+      if (copy === null) return whole({ state: 'unsure', reason: REDRAWN }, keys);
+      drawnAgainAs.set(start, copy.el);
+      el = copy.el;
+      measure = copy.measure;
+      placed = place(sizedOf());
+      return null;
+    };
+    try {
+      if (placed.some((p) => p.kind === 'away')) await centre();
+      const lostFirst = lost();
+      if (lostFirst !== null) return lostFirst;
+      let covers = coversOf(linesOf(drawnOf()));
+      if (!centred && covers.some((c) => c.state !== 'clear' && c.by !== null && sticksInPlace(c.by))) {
+        await centre();
+        const lostAgain = lost();
+        if (lostAgain !== null) return lostAgain;
+        covers = coversOf(linesOf(drawnOf()));
+      }
+      const drawn = drawnOf();
+      if (undrawn) return { state: 'unsure', reason: UNDRAWN, partly: false, glyphs: new Map(keys.map((key) => [key, { seen: false, why: UNDRAWN }])) };
+      const glyphs = new Map<number, GlyphSeen>(keys.map((key) => [key, { seen: false, why: 'cut off' }]));
+      for (const p of placed) glyphs.set(p.glyph.key, { seen: p.kind === 'whole', why: p.why });
+      const coverWhy = (cover: Cover) => (cover.state === 'hidden' ? `covered by ${describe(cover.by as Element)}` : `under something see-through (${describe(cover.by as Element)})`);
+      for (const cover of covers) if (cover.state !== 'clear') glyphs.set(cover.at.glyph.key, { seen: false, why: coverWhy(cover) });
+      const shown = covers.some((c) => c.state === 'clear');
+      const hiddenAt = covers.find((c) => c.state === 'hidden');
+      const seeThrough = covers.find((c) => c.state === 'unsure');
+      const notWhole = placed.some((p) => p.kind === 'cut' || p.kind === 'gone');
+      const away = placed.find((p) => p.kind === 'away');
+      if (asName && shown) return { state: 'drawn', reason: '', partly: false, glyphs };
+      if (shown && (hiddenAt !== undefined || notWhole)) {
+        withPointers(() => {
+          for (const p of drawn) {
+            const mark = glyphs.get(p.glyph.key);
+            if (mark === undefined || !mark.seen) continue;
+            const box = p.now as Box;
+            const cover = coverAt((box.left + box.right) / 2, (box.top + box.bottom) / 2, el, asName);
+            if (cover.state !== 'clear') glyphs.set(p.glyph.key, { seen: false, why: coverWhy(cover) });
+          }
+        });
+        return { state: 'unsure', reason: '', partly: true, glyphs };
+      }
+      if (!shown && hiddenAt !== undefined && seeThrough === undefined) {
+        const why = `covered by ${describe(hiddenAt.by as Element)}`;
+        return { state: 'hidden', reason: `it is ${why}`, partly: false, glyphs: new Map(keys.map((key) => [key, { seen: false, why }])) };
+      }
+      if (seeThrough !== undefined) return { state: 'unsure', reason: `something see-through is drawn over it (${describe(seeThrough.by as Element)})`, partly: false, glyphs };
+      if (!shown) return { state: 'unsure', reason: 'it could not be brought into the window to check what is drawn over it', partly: false, glyphs };
+      if (away !== undefined) return { state: 'unsure', reason: 'part of it could not be brought into the window to check what is drawn over it', partly: false, glyphs };
+      return { state: 'drawn', reason: '', partly: false, glyphs };
+    } finally {
+      if (scrollBack(kept)) await settle();
+    }
+  };
+  const RANK: Record<TextState, number> = { drawn: 0, reader: 1, label: 2, unsure: 3, hidden: 4 };
+  const placeOf = (el: Element): string => {
+    if (args.mode === 'region') return '';
+    if (also !== undefined && el.closest(also.selector) !== null) return also.place;
+    const dialog = el.closest('[role="dialog"], [role="alertdialog"], dialog');
+    if (dialog !== null) {
+      const name = norm(dialog.getAttribute('aria-label')) || norm(dialog.querySelector('h1, h2, h3, [role="heading"]')?.textContent);
+      return name !== '' ? `dialog "${clip(name, 40)}"` : 'the open dialog';
+    }
+    if (inMain(el)) return 'the main area';
+    for (let a: Element | null = el; a !== null; a = a.parentElement) if (isSidebar(a)) return `the sidebar (${describe(a, norm(a.getAttribute('aria-label')))})`;
+    return 'the page outside the main area';
+  };
+  const commonAncestor = (nodes: Element[]): Element => {
+    let common = nodes[0];
+    for (const el of nodes.slice(1)) while (!common.contains(el) && common.parentElement !== null) common = common.parentElement;
+    return common;
+  };
+  const standIn = (el: Element, taken: ReadonlySet<Element>): Element | undefined => {
+    if (el.isConnected) return el;
+    const copies = Array.from(document.getElementsByTagName(el.tagName)).filter((other) => other.textContent === el.textContent && !taken.has(other));
+    return copies.length === 1 ? copies[0] : undefined;
+  };
+  let found: TextFound[] = [];
+  let holders = new Map<TextFound, Element[]>();
+  for (const old of Array.from(document.querySelectorAll(`[${args.markAttr}]`))) old.removeAttribute(args.markAttr);
+  const lowerNeedle = needle.toLowerCase();
+  const judgeAll = async (): Promise<void> => {
+      const lowerFlat = flat.toLowerCase();
+      for (let at = lowerFlat.indexOf(lowerNeedle); at >= 0 && found.length < 30; at = lowerFlat.indexOf(lowerNeedle, at + 1)) {
+        const end = at + needle.length;
+        const covered = slots.slice(at, end);
+        const crosses = blockAt.slice(at, end - 1).some(Boolean);
+        const pieces = new Map<Node, { el: Element; from: number; to: number; field: boolean }>();
+        for (const slot of covered) {
+          if (slot.field !== null) {
+            if (!pieces.has(slot.field)) pieces.set(slot.field, { el: slot.field, from: 0, to: 0, field: true });
+          } else if (slot.node !== null && slot.node.parentElement !== null) {
+            const piece = pieces.get(slot.node);
+            if (piece === undefined) pieces.set(slot.node, { el: slot.node.parentElement, from: slot.offset, to: slot.offset + 1, field: false });
+            else piece.to = slot.offset + 1;
+          }
+        }
+        for (const [node, piece] of pieces) if (!piece.field && (node.textContent ?? '').slice(piece.from, piece.to).trim() === '') pieces.delete(node);
+        if (pieces.size === 0) continue;
+        const judged = new Map<Node, Judged>();
+        const centredBefore = centredCount;
+        for (const [node, piece] of pieces) {
+          const glyphsOf = (text: Node) => (): Glyph[] => {
+            const data = text.textContent ?? '';
+            const range = document.createRange();
+            const glyphs: Glyph[] = [];
+            for (let i = piece.from; i < piece.to; i++) {
+              if (/\s/.test(data[i])) continue;
+              range.setStart(text, i);
+              range.setEnd(text, i + 1);
+              const r = range.getBoundingClientRect();
+              glyphs.push({ key: i, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } });
+            }
+            return glyphs;
+          };
+          const fieldBox = (): Glyph[] => {
+            const r = piece.el.getBoundingClientRect();
+            return [{ key: 0, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }];
+          };
+          const twin = (within: Element | null): Twin | null => {
+            if (within === null || piece.field) return null;
+            const copies: Node[] = [];
+            const walker = document.createTreeWalker(within, NodeFilter.SHOW_TEXT);
+            for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) if (text.textContent === node.textContent && text.parentElement?.tagName === piece.el.tagName) copies.push(text);
+            const copy = copies.length === 1 ? copies[0] : null;
+            return copy?.parentElement ? { el: copy.parentElement, measure: glyphsOf(copy) } : null;
+          };
+          judged.set(node, await judgeBox(piece.el, piece.field ? fieldBox : glyphsOf(node), piece.field ? null : piece.el, false, twin));
+        }
+        const verdicts = [...judged.values()];
+        const partly = verdicts.some((v) => v.partly) || (verdicts.some((v) => v.state === 'drawn') && verdicts.some((v) => v.state === 'hidden'));
+        let worst: Seen = { state: 'drawn', reason: '' };
+        for (const seen of verdicts) if (RANK[seen.state] > RANK[worst.state]) worst = seen;
+        let partText: string | undefined;
+        if (partly) {
+          let marked = '';
+          const whys: string[] = [];
+          let lastSeen = true;
+          covered.forEach((slot, k) => {
+            const ch = flat.charAt(at + k);
+            if (/\s/.test(ch)) {
+              marked += ' ';
+              return;
+            }
+            const owner = slot.field ?? slot.node;
+            const mark = owner === null ? undefined : judged.get(owner)?.glyphs.get(slot.field !== null ? 0 : slot.offset);
+            const seen = mark === undefined ? lastSeen : mark.seen;
+            lastSeen = seen;
+            marked += seen ? ch : '\u0000';
+            if (!seen && mark !== undefined && !whys.includes(mark.why)) whys.push(mark.why);
+          });
+          const runs = marked
+            .split(/\u0000+/)
+            .map(norm)
+            .filter((run) => run !== '');
+          const rest = whys.slice(0, 2).join(' and ') || 'hidden';
+          partText = runs.length > 0 ? `a person sees ${runs.map((run) => `"${clip(run)}"`).join(', ')}, and the rest is ${rest}` : `a person sees none of it whole: part of it is ${rest}`;
+        }
+        const elements = [...pieces.values()].map((p) => drawnAgainAs.get(p.el) ?? p.el);
+        const common = commonAncestor(elements);
+        const holder = standIn(common, new Set()) ?? common;
+        const holderText = norm((holder as HTMLElement).innerText ?? holder.textContent);
+        const matched = flat.slice(at, end);
+        const item: TextFound = {
+          state: partText !== undefined ? 'unsure' : worst.state,
+          exact: isStrict(flat, at),
+          crosses,
+          where: placeOf(holder),
+          what: holderText === matched ? describe(holder, holderText) : `inside ${describe(holder, holderText)}`,
+          matched,
+          reason: partText !== undefined ? `only part of it is on show: ${partText}` : worst.reason,
+          ariaHidden: elements.some((el) => el.closest('[aria-hidden="true"]') !== null),
+          broughtToMiddle: centredCount > centredBefore,
+          ...(partText !== undefined ? { partly: partText } : {}),
+        };
+        found.push(item);
+        holders.set(item, [holder, ...elements]);
+      }
+      const drawnInPart = [...holders.entries()].filter(([item]) => item.partly !== undefined);
+      for (const el of named) {
+        if (found.length >= 40) break;
+        const labelledBy = (el.getAttribute('aria-labelledby') ?? '')
+          .split(/\s+/)
+          .filter((id) => id !== '')
+          .map((id) => norm(document.getElementById(id)?.textContent))
+          .join(' ');
+        const names = [el.getAttribute('aria-label'), labelledBy, el.getAttribute('alt'), el.getAttribute('title'), el.getAttribute('placeholder')].map(norm).filter((n) => n !== '');
+        for (const name of names) {
+          const at = name.toLowerCase().indexOf(lowerNeedle);
+          if (at < 0) continue;
+          const exact = isStrict(name, at);
+          const sameWordsInPart = drawnInPart.some(([item, els]) => (item.exact || !exact) && els.some((d) => d === el || el.contains(d) || d.contains(el)));
+          if (sameWordsInPart) break;
+          const centredBeforeName = centredCount;
+          const judgedName = await judgeBox(
+            el,
+            () => {
+              const r = el.getBoundingClientRect();
+              return [{ key: 0, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }];
+            },
+            null,
+            true,
+          );
+          const seen: Seen = judgedName.partly ? { state: 'unsure', reason: `only part of it is on show: part of it is ${[...judgedName.glyphs.values()].find((g) => !g.seen)?.why ?? 'hidden'}` } : judgedName;
+          const present = standIn(el, new Set()) ?? el;
+          const item: TextFound = {
+            state: seen.state === 'drawn' ? 'label' : seen.state,
+            exact,
+            crosses: false,
+            where: placeOf(present),
+            what: describe(el, name),
+            matched: name.slice(at, at + needle.length),
+            reason: seen.state === 'drawn' ? `it is the accessible name of ${describe(el, name)}, not text drawn on screen` : seen.reason,
+            ariaHidden: el.closest('[aria-hidden="true"]') !== null,
+            broughtToMiddle: centredCount > centredBeforeName,
+          };
+          found.push(item);
+          holders.set(item, [present]);
+          break;
+        }
+      }
+  };
+  if (needle !== '') {
+    const HOVER_EVENTS = ['pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointermove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'mousemove'];
+    const stopHover = (event: Event) => event.stopImmediatePropagation();
+    for (const type of HOVER_EVENTS) window.addEventListener(type, stopHover, true);
+    try {
+      await judgeAll();
+    } finally {
+      if (scrollBack(everKept)) await settle();
+      if (everKept.size > 0) await drawnAgain();
+      for (const type of HOVER_EVENTS) window.removeEventListener(type, stopHover, true);
+    }
+  }
+  found.sort((a, b) => Number(b.exact) - Number(a.exact) || RANK[a.state] - RANK[b.state]);
+  const connectedHolders = new Set([...holders.values()].map((els) => els[0]).filter((el) => el !== undefined && el.isConnected));
+  found.forEach((item, index) => {
+    const first = holders.get(item)?.[0];
+    const holder = first === undefined ? undefined : standIn(first, connectedHolders);
+    if (holder === undefined) return;
+    const marks = (holder.getAttribute(args.markAttr) ?? '').split(' ').filter((mark) => mark !== '');
+    holder.setAttribute(args.markAttr, [...marks, String(index)].join(' '));
+  });
+  return { root: rootState, blank, found };
+}
+
+export interface WordsArgs {
+  attr: string;
+  index: number;
+  key: string;
+}
+
+export interface WordsShotArgs extends WordsArgs {
+  broughtToMiddle: boolean;
+}
+
+export async function wordsIntoView(args: WordsShotArgs): Promise<{ box: { x: number; y: number; width: number; height: number }; scrolled: boolean } | null> {
+  const el = document.querySelector(`[${args.attr}~="${args.index}"]`);
+  if (el === null) return null;
+  const HOVER_EVENTS = ['pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointermove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'mousemove'];
+  const drawnAgainWithin = (limitMs: number): Promise<void> =>
+    new Promise((resolve) => {
+      const late = setTimeout(resolve, limitMs);
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+          setTimeout(() => {
+            clearTimeout(late);
+            resolve();
+          }, 0),
+        ),
+      );
+    });
+  const measured = () => {
+    const r = el.getBoundingClientRect();
+    return { x: r.left, y: r.top, width: r.width, height: r.height };
+  };
+  const r = el.getBoundingClientRect();
+  let wholeInWindow = r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+  for (let a: Element | null = el.parentElement; a !== null && wholeInWindow; a = a.parentElement) {
+    const style = getComputedStyle(a);
+    if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+    const box = a.getBoundingClientRect();
+    if (r.left < box.left || r.top < box.top || r.right > box.right || r.bottom > box.bottom) wholeInWindow = false;
+  }
+  if (wholeInWindow && !args.broughtToMiddle) return { box: measured(), scrolled: false };
+  const stopHover = (event: Event) => event.stopImmediatePropagation();
+  for (const type of HOVER_EVENTS) window.addEventListener(type, stopHover, true);
+  const kept: Array<[Element, number, number]> = [];
+  for (let a: Element | null = el.parentElement; a !== null; a = a.parentElement) kept.push([a, a.scrollLeft, a.scrollTop]);
+  (window as unknown as Record<string, unknown>)[args.key] = { kept, stopHover };
+  el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+  await drawnAgainWithin(1000);
+  return { box: measured(), scrolled: kept.some(([box, left, top]) => box.scrollLeft !== left || box.scrollTop !== top) };
+}
+
+export async function wordsScrollBack(args: WordsArgs): Promise<void> {
+  const holder = window as unknown as Record<string, unknown>;
+  const held = holder[args.key] as { kept: Array<[Element, number, number]>; stopHover: (event: Event) => void } | undefined;
+  delete holder[args.key];
+  const HOVER_EVENTS = ['pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointermove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'mousemove'];
+  const drawnAgainWithin = (limitMs: number): Promise<void> =>
+    new Promise((resolve) => {
+      const late = setTimeout(resolve, limitMs);
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+          setTimeout(() => {
+            clearTimeout(late);
+            resolve();
+          }, 0),
+        ),
+      );
+    });
+  for (const marked of Array.from(document.querySelectorAll(`[${args.attr}]`))) marked.removeAttribute(args.attr);
+  if (held === undefined) return;
+  let moved = false;
+  for (const [box, left, top] of held.kept) {
+    if (box.scrollLeft === left && box.scrollTop === top) continue;
+    box.scrollTo({ left, top, behavior: 'instant' });
+    moved = true;
+  }
+  if (moved) await drawnAgainWithin(1000);
+  await drawnAgainWithin(1000);
+  for (const type of HOVER_EVENTS) window.removeEventListener(type, held.stopHover, true);
+}
+
+export function clearMarks(attr: string): void {
+  for (const marked of Array.from(document.querySelectorAll(`[${attr}]`))) marked.removeAttribute(attr);
+}

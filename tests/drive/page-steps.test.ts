@@ -1,0 +1,2065 @@
+import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createServer as createHttpServer, type Server } from 'node:http';
+import { createServer } from 'node:net';
+import type { Duplex } from 'node:stream';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { imageSize } from '../../scripts/drive/image-size';
+import { networkLine } from '../../scripts/drive/network';
+import { Session, contextOptionsFor, failureShotNote, type SessionOptions, type StepOutcome } from '../../scripts/drive/session';
+import { parseStep } from '../../scripts/drive/steps';
+import { MARKS_KEY, MARKS_VERSION, afterHold, installShimMarks, written } from '../../scripts/drive/shim-hooks/marks';
+import { readSavedDatabase } from '../../scripts/drive/shim-db';
+import initSqlJs from 'sql.js';
+import { createRequire } from 'node:module';
+
+const RUN = process.env.DRIVE_E2E === '1';
+const VIEWPORT = { width: 1024, height: 700 };
+
+let browser: Browser | null = null;
+let context: BrowserContext | null = null;
+let page: Page | null = null;
+let out = '';
+
+function shell(body: string, head = ''): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;font:16px sans-serif;background:#fff;color:#111}</style>${head}</head><body><div id="root">${body}</div></body></html>`;
+}
+
+function appShell(mainBody: string, side = 'Sidebar'): string {
+  return shell(
+    `<div style="display:flex;flex-direction:column;height:100vh;overflow:hidden"><div style="display:flex;flex:1;min-height:0"><aside style="width:180px;overflow-y:auto;border-right:1px solid #ccc">${side}</aside><div style="flex:1;min-width:0;display:flex;flex-direction:column"><header style="height:40px">Header</header><main style="flex:1;min-width:0;overflow-y:auto">${mainBody}</main></div></div></div>`,
+  );
+}
+
+const SIDEBAR = '<nav aria-label="Primary"><a href="#">Spending</a> <a href="#">Net Worth</a> <a href="#">Settings</a></nav>';
+
+async function open(html: string, viewport = VIEWPORT, extra: Partial<SessionOptions> = {}): Promise<Session> {
+  if (browser === null) throw new Error('no browser');
+  context = await browser.newContext({ viewport });
+  page = await context.newPage();
+  await page.setContent(html);
+  return Session.attach(page, {
+    baseUrl: 'http://localhost/',
+    out,
+    profile: 'seed',
+    clock: null,
+    headed: false,
+    video: false,
+    timeoutMs: 2_000,
+    expectMs: 1_000,
+    bootMs: 5_000,
+    ...extra,
+  });
+}
+
+async function step(session: Session, line: string, index = 1): Promise<StepOutcome> {
+  const parsed = parseStep(line);
+  if (!parsed.ok) throw new Error(`"${line}" does not parse: ${parsed.error}`);
+  return session.run(parsed.step, index, out);
+}
+
+function passed(outcome: StepOutcome): string {
+  if (!outcome.ok) throw new Error(`expected a pass, got: ${outcome.problem} / ${outcome.next}`);
+  return [outcome.summary, ...(outcome.details ?? [])].join('\n');
+}
+
+function failed(outcome: StepOutcome): string {
+  if (outcome.ok) throw new Error(`expected a failure, got a pass: ${outcome.summary}`);
+  expect(outcome.next.length).toBeGreaterThan(0);
+  return outcome.problem;
+}
+
+const pageNow = (): Page => {
+  if (page === null) throw new Error('no page');
+  return page;
+};
+
+const globalPage = (opened: Page): void => {
+  page = opened;
+};
+
+function emulateShim(): void {
+  const marks = (window as unknown as Record<string, { tag(r: string, b: Uint8Array): Uint8Array; wrote(r: string): void; delayMs: number; held: number }>).__cairnDriveShim;
+  let memory = 0;
+  let current: Uint8Array | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const persist = (bytes: Uint8Array) =>
+    new Promise<void>((resolve) => {
+      const request = indexedDB.open('finance-app-shim', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('sqlite');
+      request.onsuccess = () => {
+        const tx = request.result.transaction('sqlite', 'readwrite');
+        tx.objectStore('sqlite').put(bytes, 'finance.db');
+        tx.oncomplete = () => {
+          request.result.close();
+          resolve();
+        };
+      };
+    });
+  const rawWrite = async () => {
+    memory += 1;
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      void persist(marks.tag('finance.db', current ?? new Uint8Array([memory])));
+    }, 250);
+  };
+  const write = () => {
+    void rawWrite();
+    marks.wrote('finance.db');
+  };
+  const hooks = (window as unknown as Record<string, { written(m: unknown, r: string, run: () => Promise<void>): Promise<void> }>).__driveHooks;
+  (window as unknown as Record<string, unknown>).emu = {
+    write,
+    heldWrite: () => hooks.written(marks, 'finance.db', rawWrite),
+    store: (...bytes: number[]) => {
+      current = new Uint8Array(bytes);
+      write();
+    },
+    memory: () => memory,
+    burst: (everyMs: number, forMs: number) => {
+      let left = Math.floor(forMs / everyMs);
+      const tick = () => {
+        write();
+        left -= 1;
+        if (left > 0) setTimeout(tick, everyMs);
+      };
+      tick();
+    },
+  };
+}
+
+async function sqliteBytes(statements: string): Promise<number[]> {
+  const wasmBinary = readFileSync(createRequire(import.meta.url).resolve('sql.js/dist/sql-wasm.wasm'));
+  const SQL = await initSqlJs({ wasmBinary });
+  const db = new SQL.Database();
+  db.run(statements);
+  const bytes = [...db.export()];
+  db.close();
+  return bytes;
+}
+
+async function shimSession(body = '<main>Saved page</main>'): Promise<Session> {
+  if (browser === null) throw new Error('no browser');
+  context = await browser.newContext({ viewport: VIEWPORT });
+  await context.route('http://drive.test/**', (route) => route.fulfill({ contentType: 'text/html', body: shell(body) }));
+  await context.addInitScript(installShimMarks, { key: MARKS_KEY, version: MARKS_VERSION, database: 'finance-app-shim', store: 'sqlite' });
+  await context.addInitScript({ content: `${afterHold.toString()}\n${written.toString()}\nwindow.__driveHooks = { afterHold, written };` });
+  await context.addInitScript(emulateShim);
+  page = await context.newPage();
+  await page.goto('http://drive.test/');
+  return Session.attach(page, { baseUrl: 'http://drive.test/', out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000 });
+}
+
+const emu = <T>(call: string, ...args: number[]): Promise<T> =>
+  pageNow().evaluate(([name, values]) => (window as unknown as Record<string, Record<string, (...a: number[]) => T>>).emu[name](...values), [call, args] as const);
+
+describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', () => {
+  beforeAll(async () => {
+    browser = await chromium.launch();
+    out = mkdtempSync(path.join(os.tmpdir(), 'drive-page-steps-'));
+  }, 60_000);
+
+  afterEach(async () => {
+    await context?.close();
+    context = null;
+    page = null;
+  });
+
+  afterAll(async () => {
+    await browser?.close();
+    browser = null;
+    if (out !== '') rmSync(out, { recursive: true, force: true });
+  });
+
+  describe('modal dialogs in every form the app or a browser makes', () => {
+    const BEHIND = '<main><section aria-label="Spending"><h1>Spending</h1><p>Green Basket Market</p><button onclick="window.behindClicked=true">Edit Green Basket Market</button><label>Note behind <input></label></section><div role="status" aria-live="polite">Saved</div></main>';
+    const INSIDE = '<h2 id="review-title">Review transactions</h2><p>HARBORVIEW GROCER</p><button onclick="window.saveClicked=true">Save</button>';
+    const FORMS: Record<string, string> = {
+      'aria-modal': `${BEHIND}<div role="dialog" aria-modal="true" aria-labelledby="review-title">${INSIDE}</div>`,
+      alertdialog: `${BEHIND}<div role="alertdialog" aria-labelledby="review-title">${INSIDE}</div>`,
+      'native showModal': `${BEHIND}<dialog id="native" aria-labelledby="review-title">${INSIDE}</dialog><script>document.getElementById('native').showModal()</script>`,
+      'page hidden like Radix': `<div id="app">${BEHIND.replace('<main>', '<main aria-hidden="true" data-aria-hidden="true">').replace('<div role="status" aria-live="polite">Saved</div></main>', '</main><div role="status" aria-live="polite">Saved</div>')}</div><div aria-hidden="true" data-aria-hidden="true" style="position:fixed;inset:0;background:rgba(0,0,0,.5)"></div><div role="dialog" aria-labelledby="review-title" style="position:fixed;top:40px;left:40px;background:#fff;padding:12px">${INSIDE}</div>`,
+      'page inert': `<div inert>${BEHIND}</div><div role="dialog" aria-labelledby="review-title" style="position:fixed;top:40px;left:40px;background:#fff;padding:12px">${INSIDE}</div>`,
+    };
+    const NOT_SEARCHED = 'dialog "Review transactions" (modal: the page behind "Review transactions" was not searched)';
+
+    for (const [form, body] of Object.entries(FORMS)) {
+      it(`searches only the dialog while it is open (${form}) and says so by name, pass or fail`, async () => {
+        const session = await open(shell(body));
+        expect(passed(await step(session, 'expect-text "HARBORVIEW GROCER"'))).toContain('(modal: the page behind "Review transactions" was not searched)');
+        expect(failed(await step(session, 'expect-text "Green Basket Market"'))).toContain(NOT_SEARCHED);
+        expect(passed(await step(session, 'expect-no-text "Green Basket Market"'))).toBe(`"Green Basket Market" is not shown in ${NOT_SEARCHED}`);
+        expect(failed(await step(session, 'expect-no-text "HARBORVIEW GROCER"'))).toMatch(/is still shown in dialog "Review transactions"/);
+        const behindToo = await step(session, 'expect-no-text "Green Basket Market" full');
+        const behindText = behindToo.ok ? behindToo.summary : behindToo.problem;
+        expect(behindText).toMatch(/"Green Basket Market" is (still (partly )?shown in (section "Spending"|the main area)|not shown in the whole page; it is present but not visible: it is covered by)/);
+        expect(behindText).not.toContain('was not searched');
+        expect(failed(await step(session, 'click "Edit Green Basket Market"'))).toContain(`Nothing clickable is named "Edit Green Basket Market" in ${NOT_SEARCHED}`);
+        expect(await pageNow().evaluate(() => (window as unknown as { behindClicked?: boolean }).behindClicked ?? false)).toBe(false);
+        expect(failed(await step(session, 'fill "Note behind" hello'))).toContain(NOT_SEARCHED);
+        expect(passed(await step(session, 'click Save'))).toContain(`button "Save" in ${NOT_SEARCHED}`);
+        expect(await pageNow().evaluate(() => (window as unknown as { saveClicked?: boolean }).saveClicked ?? false)).toBe(true);
+        expect(passed(await step(session, 'screenshot modal.png'))).toContain('the window only, with dialog "Review transactions" open');
+      });
+    }
+
+    it('keeps searching the page behind a dialog that is not modal, and says nothing about a modal dialog', async () => {
+      const session = await open(shell(`${BEHIND}<div role="dialog" aria-labelledby="review-title" style="position:fixed;top:40px;right:20px;background:#fff">${INSIDE}</div>`));
+      expect(passed(await step(session, 'expect-text "Green Basket Market"'))).not.toContain('modal');
+      expect(passed(await step(session, 'click "Edit Green Basket Market"'))).not.toContain('modal');
+      expect(await pageNow().evaluate(() => (window as unknown as { behindClicked?: boolean }).behindClicked ?? false)).toBe(true);
+    });
+
+    it('reaches a choice list the modal dialog portals outside itself, and one opened from the page with no dialog', async () => {
+      const portaled = await open(
+        shell(
+          `<div aria-hidden="true" data-aria-hidden="true">${BEHIND}</div><div role="dialog" aria-labelledby="review-title" style="position:fixed;top:40px;left:40px;background:#fff">${INSIDE}<button role="combobox" aria-expanded="true" aria-controls="category-list">Category</button></div><div style="position:fixed;top:300px;left:40px;background:#fff"><div role="listbox" id="category-list"><div role="option" onclick="window.picked='Groceries'">Groceries</div></div></div>`,
+        ),
+      );
+      expect(passed(await step(portaled, 'click Groceries'))).toContain('option "Groceries"');
+      expect(await pageNow().evaluate(() => (window as unknown as { picked?: string }).picked)).toBe('Groceries');
+      expect(passed(await step(portaled, 'expect-no-text "Green Basket Market"'))).toContain(NOT_SEARCHED);
+      await context?.close();
+      const plain = await open(
+        shell(
+          `<main><h1>Budget</h1><button role="combobox" aria-expanded="true" aria-controls="month-list">Month</button></main><div style="position:fixed;top:300px;left:40px;background:#fff"><div role="listbox" id="month-list"><div role="option" onclick="window.picked='December'">December</div></div></div>`,
+        ),
+      );
+      expect(passed(await step(plain, 'click December'))).not.toContain('modal');
+      expect(await pageNow().evaluate(() => (window as unknown as { picked?: string }).picked)).toBe('December');
+    });
+
+    const IN_MODAL_POPUPS = `<div aria-hidden="true" data-aria-hidden="true">${BEHIND}</div><div aria-hidden="true" data-aria-hidden="true" style="position:fixed;inset:0;background:rgba(0,0,0,.5)"></div><div role="dialog" aria-labelledby="review-title" style="position:fixed;top:20px;left:20px;width:400px;background:#fff;padding:8px">${INSIDE}<button role="combobox" aria-expanded="true" aria-controls="category-list">Category</button><button aria-expanded="true" aria-controls="term-pop">backdoor</button></div><div style="position:fixed;top:260px;left:20px;background:#fff;padding:8px"><div role="listbox" id="category-list"><div role="option">Groceries</div><div role="option">Dining out</div></div></div><div role="dialog" id="term-pop" style="position:fixed;top:400px;left:20px;background:#fff;padding:8px"><p>A two-step workaround for high earners</p></div>`;
+    const UNLINKED_POPOVER = '<div role="dialog" style="position:fixed;top:500px;left:20px;background:#fff;padding:8px"><p>Opened with no link back to its button</p></div>';
+    const POPUP_PLACE = 'in a list, popover or message over dialog "Review transactions"';
+
+    it('searches the lists and popovers open over the modal dialog with text steps, and lists them in names and snapshot', async () => {
+      const inPopup = async (session: Session, text: string) => {
+        const found = passed(await step(session, `expect-text "${text}"`));
+        expect(found, text).toContain(POPUP_PLACE);
+        expect(found, text).toContain('(modal: the page behind "Review transactions" was not searched)');
+        const still = failed(await step(session, `expect-no-text "${text}"`));
+        expect(still, text).toMatch(/is still shown/);
+        expect(still, text).toContain(POPUP_PLACE);
+      };
+      const session = await open(shell(IN_MODAL_POPUPS));
+      for (const text of ['Dining out', 'A two-step workaround for high earners']) await inPopup(session, text);
+      expect(passed(await step(session, 'expect-no-text "Green Basket Market"'))).toContain(NOT_SEARCHED);
+      expect(failed(await step(session, 'expect-text "Green Basket Market"'))).toContain(`not shown in ${NOT_SEARCHED}, nor in the lists, popovers or messages open over it`);
+      const named = passed(await step(session, 'names'));
+      expect(named).toContain('and the lists, popovers or messages open over it');
+      expect(named).toContain('listbox: nothing chosen (2 options)');
+      expect(named).toContain('button "Save"');
+      expect(passed(await step(session, 'snapshot'))).toContain('A two-step workaround for high earners');
+      await context?.close();
+      const unlinked = await open(shell(IN_MODAL_POPUPS).replace('</body>', `${UNLINKED_POPOVER}</body>`));
+      await inPopup(unlinked, 'Opened with no link back to its button');
+      expect(passed(await step(unlinked, 'expect-no-text "Green Basket Market"'))).toContain(NOT_SEARCHED);
+    });
+
+    it('searches a status message shown in a later layer over the modal dialog, and not a live region drawn too small to see', async () => {
+      const status = '<div role="status" aria-live="polite" style="position:fixed;top:520px;left:20px;background:#fff;padding:8px">Saved 4 rows</div>';
+      const announcer = '<div aria-live="assertive" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">Announced only</div>';
+      const session = await open(shell(IN_MODAL_POPUPS).replace('</body>', `${status}${announcer}</body>`));
+      expect(passed(await step(session, 'expect-text "Saved 4 rows"'))).toContain(POPUP_PLACE);
+      expect(failed(await step(session, 'expect-no-text "Saved 4 rows"'))).toContain(POPUP_PLACE);
+      expect(passed(await step(session, 'expect-no-text "Announced only"'))).toContain(NOT_SEARCHED);
+    });
+
+    it('searches the page again while a dialog is closing, since a person sees the page through it', async () => {
+      const session = await open(shell(`<div aria-hidden="true" data-aria-hidden="true">${BEHIND}</div><div role="dialog" aria-modal="true" data-state="closed" aria-labelledby="review-title" style="position:fixed;top:400px;left:40px;background:#fff;padding:12px">${INSIDE}</div>`));
+      const shown = failed(await step(session, 'expect-no-text "Green Basket Market"'));
+      expect(shown).toMatch(/is still shown/);
+      expect(shown).not.toContain('was not searched');
+    });
+
+    it('names the modal dialog in the result of select', async () => {
+      const session = await open(shell(`${BEHIND}<div role="dialog" aria-modal="true" aria-labelledby="review-title">${INSIDE}<label>As of month <select><option>Oct</option><option>Nov</option></select></label></div>`));
+      expect(passed(await step(session, 'select "As of month" Nov'))).toContain(`chose "Nov" in combobox "As of month" in ${NOT_SEARCHED}`);
+    });
+
+    it('searches only the dialog for a region named inside it while it is open', async () => {
+      const session = await open(shell(FORMS['page hidden like Radix']));
+      expect(passed(await step(session, 'expect-text "HARBORVIEW GROCER" in "Review transactions"'))).toContain('HARBORVIEW GROCER');
+      expect(failed(await step(session, 'expect-text "Green Basket Market" in "Spending"'))).toMatch(/No card, row, list item, section or dialog is named "Spending"/);
+    });
+  });
+
+  describe('screenshot full', () => {
+    const tall = appShell(`<div style="height:2400px;padding:8px">Top of the page<div style="position:absolute;top:2300px">Bottom line</div></div>`);
+
+    it('captures what the main area scrolls, states the real pixel size, and puts the window back', async () => {
+      const session = await open(tall);
+      const result = passed(await step(session, 'screenshot tall.png full'));
+      const size = imageSize(readFileSync(path.join(out, 'tall.png')));
+      expect(size?.width).toBe(1024);
+      expect(size?.height ?? 0).toBeGreaterThanOrEqual(2400);
+      expect(result).toContain(`(${size?.width}x${size?.height} px): the whole page`);
+      expect(result).toMatch(/the window grew to 1024x\d+ for the shot and is back to 1024x700/);
+      expect(pageNow().viewportSize()).toEqual(VIEWPORT);
+    });
+
+    it('leaves out how much the main area scrolls while a dialog is open, since that is the page behind it', async () => {
+      const session = await open(appShell(`<div style="height:2400px">Tall page</div><div role="dialog" aria-modal="true" aria-label="Review transactions" style="position:fixed;inset:80px;background:#fff">Rows</div>`));
+      const result = passed(await step(session, 'screenshot dialog.png'));
+      expect(result).toMatch(/\(1024x700 px\): the window only, with dialog "Review transactions" open$/);
+    });
+
+    it('says a plain screenshot is the window only and how much the main area hides', async () => {
+      const session = await open(tall);
+      const result = passed(await step(session, 'screenshot window.png'));
+      expect(result).toMatch(/\(1024x700 px\): the window only; the main area scrolls [\d,]+ px more \(use full to capture it\)/);
+    });
+
+    it('fails, saving nothing, when a box keeps content scrolled inside itself', async () => {
+      const session = await open(
+        appShell(`<div style="height:1200px">Top<div style="height:200px;overflow-y:auto;border:1px solid"><div style="height:2000px">Long list</div></div></div>`),
+      );
+      const problem = failed(await step(session, 'screenshot stuck.png full'));
+      expect(problem).toMatch(/Could not capture the whole page: <div> "Long list" keeps 1,8\d\d of its 2,0\d\d px scrolled inside itself/);
+      expect(existsSync(path.join(out, 'stuck.png'))).toBe(false);
+      expect(pageNow().viewportSize()).toEqual(VIEWPORT);
+    });
+
+    it('says when the whole-page image cannot show what the page scrolls sideways', async () => {
+      const session = await open(appShell(`<div style="height:1200px;width:1400px">Tall and wide</div>`));
+      expect(passed(await step(session, 'screenshot wide.png full'))).toMatch(/the whole page[\s\S]*; the page also scrolls 557 px sideways, which the image does not show/);
+    });
+
+    it('fails when the page is taller than one screenshot can hold', async () => {
+      const session = await open(appShell(`<div style="height:20000px">Very tall</div>`));
+      expect(failed(await step(session, 'screenshot huge.png full'))).toMatch(/taller than the 16,000 px one screenshot can hold/);
+    });
+  });
+
+  describe('expect-no-sideways-scroll', () => {
+    it('passes when everything fits, and lists a box that is meant to scroll sideways on its own', async () => {
+      const session = await open(
+        appShell(`<p>Fine</p><div aria-label="Holdings table" style="overflow-x:auto;width:300px"><table style="width:900px"><tr><td>Wide table</td></tr></table></div>`),
+      );
+      const result = passed(await step(session, 'expect-no-sideways-scroll'));
+      expect(result).toMatch(/nothing scrolls sideways at 1024 px wide: the page, the main area fit/);
+      expect(result).toMatch(/"Holdings table" scrolls sideways inside its own box by 600 px/);
+    });
+
+    it('fails when the main area can scroll sideways, naming the widest thing and by how much', async () => {
+      const session = await open(appShell(`<div style="width:1400px">Wide banner</div>`));
+      expect(failed(await step(session, 'expect-no-sideways-scroll'))).toMatch(
+        /the main area can scroll sideways by 557 px at 1024 px wide; the worst offender is <div> "Wide banner", 557 px past the edge/,
+      );
+    });
+
+    it('fails when the page itself can scroll sideways', async () => {
+      const session = await open(shell(`<div style="width:1300px">Too wide</div>`));
+      expect(failed(await step(session, 'expect-no-sideways-scroll'))).toMatch(/^the page can scroll sideways by 276 px/);
+    });
+
+    it('fails when something is cut off by the right edge even though nothing scrolls', async () => {
+      const session = await open(
+        shell(`<div style="width:100vw;height:100vh;overflow:hidden"><header style="display:flex"><span style="flex:none;width:1100px">A very long title</span><button style="flex:none;width:80px">Save</button></header></div>`),
+      );
+      const outcome = await step(session, 'expect-no-sideways-scroll');
+      expect(failed(outcome)).toMatch(/hides 156 px of content past its right edge \(overflow hidden\) at 1024 px wide; the worst offender is button "Save", 156 px past the edge/);
+      expect(!outcome.ok && outcome.details?.join('\n')).toMatch(/button "Save" is cut off by the right edge of the window by 156 px/);
+    });
+
+    it('fails when an open dialog can scroll sideways', async () => {
+      const session = await open(
+        appShell(
+          `<p>Behind</p><div role="dialog" aria-label="Review transactions" style="position:fixed;left:100px;top:40px;width:600px;max-height:400px;overflow-y:auto;background:#fff;border:1px solid"><table style="width:900px"><tr><td>Row</td></tr></table></div>`,
+        ),
+      );
+      expect(failed(await step(session, 'expect-no-sideways-scroll'))).toMatch(/dialog "Review transactions" can scroll sideways by 30\d px/);
+    });
+  });
+
+  describe('expect-no-sideways-scroll, content hidden past a right edge', () => {
+    it('fails a box that hides wide content behind overflow hidden inside the window', async () => {
+      const session = await open(
+        appShell(`<div style="margin-right:24px;overflow-x:hidden"><table style="width:1800px"><tr><td>Date</td><td style="text-align:right">Amount column far right</td></tr></table></div>`),
+      );
+      expect(failed(await step(session, 'expect-no-sideways-scroll'))).toMatch(/^<div> "Date Amount column far right" hides 9\d\d px of content past its right edge \(overflow hidden\) at 1024 px wide/);
+    });
+
+    it('fails a main area that hides its overflow', async () => {
+      const session = await open(
+        shell(`<div style="display:flex;height:100vh"><aside style="width:180px">Side</aside><main style="flex:1;min-width:0;overflow:hidden;margin-right:8px"><div style="width:1400px">Wide banner <button style="float:right">Save</button></div></main></div>`),
+      );
+      expect(failed(await step(session, 'expect-no-sideways-scroll'))).toMatch(/^the main area hides 5\d\d px of content past its right edge \(overflow hidden\)/);
+    });
+
+    it('leaves deliberate one-line truncation alone', async () => {
+      const session = await open(appShell(`<p style="width:200px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">A very long account name that is cut with an ellipsis on purpose</p>`));
+      passed(await step(session, 'expect-no-sideways-scroll'));
+    });
+
+    it('lists every offender under the failure and names what sets the page width', async () => {
+      const session = await open(shell(`<div style="position:absolute;left:1100px;width:200px;height:10px;opacity:0" aria-label="Far marker"></div><div style="width:100vw;overflow:hidden"><p style="white-space:nowrap;margin:0">${'Long unbroken words '.repeat(12)}</p></div>`));
+      const outcome = await step(session, 'expect-no-sideways-scroll');
+      expect(failed(outcome)).toMatch(/^the page can scroll sideways by 276 px at 1024 px wide; the worst offender is <div> "Far marker" \(not visible\) sets the page width, 276 px past the edge \(\d+ more listed below\)/);
+      expect(!outcome.ok && outcome.details?.join('\n')).toMatch(/text "Long unbroken words[^"]*" in <p> "Long unbroken words[^"]*" is cut off by the right edge of the window by 8\d\d px/);
+    });
+  });
+
+
+  describe('text fields that show only part of their value', () => {
+    const rows = appShell(`<label>Merchant name for row 2 <input style="width:120px" value="HARBORVIEW GROCERY AND DELI MARKET #2214"></label> <label>Amount <input style="width:120px" value="45.67"></label>`);
+
+    it('keeps the layout verdict about the page, and lists a field that holds more than it shows in its own words', async () => {
+      const session = await open(rows);
+      const outcome = await step(session, 'expect-no-sideways-scroll');
+      expect(passed(outcome)).toMatch(/nothing scrolls sideways at 1024 px wide[\s\S]*1 text field shows only part of its value, listed below; check fields with expect-whole-values/);
+      expect(outcome.ok && outcome.details).toContainEqual(expect.stringMatching(/^field: textbox "Merchant name for row 2" shows only part of its value: \d+ px of it is past its right edge/));
+    });
+
+    it('expect-whole-values fails on such a field and passes when every value fits', async () => {
+      const session = await open(rows);
+      expect(failed(await step(session, 'expect-whole-values'))).toMatch(/^textbox "Merchant name for row 2" shows only part of its value: \d+ px of it is past its right edge \("HARBORVIEW GROCERY/);
+      expect(passed(await step(session, 'fill "Merchant name for row 2" HARBORVIEW'))).toMatch(/holds "HARBORVIEW"/);
+      expect(passed(await step(session, 'expect-whole-values'))).toMatch(/every text field shown in the main area shows its whole value \(2 checked\)/);
+    });
+  });
+
+  describe('screenshot full and boxes that scroll sideways inside themselves', () => {
+    it('says the whole-page image does not show what boxes scroll sideways', async () => {
+      const session = await open(appShell(`<div style="height:1200px"><div aria-label="Positions table" style="overflow-x:auto;width:300px"><table style="width:900px"><tr><td>Wide</td></tr></table></div></div>`));
+      expect(passed(await step(session, 'screenshot inner.png full'))).toMatch(/; 1 box scrolls sideways inside itself \(<div> "Positions table"|"Positions table".*up to 600 px\), which the image does not show/);
+    });
+  });
+
+  describe('expect-contrast refuses what it cannot measure', () => {
+    it('refuses a veil drawn over the label from inside its own element', async () => {
+      const session = await open(shell(`<button style="position:relative;background:#fff;color:#111;border:1px solid #111;padding:8px 16px">Save changes<span style="position:absolute;inset:0;background:rgba(255,255,255,0.85)"></span></button>`));
+      expect(failed(await step(session, 'expect-contrast "Save changes"'))).toMatch(/Could not measure[\s\S]*something is drawn over "Save changes"/);
+    });
+
+    it('refuses a background layer drawn at less than full opacity', async () => {
+      const session = await open(shell(`<div style="position:relative;height:40px;background:#fff"><div style="position:absolute;inset:0;background:#000;opacity:0.05"></div><p style="position:relative;margin:0;color:#888">Sibling layer text</p></div>`));
+      expect(failed(await step(session, 'expect-contrast "Sibling layer text"'))).toMatch(/Could not measure[\s\S]*a layer behind the text \(<div>\) is drawn at 5% opacity/);
+    });
+
+    it('refuses an image behind, a filter, text outside the window, nothing opaque behind, and transparent text', async () => {
+      const pixel = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+      const session = await open(
+        `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;font:16px sans-serif;color:#111}</style></head><body><div id="root">
+          <div style="position:relative;background:#fff"><img src="${pixel}" style="position:absolute;inset:0;width:100%;height:100%"><p style="position:relative;margin:0">Over a photo</p></div>
+          <p style="background:#fff;filter:contrast(2)">Filtered words</p>
+          <p style="background:#fff;position:fixed;top:1500px;left:0">Far below</p>
+          <p>Nothing behind</p>
+          <p style="background:#fff;color:transparent">Clear words</p>
+        </div></body></html>`,
+      );
+      expect(failed(await step(session, 'expect-contrast "Over a photo"'))).toMatch(/an image \(<img>\) is drawn behind the text/);
+      expect(failed(await step(session, 'expect-contrast "Filtered words"'))).toMatch(/a filter or blend mode on <p> "Filtered words" changes the colours/);
+      expect(failed(await step(session, 'expect-contrast "Nothing behind"'))).toMatch(/nothing opaque is drawn behind the text/);
+      expect(failed(await step(session, 'expect-contrast "Clear words"'))).toMatch(/is transparent/);
+      expect(failed(await step(session, 'expect-contrast "Far below"'))).toMatch(/is outside the window/);
+    });
+  });
+
+  describe('expect-contrast', () => {
+    const swatches = shell(`
+      <p style="color:#111;background:#fff">Readable text</p>
+      <p style="color:#aaa;background:#fff">Faint text</p>
+      <p style="font-size:24px;color:#888;background:#fff">Big grey</p>
+      <p style="font-size:16px;color:#888;background:#fff">Small grey</p>
+      <div style="background:#000"><p style="background:rgba(255,255,255,0.5);color:#000">Half white</p></div>
+      <div style="background:linear-gradient(red, blue)"><span style="color:#fff">On a gradient</span></div>
+      <p style="opacity:0.5;color:#000;background:#fff">Faded</p>
+      <p style="color:oklch(0.25 0 0);background:#fff">Modern colour</p>
+      <div style="position:relative"><p style="color:#000;background:#fff">Hidden under</p><div style="position:absolute;inset:0;background:#fff">Cover</div></div>`);
+
+    it('passes readable text and prints the measured ratio and colours', async () => {
+      const session = await open(swatches);
+      expect(passed(await step(session, 'expect-contrast "Readable text"'))).toMatch(/has contrast 18\.\d\d:1 for "Readable text" \(#111111 on #ffffff, 16 px weight 400, normal text, needs 4\.5\)/);
+    });
+
+    it('fails text below 4.5:1', async () => {
+      const session = await open(swatches);
+      expect(failed(await step(session, 'expect-contrast "Faint text"'))).toMatch(/has contrast 2\.3\d:1 for "Faint text"[\s\S]*below the 4\.5:1 it needs/);
+    });
+
+    it('holds large text to 3:1 and normal text of the same colour to 4.5:1', async () => {
+      const session = await open(swatches);
+      expect(passed(await step(session, 'expect-contrast "Big grey"'))).toMatch(/3\.5\d:1[\s\S]*large text, needs 3\)/);
+      expect(failed(await step(session, 'expect-contrast "Small grey"'))).toMatch(/3\.5\d:1[\s\S]*normal text, needs 4\.5/);
+    });
+
+    it('uses a ratio given in the step', async () => {
+      const session = await open(swatches);
+      expect(failed(await step(session, 'expect-contrast "Big grey" 4.5:1'))).toMatch(/needs 4\.5\)[\s\S]*below the 4\.5:1/);
+    });
+
+    it('measures text split over several elements once per colour', async () => {
+      const session = await open(shell(`<p style="color:#333;background:#fff"><span>4</span> of <span>4</span> rows will be saved</p>`));
+      const outcome = await step(session, 'expect-contrast "4 of 4 rows will be saved"');
+      expect(passed(outcome)).toMatch(/for "4 of 4 rows will be saved" \(#333333 on #ffffff/);
+      expect(outcome.ok && outcome.details).toBeUndefined();
+    });
+
+    it('composites a see-through background over what is behind it', async () => {
+      const session = await open(swatches);
+      expect(passed(await step(session, 'expect-contrast "Half white"'))).toMatch(/#000000 on #(7f7f7f|808080)/);
+    });
+
+    it('reads modern CSS colours through the browser', async () => {
+      const session = await open(swatches);
+      expect(passed(await step(session, 'expect-contrast "Modern colour"'))).toMatch(/for "Modern colour" \(#[0-9a-f]{6} on #ffffff/);
+    });
+
+    it('fails with "could not measure" when a decorative layer may sit behind the text', async () => {
+      const session = await open(
+        shell(`<div style="background:#fff"><p class="deco" style="position:relative;color:#000">Decorated</p></div>`, '<style>.deco::before{content:"";position:absolute;inset:0;background:#000;z-index:-1}</style>'),
+      );
+      expect(failed(await step(session, 'expect-contrast Decorated'))).toMatch(/Could not measure[\s\S]*decorative layer \(::before on <p> "Decorated"\)/);
+    });
+
+    it('fails with "could not measure" on a gradient or covered text, and measures a faded element through its opacity', async () => {
+      const session = await open(swatches);
+      expect(failed(await step(session, 'expect-contrast "On a gradient"'))).toMatch(/Could not measure the contrast of "On a gradient"[\s\S]*image or gradient/);
+      expect(failed(await step(session, 'expect-contrast Faded'))).toMatch(/has contrast 3\.9\d:1 for "Faded" \(#(7f7f7f|808080) on #ffffff[\s\S]*through 50% opacity[\s\S]*below/);
+      expect(failed(await step(session, 'expect-contrast "Hidden under"'))).toMatch(/Could not measure[\s\S]*something is drawn over/);
+    });
+  });
+
+
+  describe('expect-contrast samples every line and both ends', () => {
+    it('fails a paragraph whose second line sits on a dark band, and a line that runs from white onto one', async () => {
+      const session = await open(
+        shell(`
+          <div style="position:relative;width:300px;background:#fff">
+            <div style="position:absolute;left:0;right:0;top:24px;height:24px;background:#111"></div>
+            <p style="position:relative;margin:0;line-height:24px;color:#222">Words on the first line that wrap onto a second line</p>
+          </div>
+          <div style="position:relative;width:600px;background:#fff;margin-top:16px">
+            <div style="position:absolute;top:0;bottom:0;left:200px;right:0;background:#111"></div>
+            <p style="position:relative;margin:0;white-space:nowrap;color:#222">Words that run from white onto the dark band</p>
+          </div>`),
+      );
+      const wrapped = await step(session, 'expect-contrast "Words on the first line that wrap onto a second line"');
+      expect(failed(wrapped)).toMatch(/has contrast 1\.\d\d:1 for "Words on the first line that wrap onto a second[^"]*" \(#222222 on #111111[\s\S]*of line 2\)[\s\S]*below the 4\.5:1 it needs/);
+      const across = await step(session, 'expect-contrast "Words that run from white onto the dark band"');
+      expect(failed(across)).toMatch(/has contrast 1\.\d\d:1 [\s\S]*#222222 on #111111[\s\S]*at the right end of line 1[\s\S]*below/);
+    });
+
+    it('says how many points it measured on how many lines', async () => {
+      const session = await open(shell(`<p style="width:200px;line-height:24px;color:#111;background:#fff">A readable paragraph that wraps onto more than one line of text</p>`));
+      expect(passed(await step(session, 'expect-contrast "A readable paragraph that wraps onto more than one line of text"'))).toMatch(/the worst of \d+ points measured on [2-9] lines/);
+    });
+  });
+
+  describe('expect-contrast through a faded box', () => {
+    it('blends a faded row over the plain colour behind it and measures the colours a person sees', async () => {
+      const session = await open(
+        shell(`<div style="background:#fff">
+          <div style="opacity:0.6"><p style="margin:0;color:#111;background:#fff">Duplicate row</p></div>
+          <div style="opacity:0.6"><p style="margin:0;color:#777;background:#fff">Faint duplicate</p></div>
+        </div>`),
+      );
+      expect(passed(await step(session, 'expect-contrast "Duplicate row"'))).toMatch(/for "Duplicate row" \(#707070 on #ffffff, [\s\S]*through 60% opacity/);
+      expect(failed(await step(session, 'expect-contrast "Faint duplicate"'))).toMatch(/for "Faint duplicate" \(#adadad on #ffffff[\s\S]*through 60% opacity[\s\S]*below the 4\.5:1 it needs/);
+    });
+
+    it('still refuses a faded box over an image, where the colour behind cannot be read', async () => {
+      const pixel = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+      const session = await open(shell(`<div style="position:relative;background:#fff"><img src="${pixel}" style="position:absolute;inset:0;width:100%;height:100%"><div style="position:relative;opacity:0.6"><p style="margin:0;color:#111">Faded over a photo</p></div></div>`));
+      expect(failed(await step(session, 'expect-contrast "Faded over a photo"'))).toMatch(/Could not measure[\s\S]*an image \(<img>\) is drawn behind the text/);
+    });
+  });
+
+
+  describe('the failure screenshot shows what failed', () => {
+    const far = appShell(`<div style="height:1600px">Top of the check-in</div><div style="border:1px solid #ccc;padding:8px">Partner Savings<br><label>balance for Partner Savings <input value="12000"></label></div><div style="height:600px"></div>`);
+    const inView = () =>
+      pageNow().evaluate(() => {
+        const input = document.querySelector('input');
+        if (input === null) return false;
+        const rect = input.getBoundingClientRect();
+        return rect.top >= 0 && rect.bottom <= window.innerHeight;
+      });
+
+    it('scrolls the failing control into view, outlines it for the shot, and leaves no outline behind', async () => {
+      const session = await open(far);
+      expect(await inView()).toBe(false);
+      failed(await step(session, 'expect-empty "balance for Partner Savings"', 2));
+      const evidence = await session.failureEvidence(2);
+      expect(evidence.outlined).toBe('textbox "balance for Partner Savings"');
+      expect(await inView()).toBe(true);
+      expect(await pageNow().evaluate(() => document.querySelectorAll('[data-cairn-drive-outline]').length)).toBe(0);
+      expect(evidence.screenshot !== null && existsSync(evidence.screenshot)).toBe(true);
+    });
+
+    it('records nothing about scrolling for the shot of a control step, since that shot is not measured, and keeps its line', async () => {
+      const session = await open(far);
+      failed(await step(session, 'expect-empty "balance for Partner Savings"', 2));
+      await session.failureEvidence(2);
+      expect(await inView()).toBe(true);
+      failed(await step(session, 'expect-empty "balance for Partner Savings"', 3));
+      const again = await session.failureEvidence(3);
+      expect(again.outlined).toBe('textbox "balance for Partner Savings"');
+      expect('scrolledForShot' in again).toBe(false);
+      expect(JSON.parse(JSON.stringify(again))).not.toHaveProperty('scrolledForShot');
+      expect(failureShotNote(again)).toBe(' (scrolled to textbox "balance for Partner Savings" and outlined it in red)');
+    });
+
+    it('outlines the region when the step named one and nothing inside it was found', async () => {
+      const session = await open(far);
+      failed(await step(session, 'expect-text "Saved" in "Partner Savings"', 3));
+      expect((await session.failureEvidence(3)).outlined).toBe('card "Partner Savings"');
+    });
+
+    it('says nothing was outlined when the step had no target on the page', async () => {
+      const session = await open(far);
+      failed(await step(session, 'expect-text "Nowhere at all"', 4));
+      expect((await session.failureEvidence(4)).outlined).toBeNull();
+    });
+  });
+
+  describe('text checks look where a person looks', () => {
+    it('leaves the sidebar out unless full is given, and says where the text is instead', async () => {
+      const session = await open(appShell('<h1>Settings</h1><p>Pick a theme.</p>', SIDEBAR));
+      const problem = failed(await step(session, 'expect-text Spending'));
+      expect(problem).toMatch(/"Spending" is not shown outside the sidebar; it is shown in the sidebar \(navigation "Primary"\), link "Spending"/);
+      expect(passed(await step(session, 'expect-text "Spending" full'))).toMatch(/found "Spending" in the sidebar \(navigation "Primary"\), link "Spending"/);
+      expect(passed(await step(session, 'expect-text Settings'))).toMatch(/found "Settings" in the main area, heading "Settings"/);
+    });
+
+    it('counts text a person reaches by scrolling the main area as shown, and scrolls it into view to check what covers it', async () => {
+      const session = await open(appShell('<div style="height:2000px">Top</div><p>Far down the list</p>'));
+      expect(passed(await step(session, 'expect-text "Far down the list"'))).toMatch(/found "Far down the list" in the main area, paragraph "Far down the list"$/);
+      expect(failed(await step(session, 'expect-no-text "Far down the list"'))).toMatch(/still shown in the main area/);
+    });
+
+    it('leaves every box scrolled as it found it, so a list that draws only the rows near the window keeps the rows a person saw', async () => {
+      const rows = 'Array.from({length:40},function(_,i){return i})';
+      const session = await open(
+        appShell(`<div id="virtual" style="height:200px;overflow-y:auto"><div id="rows" style="position:relative;height:1600px"></div></div><div style="height:1500px"></div><p>Far footer</p>
+          <script>(function(){var box=document.getElementById('virtual');var holder=document.getElementById('rows');function draw(){holder.innerHTML=${rows}.filter(function(i){return i*40>=box.scrollTop-50&&i*40<box.scrollTop+400}).map(function(i){return '<div style="position:absolute;top:'+(i*40)+'px;height:40px">Row '+(i+1)+'</div>'}).join('')}box.addEventListener('scroll',draw);draw()})()</script>`),
+      );
+      expect(passed(await step(session, 'expect-text "Row 1"'))).toMatch(/found "Row 1"/);
+      expect(passed(await step(session, 'expect-text "Row 9"'))).toMatch(/found "Row 9" in the main area, <div> "Row 9"$/);
+      expect(passed(await step(session, 'expect-text "Far footer"'))).toMatch(/found "Far footer"/);
+      await pageNow().waitForTimeout(100);
+      expect(await pageNow().evaluate(() => [(document.getElementById('virtual') as HTMLElement).scrollTop, (document.querySelector('main') as HTMLElement).scrollTop])).toEqual([0, 0]);
+      expect(passed(await step(session, 'expect-text "Row 1"'))).toMatch(/found "Row 1"/);
+    });
+
+    it('reads words under a sticky bar as shown once they are brought to the middle, and puts the scroll back', async () => {
+      const session = await open(
+        appShell(`<div style="position:sticky;top:0;height:40px;background:#fff;border-bottom:1px solid #ccc">286 of 286 tickers</div>${Array.from({ length: 80 }, (_, i) => `<p style="margin:0;height:24px">${i === 40 ? 'MVV' : `Ticker ${i + 1}`}</p>`).join('')}`),
+      );
+      const parked = await pageNow().evaluate(() => {
+        const main = document.querySelector('main') as HTMLElement;
+        const row = Array.from(main.querySelectorAll('p')).find((p) => p.textContent === 'MVV') as HTMLElement;
+        main.scrollTop = row.offsetTop - main.offsetTop - 10;
+        return main.scrollTop;
+      });
+      expect(parked).toBeGreaterThan(0);
+      expect(passed(await step(session, 'expect-text MVV'))).toMatch(/found "MVV" in the main area/);
+      expect(failed(await step(session, 'expect-no-text MVV'))).toMatch(/^"MVV" is still shown in the main area/);
+      expect(await pageNow().evaluate(() => (document.querySelector('main') as HTMLElement).scrollTop)).toBe(parked);
+    });
+
+    it('looks only inside an open modal dialog, not at the page behind it', async () => {
+      const session = await open(
+        shell(
+          `<main><p>Balance $5,000 behind</p></main><div style="position:fixed;inset:0;background:rgba(0,0,0,.8)"></div><div role="dialog" aria-modal="true" aria-label="Edit" style="position:fixed;top:50px;left:50px;background:#fff;border:1px solid"><p>Dialog body</p><button>Save</button></div>`,
+        ),
+      );
+      expect(failed(await step(session, 'expect-text "Balance $5,000 behind"'))).toMatch(/not shown in dialog "Edit"/);
+      expect(passed(await step(session, 'expect-text "Dialog body"'))).toMatch(/found "Dialog body" in dialog "Edit", paragraph "Dialog body"/);
+      expect(passed(await step(session, 'expect-no-text "Balance $5,000 behind"'))).toBe('"Balance $5,000 behind" is not shown in dialog "Edit" (modal: the page behind "Edit" was not searched)');
+    });
+
+    it('matches whole words in the case given, and names the paragraph a match sits in', async () => {
+      const session = await open(appShell('<p>Reopens guided setup with your saved answers filled in.</p><p>AAPL Apple Inc</p>'));
+      expect(failed(await step(session, 'expect-text Saved'))).toMatch(/"Saved" is not shown as whole words in that case; the page shows "saved" in the main area, inside paragraph "Reopens guided setup/);
+      expect(failed(await step(session, 'expect-text apple'))).toMatch(/the page shows "Apple"/);
+      expect(failed(await step(session, 'expect-text guide'))).toMatch(/the page shows "guide" in the main area, inside paragraph/);
+      expect(passed(await step(session, 'expect-text saved'))).toMatch(/found "saved" in the main area, inside paragraph "Reopens guided setup with your saved answers filled in\."/);
+    });
+
+    it('fails expect-no-text on another case or part of a word, since a person still sees it', async () => {
+      const session = await open(appShell('<p role="alert">Could not save your changes</p>'));
+      expect(failed(await step(session, 'expect-no-text "could not save"'))).toMatch(/still shown as "Could not save" in the main area, inside alert/);
+      expect(passed(await step(session, 'expect-no-text "Import failed"'))).toMatch(/"Import failed" is not shown in the whole page/);
+    });
+  });
+
+  describe('text a person cannot see', () => {
+    const hidden = appShell(`<h1>Totals</h1>
+       <span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">Saved for screen readers</span>
+       <p style="opacity:0">Invisible ink</p>
+       <p style="color:transparent">Transparent words</p>
+       <p style="position:absolute;left:-9999px">Far off screen</p>
+       <div aria-hidden="true">Hidden from assistive tech</div>
+       <div style="height:20px;overflow:hidden"><p style="margin-top:60px">Clipped away</p></div>
+       <div style="position:relative"><p>Covered words</p><div style="position:absolute;inset:0;background:#fff"></div></div>
+       <div style="position:relative"><p>Veiled words</p><div style="position:absolute;inset:0;background:rgba(255,255,255,0.6)"></div></div>
+       <button aria-label="Delete row"><svg width="10" height="10"></svg></button>`);
+
+    it('fails expect-text on text that is present but not drawn for a person, saying why', async () => {
+      const session = await open(hidden);
+      expect(failed(await step(session, 'expect-text "Invisible ink"'))).toMatch(/present in the main area, paragraph "Invisible ink", but a person cannot see it: it is drawn at 0% opacity/);
+      expect(failed(await step(session, 'expect-text "Transparent words"'))).toMatch(/cannot see it: its text colour is transparent/);
+      expect(failed(await step(session, 'expect-text "Far off screen"'))).toMatch(/cannot see it: it is placed outside the page/);
+      expect(failed(await step(session, 'expect-text "Clipped away"'))).toMatch(/cannot see it: it is clipped away by <div>/);
+      expect(failed(await step(session, 'expect-text "Covered words"'))).toMatch(/cannot see it: it is covered by <div>/);
+      const veiled = failed(await step(session, 'expect-text "Veiled words"'));
+      expect(veiled).toMatch(/but the driver cannot be sure a person sees it: something see-through is drawn over it/);
+      expect(veiled).not.toContain('a person cannot see it');
+    });
+
+    it('passes screen-reader-only text, aria-hidden text and accessible names only with a note that says so', async () => {
+      const session = await open(hidden);
+      expect(passed(await step(session, 'expect-text "Saved for screen readers"'))).toMatch(/; it is screen-reader-only text, clipped to a box too small to draw it/);
+      expect(passed(await step(session, 'expect-text "Hidden from assistive tech"'))).toMatch(/; it is drawn, but hidden from screen readers \(aria-hidden\)/);
+      expect(passed(await step(session, 'expect-text "Delete row"'))).toMatch(/; it is the accessible name of button "Delete row", not text drawn on screen/);
+    });
+
+    it('passes the accessible name of a box too big to show whole, and of a control with an opaque part of its own, with the note', async () => {
+      const session = await open(
+        appShell(`<section aria-label="Tall named section" style="height:1400px"><p>Inside the tall section</p></section>
+          <div style="overflow-x:auto;width:300px"><table aria-label="Positions wide" style="width:900px"><tr><td>Wide cell</td></tr></table></div>
+          <button role="switch" aria-checked="false" aria-label="Toggle visibility of Learn" style="position:relative;width:40px;height:20px;padding:0;border:0;background:#ccc"><span style="position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff"></span></button>`),
+      );
+      expect(passed(await step(session, 'expect-text "Tall named section"'))).toMatch(/; it is the accessible name of <section> "Tall named section", not text drawn on screen/);
+      expect(passed(await step(session, 'expect-text "Positions wide"'))).toMatch(/; it is the accessible name of table "Positions wide", not text drawn on screen/);
+      expect(passed(await step(session, 'expect-text "Toggle visibility of Learn"'))).toMatch(/; it is the accessible name of switch "Toggle visibility of Learn", not text drawn on screen/);
+      expect(failed(await step(session, 'expect-no-text "Toggle visibility of Learn"'))).toMatch(/still shown[\s\S]*accessible name/);
+    });
+
+    it('passes expect-no-text on text no person can see, and fails it on text a person or a screen reader still gets', async () => {
+      const session = await open(hidden);
+      for (const text of ['Invisible ink', 'Transparent words', 'Far off screen', 'Clipped away', 'Covered words']) {
+        expect(passed(await step(session, `expect-no-text "${text}"`)), text).toMatch(/is not shown in the whole page; it is present but not visible: /);
+      }
+      expect(failed(await step(session, 'expect-no-text "Saved for screen readers"'))).toMatch(/still shown[\s\S]*screen-reader-only/);
+      expect(failed(await step(session, 'expect-no-text "Delete row"'))).toMatch(/still shown[\s\S]*accessible name/);
+      expect(failed(await step(session, 'expect-no-text "Veiled words"'))).toMatch(/a person may still see it/);
+    });
+  });
+
+  describe('words a person sees only in part', () => {
+    const NAME = 'Harborview Grocer and Bakery';
+    const partly = async (body: string, text: string, seen: RegExp, hiddenBy: RegExp) => {
+      const session = await open(appShell(body));
+      const shown = failed(await step(session, `expect-text "${text}"`));
+      expect(shown).toMatch(new RegExp(`^"${text}" is only partly on show in the main area, `));
+      expect(shown).toMatch(seen);
+      expect(shown).toMatch(hiddenBy);
+      const gone = failed(await step(session, `expect-no-text "${text}"`));
+      expect(gone).toMatch(new RegExp(`^"${text}" is still partly shown in the main area, `));
+      expect(gone).toMatch(seen);
+      expect(gone).toMatch(hiddenBy);
+      return session;
+    };
+
+    it('fails both steps on a line whose right half is under an opaque box, and passes a word wholly on show or wholly covered beside it', async () => {
+      const session = await partly(
+        `<div style="position:relative;width:max-content"><p style="margin:0">${NAME}</p><div style="position:absolute;top:0;bottom:0;left:50%;right:0;background:#fff"></div></div>`,
+        NAME,
+        /a person sees "Harborview Gro?c?e?r?[^"]*", and the rest is covered by <div>/,
+        /covered by <div>/,
+      );
+      expect(passed(await step(session, 'expect-text Harborview'))).toMatch(/found "Harborview" in the main area/);
+      expect(passed(await step(session, 'expect-no-text Bakery'))).toMatch(/"Bakery" is not shown in the whole page; it is present but not visible: it is covered by <div>/);
+    });
+
+    it('fails both steps on a line cut off at its end, at its start, and with an ellipsis, by a box that hides what does not fit', async () => {
+      await partly(`<div style="width:120px;overflow:hidden;white-space:nowrap">${NAME}</div>`, NAME, /a person sees "Harborview[^"]*", and the rest is cut off by <div>/, /cut off by <div>/);
+      await context?.close();
+      await partly(
+        `<div style="width:160px;overflow:hidden;white-space:nowrap"><div style="margin-left:-60px">${NAME}</div></div>`,
+        NAME,
+        /a person sees "[^"]*and Bakery", and the rest is cut off by <div>/,
+        /cut off by <div>/,
+      );
+      await context?.close();
+      await partly(
+        `<div style="width:120px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${NAME}</div>`,
+        NAME,
+        /a person sees "Harborview[^"]*", and the rest is cut off with an ellipsis by <div>/,
+        /ellipsis/,
+      );
+    });
+
+    it('fails both steps on a line cut off at its top or its bottom', async () => {
+      await partly(
+        `<div style="height:30px;overflow:hidden;width:400px;line-height:20px"><p style="margin:-10px 0 0">${NAME}</p></div>`,
+        NAME,
+        /a person sees none of it whole: part of it is cut off by <div>/,
+        /cut off by <div>/,
+      );
+      await context?.close();
+      const session = await partly(
+        '<div style="height:30px;overflow:hidden;width:110px;line-height:20px">Harborview Grocer</div>',
+        'Harborview Grocer',
+        /a person sees "Harborview", and the rest is cut off by <div>/,
+        /cut off by <div>/,
+      );
+      expect(passed(await step(session, 'expect-text Harborview'))).toMatch(/found "Harborview"/);
+    });
+
+    it('fails both steps on a two-line match whose second line is covered', async () => {
+      const session = await partly(
+        '<div style="position:relative;width:110px;line-height:20px"><p style="margin:0">Harborview Grocer</p><div style="position:absolute;left:0;right:0;top:20px;height:20px;background:#fff"></div></div>',
+        'Harborview Grocer',
+        /a person sees "Harborview", and the rest is covered by <div>/,
+        /covered by <div>/,
+      );
+      expect(passed(await step(session, 'expect-text Harborview'))).toMatch(/found "Harborview"/);
+      expect(passed(await step(session, 'expect-no-text Grocer'))).toMatch(/present but not visible: it is covered by <div>/);
+    });
+
+    it('counts the letters an ellipsis stands in for as cut off, also when the words would fit the box without it', async () => {
+      const session = await open(
+        appShell('<div id="kestrel" style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-right:12px;width:max-content">Kestrel Point Savings Certificate</div>'),
+      );
+      await pageNow().evaluate(() => {
+        const box = document.getElementById('kestrel') as HTMLElement;
+        const range = document.createRange();
+        range.setStart(box.firstChild as Text, 0);
+        range.setEnd(box.firstChild as Text, 'Kestrel Point Savings'.length);
+        box.style.width = `${Math.ceil(range.getBoundingClientRect().width) - 2}px`;
+      });
+      const shown = failed(await step(session, 'expect-text "Kestrel Point Savings"'));
+      expect(shown).toMatch(/^"Kestrel Point Savings" is only partly on show in the main area, /);
+      expect(shown).toMatch(/a person sees "Kestrel Point Sa[^"]*", and the rest is cut off with an ellipsis by <div>/);
+      expect(shown).not.toContain('a person sees "Kestrel Point Savings"');
+      expect(failed(await step(session, 'expect-no-text "Kestrel Point Savings"'))).toMatch(/^"Kestrel Point Savings" is still partly shown in the main area, /);
+      expect(passed(await step(session, 'expect-text "Kestrel Point"'))).toMatch(/found "Kestrel Point" in the main area/);
+    });
+
+    it('counts a letter that runs past where the ellipsis starts by less than a pixel as cut off, as the browser leaves it out', async () => {
+      const session = await open(appShell('<div id="osprey" style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;width:max-content">Osprey Lane Savings Certificate</div>'));
+      await pageNow().evaluate(() => {
+        const box = document.getElementById('osprey') as HTMLElement;
+        const range = document.createRange();
+        range.setStart(box.firstChild as Text, 0);
+        range.setEnd(box.firstChild as Text, 'Osprey Lane Savings'.length);
+        const pen = document.createElement('canvas').getContext('2d') as CanvasRenderingContext2D;
+        pen.font = getComputedStyle(box).font;
+        box.style.width = `${range.getBoundingClientRect().width + pen.measureText('…').width - 0.3}px`;
+      });
+      expect(failed(await step(session, 'expect-text "Osprey Lane Savings"'))).toMatch(/a person sees "Osprey Lane Saving", and the rest is cut off with an ellipsis by <div>/);
+      expect(passed(await step(session, 'expect-text "Osprey Lane"'))).toMatch(/found "Osprey Lane"/);
+    });
+
+    it('names only the letters a person sees when one element of a match is wholly covered beside one wholly on show', async () => {
+      const session = await open(
+        appShell('<div id="olive" style="position:relative;width:max-content"><span id="olive-a">Olive Court Shown Words</span><span id="olive-b"> Pine Ridge Covered Words</span><div id="olive-cover" style="position:absolute;top:0;bottom:0;background:#fff"></div></div>'),
+      );
+      await pageNow().evaluate(() => {
+        const a = (document.getElementById('olive-a') as HTMLElement).getBoundingClientRect();
+        const b = (document.getElementById('olive-b') as HTMLElement).getBoundingClientRect();
+        const host = (document.getElementById('olive') as HTMLElement).getBoundingClientRect();
+        const cover = document.getElementById('olive-cover') as HTMLElement;
+        cover.style.left = `${a.right - host.left + 3}px`;
+        cover.style.width = `${b.right - a.right}px`;
+      });
+      const shown = failed(await step(session, 'expect-text "Olive Court Shown Words Pine Ridge Covered Words"'));
+      expect(shown).toMatch(/a person sees "Olive Court Shown Words", and the rest is covered by <div>/);
+    });
+
+    it('fails both steps when one element of the match is at 0% opacity and the rest is drawn', async () => {
+      await partly(`<p>Harborview <span style="opacity:0">Grocer</span> and Bakery</p>`, NAME, /a person sees "Harborview", "and Bakery"/, /drawn at 0% opacity/);
+    });
+
+    it('passes words a person sees whole: a sliver under one pixel, a tight line box, a neighbour touching the edge, and words scrolled to in a list', async () => {
+      const session = await open(
+        appShell(`
+          <div style="width:max-content;overflow:hidden;line-height:1;white-space:nowrap">Tight Harborview Grocer</div>
+          <p style="margin:0"><span>Edge Harborview</span><span style="display:inline-block;background:#fff;margin-left:-1px">X</span></p>
+          <div style="width:max-content;overflow:hidden;white-space:nowrap"><span style="display:inline-block;margin-right:-0.6px">Sliver Harborview Grocer</span></div>
+          <ul style="height:100px;overflow-y:auto;margin:0">${Array.from({ length: 30 }, (_, i) => `<li>Row ${i + 1}</li>`).join('')}<li>Far down Harborview</li></ul>`),
+      );
+      expect(passed(await step(session, 'expect-text "Tight Harborview Grocer"'))).toMatch(/found/);
+      expect(passed(await step(session, 'expect-text "Edge Harborview"'))).toMatch(/found/);
+      expect(passed(await step(session, 'expect-text "Sliver Harborview Grocer"'))).toMatch(/found/);
+      expect(passed(await step(session, 'expect-text "Far down Harborview"'))).toMatch(/found "Far down Harborview" in the main area/);
+      expect(failed(await step(session, 'expect-no-text "Far down Harborview"'))).toMatch(/^"Far down Harborview" is still shown in the main area/);
+    });
+  });
+
+  describe('a popover placed by script that follows its word when the page scrolls', () => {
+    const followingPopover = (above: number, below: string) =>
+      appShell(`<div style="height:${above}px">Top of the calculator</div>
+        <p style="margin:0"><button id="anchor">401(k)</button></p>
+        <h3 style="margin:8px 0">Post-tax deductions</h3>
+        <label>Roth share (%) <input value="0"></label>
+        ${below}
+        <div id="pop" role="dialog" aria-label="401(k) definition" style="position:fixed;left:0;top:0;width:420px;height:140px;background:#fff;border:1px solid #333">A workplace retirement plan you contribute to</div>
+        <script>(function(){var a=document.getElementById('anchor');var pop=document.getElementById('pop');function place(){var r=a.getBoundingClientRect();pop.style.transform='translate('+r.left+'px,'+(r.bottom+4)+'px)'}place();document.addEventListener('scroll',function(){requestAnimationFrame(place)},true)})()</script>`);
+    const popoverAtAnchor = () =>
+      pageNow().evaluate(() => {
+        const a = (document.getElementById('anchor') as HTMLElement).getBoundingClientRect();
+        const pop = (document.getElementById('pop') as HTMLElement).getBoundingClientRect();
+        return Math.abs(pop.top - (a.bottom + 4)) < 1;
+      });
+
+    it('fails words the popover lies over in a page that can scroll, and passes expect-no-text on them, without scrolling away from the popover', async () => {
+      const session = await open(followingPopover(700, '<div style="height:1600px"></div><p>Bottom of the calculator</p>'));
+      await pageNow().evaluate(async () => {
+        (document.querySelector('main') as HTMLElement).scrollTop = 650;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      expect(await popoverAtAnchor()).toBe(true);
+      const shown = failed(await step(session, 'expect-text "Post-tax deductions"'));
+      expect(shown).toMatch(/^"Post-tax deductions" is present in the main area, heading "Post-tax deductions", but a person cannot see it: it is covered by dialog "401\(k\) definition"/);
+      expect(passed(await step(session, 'expect-no-text "Post-tax deductions"'))).toMatch(/is not shown in the whole page; it is present but not visible: it is covered by dialog "401\(k\) definition"/);
+      expect(failed(await step(session, 'expect-text "Roth share (%)"'))).toMatch(/covered by dialog "401\(k\) definition"/);
+      expect(await pageNow().evaluate(() => (document.querySelector('main') as HTMLElement).scrollTop)).toBe(650);
+      expect(await popoverAtAnchor()).toBe(true);
+    });
+
+    it('passes words below the window once they are brought to where a person sees them, after the popover has followed its word away', async () => {
+      const session = await open(followingPopover(250, '<div style="height:1300px"></div><p style="margin:0">High earners pay an extra 0.9% above $200k</p><div style="height:900px"></div>'));
+      expect(passed(await step(session, 'expect-text "High earners pay an extra 0.9% above $200k"'))).toMatch(/^found "High earners pay an extra 0.9% above \$200k" in the main area/);
+      expect(failed(await step(session, 'expect-no-text "High earners pay an extra 0.9% above $200k"'))).toMatch(/^"High earners pay an extra 0.9% above \$200k" is still shown in the main area/);
+      expect(await pageNow().evaluate(() => (document.querySelector('main') as HTMLElement).scrollTop)).toBe(0);
+      expect(await popoverAtAnchor()).toBe(true);
+      expect(await pageNow().evaluate(() => document.getElementById('cairn-drive-pointer-events'))).toBeNull();
+    });
+
+    it('scrolls a box with smooth scrolling at once and puts it back at once', async () => {
+      const session = await open(
+        appShell(`${Array.from({ length: 60 }, (_, i) => `<p style="margin:0;height:40px">Filler row ${i + 1}</p>`).join('')}<p>Quince Harbor Final Total</p><div style="height:1200px"></div>`),
+      );
+      await pageNow().evaluate(() => {
+        (document.querySelector('main') as HTMLElement).style.scrollBehavior = 'smooth';
+      });
+      expect(passed(await step(session, 'expect-text "Quince Harbor Final Total"'))).toMatch(/^found/);
+      expect(await pageNow().evaluate(() => (document.querySelector('main') as HTMLElement).scrollTop)).toBe(0);
+      await pageNow().waitForTimeout(800);
+      expect(await pageNow().evaluate(() => (document.querySelector('main') as HTMLElement).scrollTop)).toBe(0);
+    });
+  });
+
+  describe('the ellipsis and the first character of a line', () => {
+    const WORDS = 'Sample Home · all payers';
+    const narrowTo = (extra: 'whole-letter' | 'part-letter') =>
+      pageNow().evaluate((mode) => {
+        const box = document.getElementById('subtitle') as HTMLElement;
+        const range = document.createRange();
+        range.setStart(box.firstChild as Text, 0);
+        range.setEnd(box.firstChild as Text, 1);
+        const letter = range.getBoundingClientRect().width;
+        const pen = document.createElement('canvas').getContext('2d') as CanvasRenderingContext2D;
+        pen.font = getComputedStyle(box).font;
+        const dots = pen.measureText('…').width;
+        box.style.width = `${mode === 'whole-letter' ? letter + dots / 2 : letter - 4}px`;
+        return { letter, dots };
+      }, extra);
+
+    it('names a whole first letter as seen when the box is too narrow for it and the ellipsis, as the browser still draws it', async () => {
+      const session = await open(appShell(`<div id="subtitle" style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${WORDS}</div>`));
+      await narrowTo('whole-letter');
+      expect(failed(await step(session, 'expect-no-text "Sample Home"'))).toMatch(/^"Sample Home" is still partly shown in the main area, .*: a person sees "S", and the rest is cut off/);
+      expect(failed(await step(session, 'expect-text "Sample Home"'))).toMatch(/^"Sample Home" is only partly on show in the main area, .*: a person sees "S", and the rest is cut off/);
+    });
+
+    it('fails both steps as partly shown when only part of the first letter fits, since that part is drawn', async () => {
+      const session = await open(appShell(`<div id="subtitle" style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${WORDS}</div>`));
+      await narrowTo('part-letter');
+      expect(failed(await step(session, 'expect-no-text "Sample Home"'))).toMatch(/^"Sample Home" is still partly shown in the main area, .*: a person sees none of it whole: part of it is cut off by <div>/);
+      expect(failed(await step(session, 'expect-text "Sample Home"'))).toMatch(/^"Sample Home" is only partly on show in the main area, .*: a person sees none of it whole/);
+    });
+
+    it('takes the ellipsis of a box from its own line text, so a shortening box around a wider block clips that block and draws no ellipsis over it', async () => {
+      const WORDS = 'Debt-free Jun 2046 · FI Aug 2033';
+      const session = await open(
+        appShell(`<button style="display:block;width:150px;padding:0;border:0;background:none;font:inherit;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis"><div style="width:400px">${WORDS}</div></button>`),
+      );
+      const problem = failed(await step(session, `expect-text "${WORDS}"`));
+      expect(problem).toMatch(/a person sees "Debt-free Jun[^"]*", and the rest is cut off by button/);
+      expect(problem).not.toMatch(/with an ellipsis/);
+    });
+
+    it('sees an ellipsis on a line that runs past its box by a third of a pixel, where the whole-pixel widths are equal', async () => {
+      const SENTENCE = 'Accept the Historical Backtest disclosure to run stress tests.';
+      const session = await open(appShell(`<p id="line" style="margin:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;width:max-content">${SENTENCE}</p>`));
+      const tuned = await pageNow().evaluate(() => {
+        const box = document.getElementById('line') as HTMLElement;
+        for (let size = 16; size < 18; size += 0.05) {
+          box.style.width = 'max-content';
+          box.style.fontSize = `${size}px`;
+          const range = document.createRange();
+          range.selectNodeContents(box);
+          const full = range.getBoundingClientRect().width;
+          box.style.width = `${full - 1 / 3}px`;
+          if (box.scrollWidth === box.clientWidth) return { size, over: full - box.getBoundingClientRect().width };
+        }
+        return null;
+      });
+      expect(tuned).not.toBeNull();
+      expect(tuned?.over ?? 0).toBeGreaterThan(0.25);
+      expect(failed(await step(session, `expect-text "${SENTENCE}"`))).toMatch(/is only partly on show in the main area, .*and the rest is cut off with an ellipsis by paragraph/);
+      expect(failed(await step(session, `expect-no-text "${SENTENCE}"`))).toMatch(/is still partly shown in the main area/);
+      expect(failed(await step(session, 'expect-text "run stress tests."'))).toMatch(/^"run stress tests\." is only partly on show in the main area, .*a person sees "run stress te?s?"/);
+      expect(passed(await step(session, 'expect-text "Accept the Historical Backtest disclosure to run stress"'))).toMatch(/^found/);
+    });
+  });
+
+  describe('an accessible name beside the same words drawn only in part', () => {
+    it('reports the drawn words as partly shown, not the title as a pass, and still passes a name that draws no such text', async () => {
+      const WORDS = "Not take-home surplus — taxes aren't deducted";
+      const session = await open(
+        appShell(`<div title="${WORDS}" style="width:240px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${WORDS}</div><button aria-label="Delete row"><svg width="10" height="10"></svg></button>`),
+      );
+      expect(failed(await step(session, `expect-text "${WORDS}"`))).toMatch(/is only partly on show in the main area, .*a person sees "Not take-home surplus/);
+      expect(failed(await step(session, 'expect-no-text "taxes aren\'t deducted"'))).toMatch(/^"taxes aren't deducted" is still partly shown in the main area/);
+      expect(failed(await step(session, 'expect-text "taxes aren\'t deducted"'))).toMatch(/^"taxes aren't deducted" is only partly on show in the main area/);
+      expect(passed(await step(session, 'expect-text "Not take-home surplus"'))).toMatch(/^found "Not take-home surplus" in the main area, inside <div>/);
+      expect(passed(await step(session, 'expect-text "Delete row"'))).toMatch(/; it is the accessible name of button "Delete row", not text drawn on screen/);
+    });
+  });
+
+  describe('the failure picture of a text step shows its words', () => {
+    const BLUE: [number, number, number] = [0, 160, 240];
+    const bluePixels = (file: string) =>
+      pageNow().evaluate(
+        async ({ data, rgb }) => {
+          const img = new Image();
+          img.src = `data:image/png;base64,${data}`;
+          await img.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = img.width;
+          canvas.height = img.height;
+          const pen = canvas.getContext('2d') as CanvasRenderingContext2D;
+          pen.drawImage(img, 0, 0);
+          const px = pen.getImageData(0, 0, canvas.width, canvas.height).data;
+          let count = 0;
+          for (let i = 0; i < px.length; i += 4) if (Math.abs(px[i] - rgb[0]) < 6 && Math.abs(px[i + 1] - rgb[1]) < 6 && Math.abs(px[i + 2] - rgb[2]) < 6) count += 1;
+          return count;
+        },
+        { data: readFileSync(file).toString('base64'), rgb: BLUE },
+      );
+    const mainTop = () => pageNow().evaluate(() => (document.querySelector('main') as HTMLElement).scrollTop);
+    const page = appShell(`<div style="height:1600px">Top of the tickers</div>
+      <p><span style="background:rgb(0,160,240);color:#fff;padding:4px">Netflix Inc · NFLX</span></p>
+      <div id="cut" style="width:220px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;background:rgb(0,160,240);color:#fff">Accept the disclosure to run stress tests.</div>
+      <div style="height:1600px"></div>`);
+
+    it('shows the words of expect-no-text and of a partly shown expect-text in the picture, and leaves the page scrolled as it was', async () => {
+      const session = await open(page);
+      await pageNow().evaluate(() => {
+        (document.querySelector('main') as HTMLElement).scrollTop = 300;
+      });
+      failed(await step(session, 'expect-no-text "Netflix Inc"', 2));
+      expect(await mainTop()).toBe(300);
+      const gone = await session.failureEvidence(2);
+      expect(gone.screenshot).not.toBeNull();
+      expect(await bluePixels(gone.screenshot as string)).toBeGreaterThan(200);
+      expect(await mainTop()).toBe(300);
+      failed(await step(session, 'expect-text "Accept the disclosure to run stress tests."', 3));
+      const partlyShot = await session.failureEvidence(3);
+      expect(await bluePixels(partlyShot.screenshot as string)).toBeGreaterThan(200);
+      expect(await mainTop()).toBe(300);
+    });
+  });
+
+  describe('the failure shot of a text step shows the words as the step judged them', () => {
+    const WORDS: [number, number, number] = [0, 90, 255];
+    const insideOutline = (file: string) =>
+      pageNow().evaluate(
+        async ({ data, rgb }) => {
+          const img = new Image();
+          img.src = `data:image/png;base64,${data}`;
+          await img.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = img.width;
+          canvas.height = img.height;
+          const pen = canvas.getContext('2d') as CanvasRenderingContext2D;
+          pen.drawImage(img, 0, 0);
+          const px = pen.getImageData(0, 0, canvas.width, canvas.height).data;
+          const near = (i: number, c: readonly number[]) => Math.abs(px[i] - c[0]) < 8 && Math.abs(px[i + 1] - c[1]) < 8 && Math.abs(px[i + 2] - c[2]) < 8;
+          let left = Infinity;
+          let top = Infinity;
+          let right = -1;
+          let bottom = -1;
+          for (let y = 0; y < canvas.height; y++)
+            for (let x = 0; x < canvas.width; x++)
+              if (near((y * canvas.width + x) * 4, [208, 2, 27])) {
+                left = Math.min(left, x);
+                top = Math.min(top, y);
+                right = Math.max(right, x);
+                bottom = Math.max(bottom, y);
+              }
+          let words = 0;
+          for (let y = top + 1; y < bottom; y++) for (let x = left + 1; x < right; x++) if (near((y * canvas.width + x) * 4, rgb)) words += 1;
+          return { outlined: right >= 0, words };
+        },
+        { data: readFileSync(file).toString('base64'), rgb: WORDS },
+      );
+    const offsets = () => pageNow().evaluate(() => ({ main: (document.querySelector('main') as HTMLElement).scrollTop, page: window.scrollY }));
+    const counter = `<script>(function(){window.__scrolled=0;document.addEventListener('scroll',function(){window.__scrolled+=1},true)})()</script>`;
+    const scrolls = () => pageNow().evaluate(() => (window as unknown as { __scrolled: number }).__scrolled);
+    const zeroScrolls = () =>
+      pageNow().evaluate(async () => {
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        (window as unknown as { __scrolled: number }).__scrolled = 0;
+      });
+    const rows = Array.from({ length: 40 }, (_, i) =>
+      i === 20
+        ? '<div style="height:40px;color:rgb(0,90,255);font-weight:bold;font-size:22px">BSV Vanguard Short-Term Bond ETF</div>'
+        : `<div style="height:40px">Ticker row ${i + 1}</div>`,
+    ).join('');
+    const stickyPage = appShell(`<div style="position:sticky;top:0;height:80px;background:#fff;z-index:2;border-bottom:1px solid #999">Search tickers</div>${rows}<div style="height:900px"></div>${counter}`);
+
+    it('brings words under a sticky bar to the middle for the shot, as the step did to judge them, says so, and leaves the page scrolled as it was', async () => {
+      const session = await open(stickyPage);
+      await pageNow().evaluate(() => {
+        (document.querySelector('main') as HTMLElement).scrollTop = 860;
+      });
+      const before = await offsets();
+      expect(failed(await step(session, 'expect-no-text "BSV"', 2))).toMatch(/^"BSV" is still shown/);
+      const gone = await session.failureEvidence(2);
+      const goneShot = await insideOutline(gone.screenshot as string);
+      expect(goneShot.outlined).toBe(true);
+      expect(goneShot.words).toBeGreaterThan(100);
+      expect(gone.scrolledForShot).toBe(true);
+      expect(failureShotNote(gone)).toBe(' (scrolled to the box that holds "BSV" and outlined it in red)');
+      expect(await offsets()).toEqual(before);
+      failed(await step(session, 'expect-text "bsv vanguard"', 3));
+      const wrongCase = await session.failureEvidence(3);
+      expect(wrongCase.scrolledForShot).toBe(true);
+      expect(failureShotNote(wrongCase)).toBe(' (scrolled to the box that holds "BSV Vanguard" and outlined it in red)');
+      expect((await insideOutline(wrongCase.screenshot as string)).words).toBeGreaterThan(100);
+      expect(await offsets()).toEqual(before);
+    });
+
+    it('takes the shot where the page is, and says the page was not scrolled, for words whole in the window under a popover or under nothing', async () => {
+      const session = await open(
+        appShell(`<div style="height:120px">Top</div>
+          <p style="margin:0;color:rgb(0,90,255);font-size:22px;font-weight:bold">Words under the popover</p>
+          <p style="margin:40px 0 0;color:rgb(0,90,255);font-size:22px;font-weight:bold">Words with nothing over them</p>
+          <div style="height:1600px"></div>
+          <div role="dialog" aria-label="Glossary" style="position:fixed;left:0;top:110px;width:900px;height:60px;background:#fff;border:1px solid #333;z-index:3">Glossary term</div>${counter}`),
+      );
+      await pageNow().evaluate(() => {
+        (document.querySelector('main') as HTMLElement).scrollTop = 30;
+      });
+      await zeroScrolls();
+      expect(failed(await step(session, 'expect-text "Words under the popover"', 2))).toMatch(/covered by dialog "Glossary"/);
+      const covered = await session.failureEvidence(2);
+      expect(await scrolls()).toBe(0);
+      expect(covered.scrolledForShot).toBe(false);
+      expect(failureShotNote(covered)).toBe(' (outlined the box that holds "Words under the popover" in red where it is; the page was not scrolled for the shot)');
+      expect(failed(await step(session, 'expect-no-text "Words with nothing over them"', 3))).toMatch(/is still shown/);
+      const plain = await session.failureEvidence(3);
+      expect(plain.scrolledForShot).toBe(false);
+      expect(failureShotNote(plain)).toMatch(/where it is; the page was not scrolled for the shot\)$/);
+      expect((await insideOutline(plain.screenshot as string)).words).toBeGreaterThan(100);
+      expect(await scrolls()).toBe(0);
+      expect(await offsets()).toEqual({ main: 30, page: 0 });
+    });
+
+    it('still brings the shot to words drawn at 0% opacity below the window, since their box is not whole in the window', async () => {
+      const session = await open(appShell(`<div style="height:1400px">Top</div><p style="opacity:0">Ghost words</p><div style="height:1400px"></div>${counter}`));
+      await zeroScrolls();
+      expect(failed(await step(session, 'expect-text "Ghost words"', 2))).toMatch(/0% opacity/);
+      const ghost = await session.failureEvidence(2);
+      expect(await scrolls()).toBeGreaterThan(0);
+      expect(await offsets()).toEqual({ main: 0, page: 0 });
+      expect(ghost.scrolledForShot).toBe(true);
+      expect(failureShotNote(ghost)).toBe(' (scrolled to the box that holds "Ghost words" and outlined it in red)');
+    });
+  });
+
+  describe('the scrolling of a text step never reaches the page as pointer movement', () => {
+    const hoverPage = appShell(`<div style="height:420px">Top of the paycheck</div>
+      <p style="margin:0"><button id="fsa" data-term="FSA">FSA</button></p>
+      <p style="margin:0"><button id="espp" data-term="ESPP">ESPP</button></p>
+      ${Array.from({ length: 40 }, (_, i) => `<p style="margin:0;height:40px"><button data-term="Term ${i + 1}">Term ${i + 1}</button></p>`).join('')}
+      <p style="margin:0">Far below the paycheck</p>
+      <div style="height:1200px"></div>
+      <div id="pop" role="dialog" style="position:fixed;left:400px;top:60px;width:300px;background:#fff;border:1px solid #333" hidden></div>
+      <script>(function(){
+        window.__hovered=0;window.__scrolled=0;
+        ['pointerover','pointerout','pointerenter','pointerleave','pointermove','mouseover','mouseout','mouseenter','mouseleave','mousemove'].forEach(function(t){document.addEventListener(t,function(){window.__hovered+=1},true)});
+        document.addEventListener('scroll',function(){window.__scrolled+=1},true);
+        var pop=document.getElementById('pop');
+        document.querySelectorAll('[data-term]').forEach(function(b){
+          b.addEventListener('pointerenter',function(){pop.textContent=b.dataset.term+' definition';pop.hidden=false});
+          b.addEventListener('pointerleave',function(){pop.hidden=true});
+        });
+      })()</script>`);
+    const popover = () =>
+      pageNow().evaluate(() => {
+        const pop = document.getElementById('pop') as HTMLElement;
+        return pop.hidden ? null : pop.textContent;
+      });
+    const counts = () =>
+      pageNow().evaluate(() => ({ hovered: (window as unknown as { __hovered: number }).__hovered, scrolled: (window as unknown as { __scrolled: number }).__scrolled }));
+    const reset = () =>
+      pageNow().evaluate(() => {
+        (window as unknown as { __hovered: number }).__hovered = 0;
+        (window as unknown as { __scrolled: number }).__scrolled = 0;
+      });
+
+    it('keeps the popover the person opened, opens no other, and takes the picture of words already whole in the window without scrolling', async () => {
+      const session = await open(hoverPage);
+      passed(await step(session, 'click ESPP'));
+      expect(await popover()).toBe('ESPP definition');
+      await reset();
+      failed(await step(session, 'expect-no-text "FSA"', 2));
+      await session.failureEvidence(2);
+      await pageNow().waitForTimeout(300);
+      expect(await popover()).toBe('ESPP definition');
+      expect(await counts()).toEqual({ hovered: 0, scrolled: 0 });
+      passed(await step(session, 'expect-text "Far below the paycheck"', 3));
+      failed(await step(session, 'expect-no-text "Far below the paycheck"', 4));
+      await session.failureEvidence(4);
+      await pageNow().waitForTimeout(300);
+      expect(await popover()).toBe('ESPP definition');
+      expect((await counts()).hovered).toBe(0);
+      expect(await pageNow().evaluate(() => (document.querySelector('main') as HTMLElement).scrollTop)).toBe(0);
+      expect(passed(await step(session, 'expect-text "ESPP definition"', 5))).toMatch(/^found "ESPP definition"/);
+    });
+  });
+
+  describe('a blank or loading page proves nothing', () => {
+    it('fails expect-no-text on an empty app root and on the loading skeleton', async () => {
+      const blank = await open(shell(''));
+      expect(failed(await step(blank, 'expect-no-text "Could not save"'))).toMatch(/Could not look for "Could not save": the page is blank: the app root holds nothing/);
+      await context?.close();
+      const loading = await open(shell('<div role="status" aria-label="Loading page"></div>'));
+      expect(failed(await step(loading, 'expect-no-text "Could not save"'))).toMatch(/Could not look for "Could not save": the page is still loading/);
+    });
+
+    it('fails a click that leaves the app blank, and the expect-no-text after it', async () => {
+      const session = await open(shell(`<main><h1>Review</h1><button onclick="document.getElementById('root').innerHTML=''">Save</button></main>`));
+      expect(failed(await step(session, 'click Save'))).toMatch(/The app went blank after clicking button "Save"/);
+      expect(failed(await step(session, 'expect-no-text Review'))).toMatch(/Could not look for "Review": the page is blank/);
+    });
+  });
+
+  describe('click x2', () => {
+    it('reaches the second click while the first is in flight and reports that it found the control disabled', async () => {
+      const session = await open(
+        shell(`<button onclick="this.disabled=true;window.saves=(window.saves||0)+1;setTimeout(()=>{this.disabled=false},1500)">Save</button>`),
+      );
+      expect(passed(await step(session, 'click Save x2'))).toMatch(
+        /sent 2 clicks to button "Save" in the page with no wait between them: 1 landed on the enabled control, 1 did not \(it was disabled straight after the first\)/,
+      );
+      expect(await pageNow().evaluate(() => (window as unknown as { saves: number }).saves)).toBe(1);
+    });
+
+    it('reports both clicks when the control stays enabled', async () => {
+      const session = await open(shell(`<button onclick="window.saves=(window.saves||0)+1">Save</button>`));
+      expect(passed(await step(session, 'click Save x2'))).toMatch(/2 landed on the enabled control; x2 was read as 2 clicks \(quote the name if x2 is part of it\)$/);
+      expect(await pageNow().evaluate(() => (window as unknown as { saves: number }).saves)).toBe(2);
+    });
+
+    it('says when the control is gone after the first click and where the second one landed', async () => {
+      const session = await open(
+        shell(`<main><p style="height:200px;margin:0" onclick="document.getElementById('picker').click()">Behind the dialog</p><input id="picker" type="file" hidden></main><div role="dialog" aria-label="Review" style="position:fixed;top:0;left:0"><button onclick="window.saves=(window.saves||0)+1;this.closest('[role=dialog]').remove()">Save</button></div>`),
+      );
+      expect(passed(await step(session, 'click Save x2'))).toMatch(/1 landed on the enabled control, 1 did not \(1 landed on <p> "Behind the dialog" instead; the control was gone straight after\)/);
+      expect(await pageNow().evaluate(() => (window as unknown as { saves: number }).saves)).toBe(1);
+    });
+
+    it('fails when no click lands', async () => {
+      const session = await open(shell(`<button disabled>Save</button>`));
+      expect(failed(await step(session, 'click Save x2'))).toMatch(/0 landed on the enabled control, 2 did not/);
+    });
+  });
+
+  describe('state checks', () => {
+    const form = shell(`
+      <label><input type="checkbox" checked> Flip signs</label>
+      <input type="checkbox" aria-label="Include LAKESIDE BOOKS">
+      <button role="switch" aria-checked="true">Dark mode</button>
+      <label>Amount <input value="12000"></label>
+      <label>Note <input value=""></label>
+      <label>Category <select><option value="h">Home</option><option value="g" selected>Groceries</option></select></label>
+      <button disabled>Commit (0 rows)</button>
+      <button>Save</button>
+      <button aria-disabled="true">Archive</button>`);
+
+    it('expect-checked and expect-unchecked pass on the right state and fail on the other', async () => {
+      const session = await open(form);
+      expect(passed(await step(session, 'expect-checked Flip signs'))).toMatch(/checkbox "Flip signs" is checked/);
+      expect(passed(await step(session, 'expect-unchecked "Include LAKESIDE BOOKS"'))).toMatch(/is unchecked/);
+      expect(passed(await step(session, 'expect-checked "Dark mode"'))).toMatch(/switch "Dark mode" is checked/);
+      expect(failed(await step(session, 'expect-unchecked Flip signs'))).toMatch(/is checked, not unchecked/);
+      expect(failed(await step(session, 'expect-checked "Include LAKESIDE BOOKS"'))).toMatch(/is unchecked, not checked/);
+    });
+
+    it('expect-value compares what the field holds, or the option a choice box shows', async () => {
+      const session = await open(form);
+      expect(passed(await step(session, 'expect-value Amount 12000'))).toMatch(/"Amount" holds "12000"/);
+      expect(failed(await step(session, 'expect-value Amount 1200'))).toMatch(/holds "12000", not "1200"/);
+      expect(passed(await step(session, 'expect-value Category Groceries'))).toMatch(/holds "Groceries" \(option value "g"\)/);
+      expect(failed(await step(session, 'expect-value Category Home'))).toMatch(/holds "Groceries" \(option value "g"\), not "Home"/);
+    });
+
+    it('expect-empty passes an empty field and fails a full one', async () => {
+      const session = await open(form);
+      expect(passed(await step(session, 'expect-empty Note'))).toMatch(/"Note" is empty/);
+      expect(failed(await step(session, 'expect-empty Amount'))).toMatch(/holds "12000", not nothing/);
+    });
+
+    it('never calls a number box empty, or a value matched, while it shows text that is not a number', async () => {
+      const session = await open(shell(`<label>Balance <input type="number"></label>`));
+      passed(await step(session, 'type Balance -'));
+      expect(failed(await step(session, 'expect-empty Balance'))).toMatch(/is not empty: it shows something that is not a number/);
+      expect(failed(await step(session, 'expect-value Balance ""'))).toMatch(/shows something that is not a number/);
+    });
+
+    it('expect-disabled and expect-enabled read native and aria-disabled controls', async () => {
+      const session = await open(form);
+      expect(passed(await step(session, 'expect-disabled Commit (0 rows)'))).toMatch(/is marked disabled/);
+      expect(passed(await step(session, 'expect-disabled Archive'))).toMatch(/is marked disabled/);
+      expect(passed(await step(session, 'expect-enabled Save'))).toMatch(/button "Save" is enabled/);
+      expect(failed(await step(session, 'expect-enabled Commit (0 rows)'))).toMatch(/is marked disabled, not enabled/);
+      expect(failed(await step(session, 'expect-disabled Save'))).toMatch(/is not marked disabled/);
+    });
+  });
+
+  describe('regions', () => {
+    const monthly = shell(`<main>
+      <h1>Monthly check-in</h1>
+      <section>
+        <div style="border:1px solid #ccc"><div>Update cash &amp; manual balances</div><p>Entered by hand.</p></div>
+        <div style="border:1px solid #ccc"><div>Partner Savings</div><div>What's the balance as of today?</div><input aria-label="balance for Partner Savings"><button aria-label="Save Partner Savings balance">Save</button></div>
+        <div style="border:1px solid #ccc"><div>Joint Checking</div><div>What's the balance as of today?</div><input aria-label="balance for Joint Checking"><button aria-label="Save Joint Checking balance">Save</button><div role="alert">Enter a number</div></div>
+      </section>
+      <section>
+        <div style="border:1px solid #ccc"><div>Confirm last month's values</div></div>
+        <div style="border:1px solid #ccc"><div>$277,500.00</div><div>Taxable Brokerage · as of Nov 30, 2026</div><button>Confirm</button></div>
+      </section>
+      <table><tbody>
+        <tr><td>11/03</td><td>HARBORVIEW GROCER</td><td>45.67</td><td><button>Edit</button></td></tr>
+        <tr><td>11/12</td><td>LAKESIDE BOOKS</td><td>18.25</td><td><button>Edit</button></td></tr>
+      </tbody></table>
+      <ul><li>Sample Home <button>Save</button></li><li>Partner Car <button>Save</button></li></ul>
+      <div style="border:1px solid"><div>Duplicate</div></div><div style="border:1px solid"><div>Duplicate</div></div>
+    </main>`);
+
+    it('checks text inside one card, and fails the same text in the card next to it', async () => {
+      const session = await open(monthly);
+      expect(passed(await step(session, 'expect-text "Enter a number" in "Joint Checking"'))).toMatch(/found "Enter a number" in card "Joint Checking"/);
+      expect(passed(await step(session, 'expect-text "Enter a number"'))).toMatch(/found/);
+      expect(failed(await step(session, 'expect-text "Enter a number" in "Partner Savings"'))).toMatch(/"Enter a number" is not shown in card "Partner Savings"/);
+      expect(passed(await step(session, 'expect-no-text "Enter a number" in "Partner Savings"'))).toMatch(/is not shown in card "Partner Savings"/);
+    });
+
+    it('resolves a section by its header and not the header box alone', async () => {
+      const session = await open(monthly);
+      expect(passed(await step(session, 'expect-text "Joint Checking" in "Update cash & manual balances"'))).toMatch(/in section "Update cash & manual balances"/);
+      expect(failed(await step(session, 'expect-text "Taxable Brokerage" in "Update cash & manual balances"'))).toMatch(/not shown in section/);
+    });
+
+    it('finds a card by a later line, a table row by a cell and a list item by its text, and says what it resolved', async () => {
+      const session = await open(monthly);
+      const later = await step(session, 'expect-text Confirm in "Taxable Brokerage"');
+      expect(passed(later)).toMatch(/in card "\$277,500\.00"/);
+      expect(passed(later)).not.toMatch(/matched on its/);
+      expect(later.warnings).toEqual(['the region "Taxable Brokerage" was found by the 2nd line of card "$277,500.00" ("Taxable Brokerage · as of Nov 30, 2026"), not by its first line; the step used that card. If you meant another box, name it by its own first line.']);
+      const row = await step(session, 'click Edit in "LAKESIDE BOOKS"');
+      expect(passed(row)).toMatch(/clicked button "Edit" in row "11\/12"/);
+      expect(row.warnings?.[0]).toMatch(/^the region "LAKESIDE BOOKS" was found by the 2nd line of row "11\/12" \("LAKESIDE BOOKS"\)/);
+      expect(passed(await step(session, 'click Save in "Sample Home"'))).toMatch(/clicked button "Save" in list item "Sample Home Save" \(the region name is a start match\)/);
+      expect(passed(await step(session, 'click Save in "Partner Savings"'))).toMatch(/clicked button "Save Partner Savings balance" in card "Partner Savings" \(start match\)/);
+    });
+
+    it('counts a box drawn with a ring as a card, so an outer card does not stand in for it by a later line', async () => {
+      const session = await open(
+        shell(`<main><div style="border:1px solid #ccc;padding:8px">
+          <div>Accounts</div>
+          <div style="box-shadow:0 0 0 1px #ddd;padding:4px;margin:4px">Partner Savings<br>Enter a number</div>
+          <div style="box-shadow:rgba(0,0,0,0) 0 0 0 0, #ddd 0 0 0 1px, rgba(0,0,0,.05) 0 1px 2px 0;padding:4px;margin:4px">Joint Checking<br>Saved</div>
+        </div></main>`),
+      );
+      expect(failed(await step(session, 'expect-text Saved in "Partner Savings"'))).toMatch(/"Saved" is not shown in card "Partner Savings"/);
+      const ringed = await step(session, 'expect-text Saved in "Joint Checking"');
+      expect(passed(ringed)).toMatch(/in card "Joint Checking"/);
+      expect(ringed.warnings).toBeUndefined();
+    });
+
+    it('names a table row by what its input boxes hold', async () => {
+      const session = await open(
+        shell(`<div role="dialog" aria-modal="true" aria-label="Review transactions"><table><tr><td><input type="checkbox" aria-label="Include LAKESIDE BOOKS" checked></td><td><input aria-label="Date" value="2026-11-12"></td><td><input aria-label="Merchant" value="LAKESIDE BOOKS"></td><td><select aria-label="Category"><option>Home</option><option selected>Books</option></select></td></tr></table></div>`),
+      );
+      expect(passed(await step(session, 'expect-checked "Include LAKESIDE BOOKS" in "LAKESIDE BOOKS"'))).toMatch(/in row "2026-11-12"/);
+      expect(failed(await step(session, 'expect-text Home in "LAKESIDE BOOKS"'))).toMatch(/is not shown in row/);
+    });
+
+    it('names a section only by its own name or first line, so a row inside it does not stand in for it', async () => {
+      const session = await open(
+        shell(`<main><section><h2>Accounts</h2>
+          <div class="row"><div>Joint Checking</div><div>$1,200.00</div></div>
+          <div class="row"><div>Partner Savings</div><div>$5,000.00</div><div role="alert">Enter a number</div></div>
+         </section></main>`),
+      );
+      expect(failed(await step(session, 'expect-text "$5,000.00" in "Joint Checking"'))).toMatch(/No card, row, list item, section or dialog is named "Joint Checking"/);
+      expect(passed(await step(session, 'expect-text "$5,000.00" in "Accounts"'))).toMatch(/in section "Accounts"/);
+    });
+
+    it('fails and lists the candidates when no region or several regions match', async () => {
+      const session = await open(monthly);
+      expect(failed(await step(session, 'expect-text Save in "Nowhere"'))).toMatch(/No card, row, list item, section or dialog is named "Nowhere"/);
+      expect(failed(await step(session, 'expect-text Save in "Savings"'))).toMatch(/Regions with a similar name: section "Update cash & manual balances", card "Partner Savings"/);
+      expect(failed(await step(session, 'expect-text Duplicate in "Duplicate"'))).toMatch(/Several regions match "Duplicate": card "Duplicate"; card "Duplicate"/);
+    });
+
+    it('names the nearest card, row or list item for each candidate when names clash', async () => {
+      const session = await open(monthly);
+      const problem = failed(await step(session, 'click Save'));
+      expect(problem).toMatch(/#1 button "Save" in list item "Sample Home Save"; #2 button "Save" in list item "Partner Car Save"/);
+    });
+
+    it('matches text that crosses elements on one printed snapshot line, and not text split across two', async () => {
+      const session = await open(monthly);
+      expect(passed(await step(session, `expect-text "Partner Savings What's the balance as of today?"`))).toMatch(/on the printed line/);
+      expect(failed(await step(session, `expect-text "today? Joint Checking"`))).toMatch(/is not shown/);
+    });
+
+    it('prints a snapshot of one region only', async () => {
+      const session = await open(monthly);
+      const outcome = await step(session, 'snapshot in "Joint Checking"', 7);
+      const result = passed(outcome);
+      expect(result).toMatch(/^card "Joint Checking" at /);
+      expect(result).toContain('Enter a number');
+      expect(result).not.toContain('Partner Savings');
+      expect(readFileSync(path.join(out, '07-snapshot.txt'), 'utf8')).toContain('Enter a number');
+    });
+
+    it('never calls text gone when the region itself was drawn again', async () => {
+      const session = await open(
+        shell(
+          `<main><div id="holder"></div></main><script>const draw=()=>{document.getElementById('holder').innerHTML='<div style="border:1px solid"><div>Joint Checking</div><div role="alert">Enter a number</div></div>'};draw();setInterval(draw,25);</script>`,
+        ),
+      );
+      expect(failed(await step(session, 'expect-no-text "Enter a number" in "Joint Checking"'))).toMatch(/is still shown in card "Joint Checking"|cannot say "Enter a number" is gone/);
+    });
+
+    it('searches only an open modal dialog for regions', async () => {
+      const session = await open(
+        shell(`<main><div style="border:1px solid"><div>Behind card</div><button>Go</button></div></main><div role="dialog" aria-modal="true" aria-label="Review transactions"><table><tr><td>11/12</td><td>LAKESIDE BOOKS</td><td><input type="checkbox" aria-label="Include LAKESIDE BOOKS" checked></td></tr></table></div>`),
+      );
+      expect(passed(await step(session, 'expect-checked "Include LAKESIDE BOOKS" in "LAKESIDE BOOKS"'))).toMatch(/in row "11\/12"/);
+      expect(passed(await step(session, 'expect-text "LAKESIDE" in "Review transactions"'))).toMatch(/in dialog "Review transactions"/);
+      expect(failed(await step(session, 'expect-text Go in "Behind card"'))).toMatch(/No card, row, list item, section or dialog is named "Behind card"/);
+    });
+  });
+
+  describe('type and clear', () => {
+    it('types after what the field holds, key by key', async () => {
+      const session = await open(shell(`<label>Amount <input type="number" value="1"></label><label>Note <input value="Hello"></label>`));
+      expect(passed(await step(session, 'type Amount 2000'))).toMatch(/typed "2000" into spinbutton "Amount"[\s\S]*it held "1" and now holds "12000"/);
+      expect(passed(await step(session, 'type Note " there"'))).toMatch(/now holds "Hello there"/);
+    });
+
+    it('clears a field with real keys, and fails when the field fills itself again', async () => {
+      const session = await open(
+        shell(`<label>Amount <input type="number" value="5"></label><label>Sticky <input value="7" oninput="if(this.value==='')this.value='0'"></label>`),
+      );
+      expect(passed(await step(session, 'clear Amount'))).toMatch(/emptied spinbutton "Amount"[\s\S]*it held "5"/);
+      expect(await pageNow().getByLabel('Amount').inputValue()).toBe('');
+      expect(failed(await step(session, 'clear Sticky'))).toMatch(/left it holding "0"/);
+    });
+
+    it('refuses to type into a checkbox and names the right step', async () => {
+      const session = await open(shell(`<label><input type="checkbox"> Agree</label>`));
+      const outcome = await step(session, 'type Agree yes');
+      expect(failed(outcome)).toMatch(/checkbox or radio button/);
+      expect(!outcome.ok && outcome.next).toMatch(/click "Agree"/);
+    });
+  });
+
+  describe('typing into fields a person cannot edit', () => {
+    const fields = shell(`<main><label>Note <input value="hello"></label>
+       <label>Amount <input value="5" disabled></label>
+       <label>Locked <input value="" disabled></label>
+       <label>Fixed <input value="7" readonly></label></main>`);
+
+    it('refuses to type into or clear a disabled or read-only field, and leaves the focused field alone', async () => {
+      const session = await open(fields);
+      passed(await step(session, 'type Note !'));
+      expect(failed(await step(session, 'type Amount 9'))).toMatch(/textbox "Amount" is disabled, so it cannot be typed into/);
+      expect(failed(await step(session, 'clear Locked'))).toMatch(/textbox "Locked" is disabled, so it cannot be cleared/);
+      expect(failed(await step(session, 'type Fixed 1'))).toMatch(/textbox "Fixed" is read-only, so it cannot be typed into/);
+      expect(await pageNow().getByLabel('Note').inputValue()).toBe('hello!');
+    });
+
+    it('names the problem in plain words when fill meets a disabled or read-only field', async () => {
+      const session = await open(fields);
+      const disabled = await step(session, 'fill Amount 9');
+      expect(failed(disabled)).toMatch(/textbox "Amount" is disabled, so it cannot be filled/);
+      expect(!disabled.ok && disabled.next).toMatch(/expect-disabled "Amount"/);
+      expect(failed(await step(session, 'fill Fixed 9'))).toMatch(/textbox "Fixed" is read-only, so it cannot be filled/);
+    });
+
+    it('fails type when the field takes none of the keys, and fill when the field holds something else', async () => {
+      const session = await open(shell(`<main><label>Digits <input oninput="this.value=this.value.replace(/\\D/g,'')"></label><label>Capped <input maxlength="3"></label></main>`));
+      expect(failed(await step(session, 'fill Digits abc'))).toMatch(/Filled textbox "Digits" with "abc", but the field changed the text to ""/);
+      expect(failed(await step(session, 'fill Capped 123456'))).toMatch(/changed the text to "123"/);
+      passed(await step(session, 'fill Capped 123'));
+      expect(failed(await step(session, 'type Capped 99'))).toMatch(/it still holds "123": the field did not take the keys/);
+    });
+
+    it('refuses to type when the field does not take the focus', async () => {
+      const session = await open(shell(`<main><label>Note <input value="a"></label><label>Grabby <input value="b" onfocus="document.getElementById('other').focus()"></label><input id="other" aria-label="Other"></main>`));
+      expect(failed(await step(session, 'type Grabby x'))).toMatch(/textbox "Grabby" did not take the focus \(focus is on field "Other"\)/);
+      expect(await pageNow().getByLabel('Other').inputValue()).toBe('');
+    });
+  });
+
+  describe('naming the control a step used', () => {
+    const form = shell(`<main><label>Minimum Amount Due <input value="12000"></label>
+       <label>Old note text <input value=""></label>
+       <label>Category for row 2 <select><option>Home</option><option selected>Groceries</option></select></label>
+       <label><input type="checkbox" checked> Include in totals (legacy)</label>
+       <button disabled>Save and close</button></main>`);
+
+    it('says when an action matched part of a label, naming the control it changed', async () => {
+      const session = await open(form);
+      expect(passed(await step(session, 'fill note hello'))).toMatch(/^textbox "Old note text" \(partial match for "note"\) holds "hello"/);
+      expect(passed(await step(session, 'type Amount 1'))).toMatch(/typed "1" into textbox "Minimum Amount Due" \(partial match for "Amount"\)/);
+      expect(passed(await step(session, 'select Category Home'))).toMatch(/chose "Home" in combobox "Category for row 2" \(start match for "Category"\)/);
+    });
+
+    it('refuses part of a name in expect- steps and lists the names that hold it', async () => {
+      const session = await open(form);
+      expect(failed(await step(session, 'expect-value Amount 12000'))).toMatch(/Nothing with a value is named exactly "Amount"[\s\S]*Names that hold it: textbox "Minimum Amount Due"/);
+      expect(failed(await step(session, 'expect-empty note'))).toMatch(/named exactly "note"[\s\S]*textbox "Old note text"/);
+      expect(failed(await step(session, 'expect-checked Include'))).toMatch(/named exactly "Include"/);
+      expect(failed(await step(session, 'expect-disabled Save'))).toMatch(/named exactly "Save"[\s\S]*button "Save and close"/);
+      expect(passed(await step(session, 'expect-value "minimum amount due" 12000'))).toMatch(/textbox "Minimum Amount Due" \(any case match for "minimum amount due"\) holds "12000"/);
+    });
+
+    it('says a choice box with an empty value is empty only while showing what it shows', async () => {
+      const session = await open(shell(`<main><label>Category <select><option value="">— uncategorized —</option><option>Home</option></select></label><div role="combobox" aria-label="Owner" tabindex="0">Avery</div></main>`));
+      expect(passed(await step(session, 'expect-empty Category'))).toMatch(/combobox "Category" has an empty value in the main area: it shows "— uncategorized —" \(empty value\)/);
+      expect(failed(await step(session, 'expect-empty Owner'))).toMatch(/combobox "Owner" in the main area is not a text field or a native choice box/);
+    });
+  });
+
+  describe('expect-enabled means a person can use it', () => {
+    it('fails on a box that is not a control, one inside an inert part, one that takes no pointer events, and one that is covered', async () => {
+      const session = await open(
+        shell(`<main><div aria-label="Totals panel">Totals here</div><div inert><button>Archive</button></div>
+         <button style="pointer-events:none">Ghost</button>
+         <div style="position:relative"><button>Covered</button><div style="position:absolute;inset:0;background:#fff"></div></div>
+         <button>Fine</button></main>`),
+      );
+      expect(failed(await step(session, 'expect-enabled "Totals panel"'))).toMatch(/is not a control, so it has no enabled or disabled state/);
+      expect(failed(await step(session, 'expect-enabled Ghost'))).toMatch(/a person cannot use it: it takes no pointer events/);
+      expect(failed(await step(session, 'expect-enabled Covered'))).toMatch(/a person cannot use it: it is covered by <div>/);
+      expect(passed(await step(session, 'expect-enabled Fine'))).toMatch(/button "Fine" is enabled in the main area: not marked disabled, not inert, it takes pointer events and nothing covers it/);
+      const inert = await step(session, 'expect-enabled Archive');
+      expect(failed(inert)).toMatch(/Nothing you can use is named exactly "Archive"|inside an inert part of the page/);
+    });
+
+    it('fails expect-checked on a control that has no checked state', async () => {
+      const session = await open(shell(`<main><div role="switch" aria-label="Sync" tabindex="0">Sync</div></main>`));
+      expect(failed(await step(session, 'expect-checked Sync'))).toMatch(/switch "Sync" in the main area cannot be ticked or unticked: it has no checked state/);
+    });
+  });
+
+  describe('drop hands files only to the input the step names', () => {
+    const csv = () => {
+      const file = path.join(out, 'x.csv');
+      writeFileSync(file, 'a,b\n');
+      return file;
+    };
+
+    it('refuses an unrelated input elsewhere and lists the inputs there are', async () => {
+      const file = csv();
+      const session = await open(
+        shell(`<main><button>Export CSV</button><section><h2>Restore</h2><input type="file" id="r" aria-label="Restore from a file" onchange="window.got='restore:'+this.files[0].name"></section></main>`),
+      );
+      expect(failed(await step(session, `drop "Export CSV" ${file}`))).toMatch(/button "Export CSV" holds no file input and opened no file picker/);
+      expect(failed(await step(session, `drop "No such thing" ${file}`))).toMatch(/Nothing that takes files is named "No such thing"[\s\S]*The file inputs here: file input "Restore from a file"/);
+      expect(await pageNow().evaluate(() => (window as unknown as { got?: string }).got)).toBeUndefined();
+    });
+
+    it('names the input it used inside the drop area', async () => {
+      const file = csv();
+      const session = await open(
+        shell(`<main><div role="button" aria-label="Import transactions: drop PDFs or CSVs here, or browse"><p>Drop here</p><input type="file" aria-label="Transactions PDF or CSV" style="display:none"></div></main>`),
+      );
+      expect(passed(await step(session, `drop "Import transactions" ${file}`))).toMatch(
+        /handed x\.csv to the file input "Transactions PDF or CSV" inside button "Import transactions: drop PDFs or CSVs here, or browse" \(start match for "Import transactions"\)/,
+      );
+    });
+
+    it('refuses a drag bigger than drag-and-drop can carry', async () => {
+      const file = csv();
+      const session = await open(shell(`<div role="button" aria-label="Drop area" ondragover="event.preventDefault()" ondrop="event.preventDefault()">Drop</div>`), VIEWPORT, { maxDropBytes: 2 });
+      expect(failed(await step(session, `drop --drag "Drop area" ${file}`))).toMatch(/The files add up to 0 KB, more than the 0 KB drag-and-drop can carry/);
+    });
+  });
+
+  describe('clicks the driver cannot be sure of', () => {
+    it('fails two fast clicks on a covered button before sending them', async () => {
+      const session = await open(shell(`<div style="position:relative"><button onclick="window.saves=(window.saves||0)+1">Save</button><div style="position:absolute;inset:0;background:#fff"></div></div>`));
+      expect(failed(await step(session, 'click Save x2'))).toMatch(/button "Save" is covered by <div>, so a click would not reach it/);
+      expect(await pageNow().evaluate(() => (window as unknown as { saves?: number }).saves)).toBeUndefined();
+    });
+
+    it('says in plain words when a click stays covered', async () => {
+      const session = await open(shell(`<div style="position:relative"><button>Save</button><div style="position:absolute;inset:0;background:#fff"></div></div>`));
+      expect(failed(await step(session, 'click Save'))).toMatch(/button "Save" stayed covered by <div> for 2 s, so a click would not reach it/);
+    });
+
+    it('says when #n was read as a count', async () => {
+      const session = await open(shell(`<button>Plan</button><button>Plan</button>`));
+      expect(passed(await step(session, 'click Plan #2'))).toMatch(/\(#2 read as the 2nd match in page order; quote the name if #2 is part of it\)/);
+    });
+  });
+
+  describe('plain words for problems outside the page', () => {
+    it('says the dev server went away when the connection is refused', async () => {
+      const port = await new Promise<number>((resolve) => {
+        const server = createServer();
+        server.listen(0, '127.0.0.1', () => {
+          const address = server.address();
+          const free = typeof address === 'object' && address !== null ? address.port : 0;
+          server.close(() => resolve(free));
+        });
+      });
+      const session = await open(shell('<main>Hi</main>'), VIEWPORT, { baseUrl: `http://localhost:${port}/` });
+      const outcome = await step(session, 'open spending');
+      expect(failed(outcome)).toMatch(new RegExp(`The dev server at http://localhost:${port}/ refused the connection: it went away during the run`));
+    });
+
+    it('refuses a screenshot path outside the evidence folder even when the step skips the parser', async () => {
+      const session = await open(shell('<main>Hi</main>'));
+      const outcome = await session.run({ kind: 'screenshot', file: '../escape.png', full: false }, 1, out);
+      expect(failed(outcome)).toMatch(/Screenshots are saved in the evidence folder, and \.\.\/escape\.png points outside it/);
+      expect(existsSync(path.join(out, '..', 'escape.png'))).toBe(false);
+    });
+  });
+
+  describe('expect-url and theme', () => {
+    it('fails expect-url on another address', async () => {
+      const session = await open(shell('<main>Hi</main>'));
+      expect(failed(await step(session, 'expect-url /monthly'))).toMatch(/The address is .*, not \/monthly/);
+    });
+
+    it('fails theme when the app keeps its own theme, and passes when it follows the system', async () => {
+      const fixed = await open(shell('<main>Fixed</main>'));
+      expect(failed(await step(fixed, 'theme dark'))).toMatch(/the app stayed light: its own theme setting is not System/);
+      await context?.close();
+      const follows = await open(shell(`<main>Follows</main><script>const m=matchMedia('(prefers-color-scheme: dark)');const f=()=>document.documentElement.classList.toggle('dark',m.matches);m.addEventListener('change',f);f();</script>`));
+      expect(passed(await step(follows, 'theme dark'))).toMatch(/the app follows the dark color scheme/);
+    });
+  });
+
+
+  describe('save marks: a db read never takes a copy from before a save', () => {
+    it('refuses a copy while writes every 200 ms or 100 ms keep re-arming the save, and reads the latest once they stop', async () => {
+      await shimSession();
+      await emu('write');
+      const first = await readSavedDatabase(pageNow(), 2_000);
+      expect(first.ok && first.bytes[0]).toBe(1);
+      for (const [every, forMs] of [
+        [200, 3_000],
+        [100, 1_500],
+      ]) {
+        await emu('burst', every, forMs);
+        await pageNow().waitForTimeout(150);
+        const during = await readSavedDatabase(pageNow(), 600);
+        expect(during.ok, `writes every ${every} ms`).toBe(false);
+        if (!during.ok) expect(during.reason).toMatch(/writes? that have not reached its saved copy/);
+        const after = await readSavedDatabase(pageNow(), forMs + 2_000);
+        expect(after.ok && after.bytes[0]).toBe(await emu<number>('memory'));
+      }
+    });
+
+    it('reads a copy that matches memory at that moment when writes come slower than the save delay', async () => {
+      await shimSession();
+      await emu('burst', 300, 2_000);
+      await pageNow().waitForTimeout(150);
+      const read = await readSavedDatabase(pageNow(), 2_500);
+      expect(read.ok).toBe(true);
+      if (read.ok) expect(read.bytes[0]).toBe(read.marks.record.writes);
+    });
+  });
+
+
+
+  describe('database expectations', () => {
+    const accounts = (rows: string) => `CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT, total_value REAL, note TEXT); INSERT INTO accounts (name, total_value, note) VALUES ${rows};`;
+
+    it('checks one value, a row count and the rows an earlier db step saved, and fails each when the saved copy differs', async () => {
+      const session = await shimSession();
+      await emu('store', ...(await sqliteBytes(accounts("('Joint Checking', 5200, NULL), ('Partner Savings', 12000, 'MANUAL')"))));
+      expect(passed(await step(session, 'db as before SELECT name, total_value FROM accounts ORDER BY id', 1))).toMatch(/^2 rows as before, saved .*db-before\.json/);
+      expect(existsSync(path.join(out, 'db-before.json'))).toBe(true);
+      expect(passed(await step(session, "expect-db 12000 SELECT total_value FROM accounts WHERE name = 'Partner Savings'", 2))).toMatch(/the SELECT gave 12000, read once every write the app made \(1 this page\) had reached its saved copy/);
+      expect(passed(await step(session, "expect-db MANUAL SELECT note FROM accounts WHERE name = 'Partner Savings'", 3))).toMatch(/gave "MANUAL"/);
+      expect(passed(await step(session, "expect-db null SELECT note FROM accounts WHERE name = 'Joint Checking'", 4))).toMatch(/gave null/);
+      expect(failed(await step(session, "expect-db 12000 SELECT total_value FROM accounts WHERE name = 'Joint Checking'", 5))).toMatch(/The SELECT gave 5200, not 12000, after 1 s/);
+      expect(failed(await step(session, 'expect-db 2 SELECT name, total_value FROM accounts', 6))).toMatch(/gave 2 rows, not one[\s\S]*exactly one row with one column/);
+      expect(passed(await step(session, 'expect-rows 2 SELECT * FROM accounts', 7))).toMatch(/the SELECT gave 2 rows/);
+      expect(passed(await step(session, 'expect-rows 0 SELECT * FROM accounts WHERE total_value = 0', 8))).toMatch(/the SELECT gave 0 rows/);
+      expect(passed(await step(session, 'expect-same-rows before', 9))).toMatch(/the 2 rows are the rows step 1 \(before\) saved, from the same SELECT/);
+      await emu('store', ...(await sqliteBytes(accounts("('Joint Checking', 5200, NULL), ('Partner Savings', 0, 'MANUAL')"))));
+      const changed = await step(session, 'expect-same-rows before', 10);
+      expect(failed(changed)).toMatch(/The rows are not the rows step 1 \(before\) saved, after 1 s: 2 rows now, 2 then/);
+      expect(!changed.ok && changed.details).toEqual(['new: {"name":"Partner Savings","total_value":0}', 'gone: {"name":"Partner Savings","total_value":12000}']);
+      expect(failed(await step(session, 'expect-rows 3 SELECT * FROM accounts', 11))).toMatch(/The SELECT gave 2 rows, not 3/);
+      expect(failed(await step(session, 'expect-same-rows 4', 12))).toMatch(/Step 4 saved no rows in this run/);
+    });
+  });
+
+  describe('delay-writes holds a save in flight', () => {
+    const saves = `<main><button id="unguarded">Save unguarded</button> <button id="guarded">Save guarded</button><p id="rows">0 rows</p></main>
+      <script>
+        const show = () => { document.getElementById('rows').textContent = emu.memory() + ' rows'; };
+        document.getElementById('unguarded').onclick = async () => { await emu.heldWrite(); show(); };
+        document.getElementById('guarded').onclick = async (event) => { const button = event.currentTarget; button.disabled = true; await emu.heldWrite(); show(); button.disabled = false; };
+      </script>`;
+
+    it('lets the second click land while the first save is still in flight, so a missing guard saves twice and a guard refuses it', async () => {
+      const session = await shimSession(saves);
+      expect(passed(await step(session, 'delay-writes 800'))).toMatch(/every database write and stubbed file write now waits 800 ms before it runs/);
+      expect(passed(await step(session, 'click "Save unguarded" x2'))).toMatch(/2 landed on the enabled control/);
+      const twice = await readSavedDatabase(pageNow(), 5_000);
+      expect(twice.ok && twice.bytes[0]).toBe(2);
+      expect(passed(await step(session, 'click "Save guarded" x2'))).toMatch(/1 landed on the enabled control, 1 did not \((1 found it disabled|it was disabled straight after the first)\)/);
+      const once = await readSavedDatabase(pageNow(), 5_000);
+      expect(once.ok && once.bytes[0]).toBe(3);
+      expect(passed(await step(session, 'delay-writes 0'))).toMatch(/run at once again/);
+    });
+
+    it('makes a db read wait while a write is held, and says so when the wait runs out', async () => {
+      const session = await shimSession(saves);
+      await step(session, 'delay-writes 1500');
+      await pageNow().evaluate(() => {
+        void (window as unknown as { emu: { heldWrite(): Promise<void> } }).emu.heldWrite();
+      });
+      const early = await readSavedDatabase(pageNow(), 300);
+      expect(!early.ok && early.reason).toMatch(/1 write was still held by delay-writes/);
+      const late = await readSavedDatabase(pageNow(), 3_000);
+      expect(late.ok && late.bytes[0]).toBe(1);
+    });
+
+    it('refuses on a page without the driver save marks, since nothing would be held', async () => {
+      const session = await open(shell('<main>Plain page</main>'));
+      expect(failed(await step(session, 'delay-writes 500'))).toMatch(/no save marks from the driver, so writes cannot be held/);
+    });
+  });
+
+
+  describe('requests to outside hosts', () => {
+    const offline = `<main>Offline page</main><script>
+      window.fetched = fetch('http://outside.invalid/prices').then(() => 'reached', () => 'refused');
+    </script><img alt="" src="http://elsewhere.invalid/pixel.png">`;
+
+    const routedSession = async (allowNetwork: boolean): Promise<Session> => {
+      if (browser === null) throw new Error('no browser');
+      context = await browser.newContext({ viewport: VIEWPORT });
+      await context.route('http://drive.test/**', (route) => route.fulfill({ contentType: 'text/html', body: shell(offline) }));
+      const opened = await context.newPage();
+      globalPage(opened);
+      const session = Session.attach(opened, { baseUrl: 'http://drive.test/', out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000, allowNetwork });
+      await session.guardNetwork(context);
+      await opened.goto('http://drive.test/');
+      return session;
+    };
+
+    it('blocks them by default, counts them by host, and keeps the browser report of a block out of the console', async () => {
+      const session = await routedSession(false);
+      const opened = pageNow();
+      expect(await opened.evaluate(() => (window as unknown as { fetched: Promise<string> }).fetched)).toBe('refused');
+      await opened.waitForTimeout(200);
+      expect(session.networkSummary()).toEqual({
+        mode: 'blocked',
+        origin: 'http://drive.test',
+        outside: [
+          { host: 'elsewhere.invalid', count: 1 },
+          { host: 'outside.invalid', count: 1 },
+        ],
+      });
+      expect(session.consoleSummary().lines.join('\n')).not.toMatch(/ERR_BLOCKED_BY_CLIENT/);
+    });
+
+    it('lets them through with allowNetwork and still counts them', async () => {
+      const session = await routedSession(true);
+      const opened = pageNow();
+      await opened.evaluate(() => (window as unknown as { fetched: Promise<string> }).fetched);
+      expect(session.networkSummary().mode).toBe('allowed');
+      expect(session.networkSummary().outside.map((o) => o.host)).toContain('outside.invalid');
+    });
+  });
+
+  describe('WebSockets to outside hosts', () => {
+    interface Listener {
+      server: Server;
+      port: number;
+      upgrades: () => number;
+      requests: () => number;
+      sockets: Duplex[];
+    }
+
+    const listen = (page: (port: number, url: string) => string): Promise<Listener> =>
+      new Promise((resolve) => {
+        let upgrades = 0;
+        let requests = 0;
+        const sockets: Duplex[] = [];
+        const server = createHttpServer((request, response) => {
+          requests += 1;
+          const url = request.url ?? '/';
+          response.writeHead(200, { 'content-type': url.endsWith('.js') ? 'text/javascript' : 'text/html' });
+          response.end(page(port, url));
+        });
+        let port = 0;
+        server.on('upgrade', (request, socket) => {
+          upgrades += 1;
+          sockets.push(socket);
+          const accept = createHash('sha1').update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+          socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+          socket.write(Buffer.concat([Buffer.from([0x81, 5]), Buffer.from('hello')]));
+          socket.on('error', () => undefined);
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const address = server.address();
+          port = typeof address === 'object' && address !== null ? address.port : 0;
+          resolve({ server, port, upgrades: () => upgrades, requests: () => requests, sockets });
+        });
+      });
+
+    const closeListener = (listener: Listener) =>
+      new Promise<void>((resolve) => {
+        for (const socket of listener.sockets) socket.destroy();
+        listener.server.closeAllConnections();
+        listener.server.close(() => resolve());
+      });
+
+    const socketPage = (otherPort: number) => (ownPort: number) =>
+      shell(`<main>Sockets</main><script>
+        const watch = (url) => new Promise((resolve) => {
+          const seen = [];
+          const socket = new WebSocket(url);
+          socket.onopen = () => seen.push('open');
+          socket.onmessage = (event) => seen.push('message ' + event.data);
+          socket.onclose = () => { seen.push('close'); resolve(seen); };
+          setTimeout(() => resolve(seen), 1500);
+        });
+        window.own = watch('ws://127.0.0.1:${ownPort}/');
+        window.other = watch('ws://127.0.0.1:${otherPort}/');
+      </script>`);
+
+    const socketRun = async (allowNetwork: boolean) => {
+      if (browser === null) throw new Error('no browser');
+      const other = await listen(() => shell('<main>Other</main>'));
+      const own = await listen(socketPage(other.port));
+      try {
+        context = await browser.newContext({ viewport: VIEWPORT });
+        const opened = await context.newPage();
+        globalPage(opened);
+        const base = `http://127.0.0.1:${own.port}/`;
+        const session = Session.attach(opened, { baseUrl: base, out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000, allowNetwork });
+        await session.guardNetwork(context);
+        await opened.goto(base);
+        const seenOwn = await opened.evaluate(() => (window as unknown as { own: Promise<string[]> }).own);
+        const seenOther = await opened.evaluate(() => (window as unknown as { other: Promise<string[]> }).other);
+        return { session, seenOwn, seenOther, ownUpgrades: own.upgrades(), otherUpgrades: other.upgrades(), otherHost: `127.0.0.1:${other.port}` };
+      } finally {
+        await closeListener(own);
+        await closeListener(other);
+      }
+    };
+
+    it('blocks and counts a WebSocket to another origin by default, while the socket to the dev server itself keeps working', async () => {
+      const run = await socketRun(false);
+      expect(run.ownUpgrades).toBe(1);
+      expect(run.seenOwn).toContain('message hello');
+      expect(run.otherUpgrades).toBe(0);
+      expect(run.seenOther).not.toContain('message hello');
+      expect(run.session.networkSummary().outside).toEqual([{ host: run.otherHost, count: 1, sockets: 1 }]);
+      expect(run.session.networkSummary().unblocked ?? []).toEqual([]);
+      expect(networkLine(run.session.networkSummary())).toBe(
+        `blocked 1 request to 1 outside host (${run.otherHost} 1, a WebSocket); only http, https and WebSocket connections to ${new URL(run.session.options.baseUrl).origin} were let through from the page, its frames and their dedicated workers. Let them through with --allow-network.`,
+      );
+    });
+
+    const workerPage = (otherPort: number) => () =>
+      shell(`<main>Worker</main><script>
+        const code = "const s = new WebSocket('ws://127.0.0.1:${otherPort}/'); s.onmessage = (e) => postMessage('message ' + e.data); s.onerror = () => postMessage('error'); s.onclose = () => postMessage('close');";
+        const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+        window.fromWorker = new Promise((resolve) => { worker.onmessage = (event) => resolve(event.data); setTimeout(() => resolve('nothing'), 1500); });
+      </script>`);
+
+    it('counts a WebSocket a worker opens, which the browser route cannot block, and says it went through', async () => {
+      if (browser === null) throw new Error('no browser');
+      const other = await listen(() => shell('<main>Other</main>'));
+      const own = await listen(workerPage(other.port));
+      try {
+        context = await browser.newContext({ viewport: VIEWPORT });
+        const opened = await context.newPage();
+        globalPage(opened);
+        const base = `http://127.0.0.1:${own.port}/`;
+        const session = Session.attach(opened, { baseUrl: base, out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000, allowNetwork: false });
+        await session.guardNetwork(context);
+        await opened.goto(base);
+        await opened.evaluate(() => (window as unknown as { fromWorker: Promise<string> }).fromWorker);
+        await opened.waitForTimeout(200);
+        const host = `127.0.0.1:${other.port}`;
+        const summary = session.networkSummary();
+        const reached = other.upgrades();
+        expect(summary.unblocked ?? []).toEqual(reached > 0 ? [{ host, count: reached, sockets: reached }] : []);
+        expect(reached).toBeGreaterThan(0);
+        const line = networkLine(summary);
+        expect(line).toContain(`apart from 1 WebSocket the driver could not block (${host} 1; a WebSocket a dedicated worker opens is out of its reach)`);
+        expect(line).not.toMatch(/^no request or WebSocket went to an outside host/);
+      } finally {
+        await closeListener(own);
+        await closeListener(other);
+      }
+    });
+
+    const serviceWorkerPage = (otherPort: number) => (_ownPort: number, url: string) =>
+      url === '/sw.js'
+        ? `fetch('http://127.0.0.1:${otherPort}/from-service-worker').catch(() => undefined); new WebSocket('ws://127.0.0.1:${otherPort}/');`
+        : shell(`<main>Service worker</main><script>
+            window.registered = navigator.serviceWorker === undefined
+              ? Promise.resolve('no service worker')
+              : navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(() => 'running', (error) => 'refused: ' + error.message);
+          </script>`);
+
+    it('keeps a service worker from starting, so it can open nothing the driver does not watch', async () => {
+      if (browser === null) throw new Error('no browser');
+      const other = await listen(() => shell('<main>Other</main>'));
+      const own = await listen(serviceWorkerPage(other.port));
+      try {
+        context = await browser.newContext(contextOptionsFor({ video: false, out }));
+        const opened = await context.newPage();
+        globalPage(opened);
+        const base = `http://127.0.0.1:${own.port}/`;
+        const session = Session.attach(opened, { baseUrl: base, out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000, allowNetwork: false });
+        await session.guardNetwork(context);
+        await opened.goto(base);
+        const registered = await opened.evaluate(() => Promise.race([(window as unknown as { registered: Promise<string> }).registered, new Promise<string>((r) => setTimeout(() => r('no answer'), 1500))]));
+        await opened.waitForTimeout(500);
+        expect(registered).not.toBe('running');
+        expect(other.upgrades()).toBe(0);
+        expect(other.requests()).toBe(0);
+        expect(networkLine(session.networkSummary())).toMatch(/^no request or WebSocket went to an outside host; /);
+      } finally {
+        await closeListener(own);
+        await closeListener(other);
+      }
+    });
+
+    it('lets a WebSocket to another origin through with allowNetwork and counts it', async () => {
+      const run = await socketRun(true);
+      expect(run.ownUpgrades).toBe(1);
+      expect(run.seenOwn).toContain('message hello');
+      expect(run.otherUpgrades).toBe(1);
+      expect(run.seenOther).toContain('message hello');
+      expect(run.session.networkSummary().outside).toEqual([{ host: run.otherHost, count: 1, sockets: 1 }]);
+      expect(networkLine(run.session.networkSummary())).toBe(`let 1 request from the page, its frames and their dedicated workers to 1 outside host through (${run.otherHost} 1, a WebSocket), because of --allow-network`);
+    });
+  });
+
+  describe('console errors and reload', () => {
+    it('fails expect-no-console-errors on a console error and an uncaught page error, and passes on a quiet page', async () => {
+      const noisy = await open(shell(`<main>Noisy</main><script>setTimeout(()=>{console.error('Could not load the budget');throw new Error('Budget crashed')},30);</script>`));
+      await pageNow().waitForTimeout(100);
+      const outcome = await step(noisy, 'expect-no-console-errors');
+      expect(failed(outcome)).toMatch(/The app logged 1 page error and 1 console error so far/);
+      expect(!outcome.ok && outcome.details?.join('\n')).toMatch(/Budget crashed[\s\S]*Could not load the budget|Could not load the budget[\s\S]*Budget crashed/);
+      expect(noisy.consoleSummary()).toMatchObject({ errors: 1, pageErrors: 1 });
+      await context?.close();
+      const quiet = await open(shell('<main>Quiet</main>'));
+      expect(passed(await step(quiet, 'expect-no-console-errors'))).toMatch(/no page errors and no console errors so far/);
+    });
+
+    it('says when reload went ahead before pending saves settled, when no database was saved yet, and when it could not tell', async () => {
+      const session = await shimSession();
+      expect(passed(await step(session, 'reload'))).toMatch(/reloaded at \/ with no database saved yet/);
+      await emu('write');
+      expect(passed(await step(session, 'reload'))).toMatch(/reloaded at \/ after every write the app made had reached its saved copy/);
+      await emu('burst', 100, 4_000);
+      expect(passed(await step(session, 'reload'))).toMatch(/reloaded at \/ though pending saves did not settle within 2 s \(the app kept writing\), so a save may have been cut off/);
+      expect(passed(await step(session, 'reload'))).toMatch(/reloaded at \/ after every write/);
+      await pageNow().evaluate(() => {
+        delete (window as unknown as Record<string, unknown>).__cairnDriveShim;
+      });
+      expect(passed(await step(session, 'reload'))).toMatch(/could not tell whether pending saves had landed \(the page has no save marks from the driver\)/);
+    });
+  });
+
+
+  describe('names', () => {
+    it('lists each control with the whole name expect- steps take, and its state', async () => {
+      const session = await open(
+        appShell(`<h1>Import</h1><p>Some text that is not a control</p><button>Save</button> <button disabled>Commit (0 rows)</button>
+          <label><input type="checkbox" checked> Flip signs (treat negatives as spending)</label>
+          <label>Merchant name for row 2 <input value="LAKESIDE BOOKS"></label>`),
+      );
+      const outcome = await step(session, 'names');
+      expect(passed(outcome)).toMatch(/^4 controls in the main area, named the way expect- steps take them/);
+      expect(outcome.ok && outcome.details).toEqual([
+        'button "Save"',
+        'button "Commit (0 rows)" [disabled]',
+        'checkbox "Flip signs (treat negatives as spending)" [checked]',
+        'textbox "Merchant name for row 2": LAKESIDE BOOKS',
+      ]);
+    });
+  });
+
+  describe('details rows and snapshots', () => {
+    it('opens a details row by its summary text', async () => {
+      const session = await open(shell(`<details><summary>Balance history (2)</summary><p>MANUAL 22,000</p></details>`));
+      expect(passed(await step(session, 'expect-no-text MANUAL'))).toMatch(/not shown/);
+      expect(passed(await step(session, 'click Balance history'))).toMatch(/opened the details row/);
+      expect(passed(await step(session, 'expect-text MANUAL'))).toMatch(/found "MANUAL"/);
+    });
+
+    it('shows a choice box as its chosen option and its option count, and never matches an option it only offers', async () => {
+      const session = await open(shell(`<main><label>Category <select><option>Home</option><option selected>Groceries</option><option>Home Maintenance</option></select></label></main>`));
+      expect(passed(await step(session, 'snapshot', 3))).toContain('combobox "Category": "Groceries" (3 options)');
+      expect(failed(await step(session, 'expect-text "Home Maintenance"'))).toMatch(/is not shown/);
+      expect(passed(await step(session, 'expect-no-text "Home Maintenance"'))).toMatch(/is not shown/);
+      expect(passed(await step(session, 'expect-text Groceries'))).toMatch(/found/);
+    });
+  });
+
+  describe('drop', () => {
+    const fixture = () => {
+      const file = path.join(out, 'statement.csv');
+      writeFileSync(file, 'date,merchant,amount\n2026-11-03,HARBORVIEW GROCER,45.67\n');
+      return file;
+    };
+
+    it('fires drag-and-drop events with --drag so the drop handler runs, and says so', async () => {
+      const file = fixture();
+      const session = await open(
+        shell(
+          `<div role="button" aria-label="Import transactions: drop here" ondragover="event.preventDefault()" ondrop="event.preventDefault();window.dropped=[...event.dataTransfer.files].map(f=>f.name+':'+f.size+':'+f.type)">Drop files</div>`,
+        ),
+      );
+      expect(passed(await step(session, `drop --drag "Import transactions" ${file}`))).toMatch(
+        /dropped statement\.csv on button "Import transactions: drop here" with drag-and-drop events \(dragenter, dragover accepted, drop handled\)/,
+      );
+      expect(await pageNow().evaluate(() => (window as unknown as { dropped: string[] }).dropped)).toEqual([`statement.csv:${readFileSync(file).length}:text/csv`]);
+    });
+
+    it('fails when the area does not accept the drag, or its drop handler leaves the default', async () => {
+      const file = fixture();
+      const session = await open(
+        shell(`<div role="button" aria-label="Plain area">Nothing here</div><div role="button" aria-label="Half area" ondragover="event.preventDefault()">Half</div>`),
+      );
+      expect(failed(await step(session, `drop --drag "Plain area" ${file}`))).toMatch(/did not accept the drop/);
+      expect(failed(await step(session, `drop --drag "Half area" ${file}`))).toMatch(/drop handler did not call preventDefault/);
+    });
+
+    it('says when it handed files to a file input instead', async () => {
+      const file = fixture();
+      const session = await open(shell(`<input type="file" aria-label="Transactions PDF or CSV">`));
+      expect(passed(await step(session, `drop "Transactions PDF or CSV" ${file}`))).toMatch(/\(a file input, not drag-and-drop\)/);
+    });
+  });
+});
