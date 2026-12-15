@@ -951,6 +951,67 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+  describe('a box that clamps its lines', () => {
+    const WORDS = 'Harbor Federal Credit Union savings certificate renewed for twelve months at the posted rate and paid out in spring';
+    const CLAMP = appShell(`<h1>Clamp</h1><p id="clamp" style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin:0 0 0 12px;line-height:22px;width:200px">${WORDS}</p>`);
+    const layOut = (fullest: boolean) =>
+      pageNow().evaluate((full) => {
+        const el = document.getElementById('clamp') as HTMLElement;
+        const text = el.firstChild as Text;
+        const ctx = document.createElement('canvas').getContext('2d') as CanvasRenderingContext2D;
+        ctx.font = getComputedStyle(el).font;
+        const ellipsis = ctx.measureText('…').width;
+        const measure = () => {
+          const box = el.getBoundingClientRect();
+          const rows: Array<{ top: number; bottom: number; right: number; text: string }> = [];
+          const range = document.createRange();
+          for (let i = 0; i < text.data.length; i++) {
+            range.setStart(text, i);
+            range.setEnd(text, i + 1);
+            const r = range.getBoundingClientRect();
+            if (r.width === 0 && r.height === 0) continue;
+            const middle = (r.top + r.bottom) / 2;
+            const row = rows.find((l) => middle >= l.top && middle <= l.bottom);
+            if (row === undefined) rows.push({ top: r.top, bottom: r.bottom, right: r.right, text: text.data[i] });
+            else {
+              row.text += text.data[i];
+              if (text.data[i].trim() !== '') row.right = Math.max(row.right, r.right);
+            }
+          }
+          return { rows, gap: rows.length > 2 ? box.right - rows[1].right : Infinity };
+        };
+        let pick = { width: 0, gap: full ? Infinity : -Infinity };
+        for (let width = 150; width <= 320; width += 1) {
+          el.style.width = `${width}px`;
+          const m = measure();
+          if (m.rows.length <= 2 || m.gap < 0) continue;
+          if (full ? m.gap < pick.gap : m.gap > pick.gap) pick = { width, gap: m.gap };
+        }
+        el.style.width = `${pick.width}px`;
+        const m = measure();
+        const words = m.rows[1].text.trim().split(' ');
+        return { gap: pick.gap, ellipsis, lastWord: words.at(-1) as string, lastTwo: words.slice(-2).join(' '), thirdLine: m.rows[2].text.trim() };
+      }, fullest);
+
+    it('reads the letters its ellipsis takes at the end of the last line kept as cut off with an ellipsis', async () => {
+      const session = await open(CLAMP);
+      const laid = await layOut(true);
+      expect(laid.gap).toBeLessThan(laid.ellipsis);
+      const problem = failed(await step(session, `expect-text "${laid.lastTwo}"`));
+      expect(problem).toMatch(new RegExp(`^"${laid.lastTwo}" is only partly on show in the main area, inside paragraph "Harbor Federal Credit Union[^"]*": a person sees "[^"]+", and the rest is cut off with an ellipsis by paragraph "Harbor Federal`));
+      const seen = problem.match(/a person sees "([^"]+)"/)?.[1] ?? '';
+      expect(laid.lastTwo.startsWith(seen) && seen.length < laid.lastTwo.length, seen).toBe(true);
+    });
+
+    it('reads a last line kept with room for the ellipsis as whole, and the lines below as clipped', async () => {
+      const session = await open(CLAMP);
+      const laid = await layOut(false);
+      expect(laid.gap).toBeGreaterThan(laid.ellipsis + 2);
+      expect(passed(await step(session, `expect-text "${laid.lastWord}"`))).toMatch(new RegExp(`^found "${laid.lastWord}" in the main area, inside paragraph "Harbor Federal`));
+      expect(failed(await step(session, `expect-text "${laid.thirdLine.split(' ').slice(0, 2).join(' ')}"`))).toMatch(/but a person cannot see it: it is clipped away by paragraph "Harbor Federal/);
+    });
+  });
+
   describe('the ellipsis and the first character of a line', () => {
     const WORDS = 'Sample Home · all payers';
     const narrowTo = (extra: 'whole-letter' | 'part-letter') =>

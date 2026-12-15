@@ -1304,6 +1304,19 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (rtl) return r.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft) - left > LAYOUT_UNIT_PX / 2;
     return right - (r.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)) > LAYOUT_UNIT_PX / 2;
   };
+  const clampsAt = (el: Element, style: CSSStyleDeclaration, glyph: Box): boolean => {
+    const clamp = style.getPropertyValue('-webkit-line-clamp');
+    if (clamp === '' || clamp === 'none' || !/^(-webkit-(inline-)?box|(inline-)?flow-root)$/.test(style.display) || style.getPropertyValue('-webkit-box-orient') !== 'vertical') return false;
+    const r = el.getBoundingClientRect();
+    const bottom = r.top + el.clientTop + el.clientHeight - parseFloat(style.paddingBottom);
+    const middle = (line: Box) => (line.top + line.bottom) / 2;
+    const lines = glyphsOfLines(el);
+    const kept = lines.filter((line) => middle(line) < bottom);
+    if (kept.length === 0 || kept.length === lines.length) return false;
+    const last = kept.reduce((a, b) => (middle(b) > middle(a) ? b : a));
+    const at = middle(glyph);
+    return at >= last.top && at <= last.bottom;
+  };
   const clipperOf = (el: Element): Element | null | 'viewport' => {
     const position = styleOf(el).position;
     if (position === 'fixed') return 'viewport';
@@ -1327,7 +1340,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     const scrollsY = style.overflowY === 'auto' || style.overflowY === 'scroll';
     const reach = mode === 'reach';
     const rtl = style.direction === 'rtl';
-    const ellipsis = clipsX && !scrollsX && style.textOverflow === 'ellipsis' && textRunsPast(el, style, rtl) && !leadsItsLine(glyph, el, rtl);
+    const ellipsis = clipsX && !scrollsX && ((style.textOverflow === 'ellipsis' && textRunsPast(el, style, rtl)) || clampsAt(el, style, glyph)) && !leadsItsLine(glyph, el, rtl);
     const ellipsisSpan = ellipsis ? ellipsisWidth(style) + CUT_WIDTH_PX - LAYOUT_UNIT_PX : 0;
     if (ellipsis && rtl) inner.left = r.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft) + ellipsisSpan;
     if (ellipsis && !rtl) inner.right = r.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight) - ellipsisSpan;
