@@ -13,6 +13,7 @@ import { TransactionEditDialog } from '@/components/dialogs/TransactionEditDialo
 import BarChartCard from '@/components/charts/BarChartCard';
 import MetricCard from '@/components/cards/MetricCard';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { NoWidthSpace } from '@/components/ui/no-width-space';
 import TransactionsSectionImporter from '@/components/setup/TransactionsSectionImporter';
 import { SpendingSummaryHero } from '@/components/spending/SpendingSummaryHero';
 import { ReimbursementMarker } from '@/components/spending/ReimbursementMarker';
@@ -601,6 +602,7 @@ export default function Spending() {
                       >
                         <div>
                           <span className="font-medium">{t.merchant}</span>
+                          <NoWidthSpace />
                           <span className="ml-2 text-muted-foreground">{formatDate(t.date)}</span>
                         </div>
                         <div className="flex items-center gap-4">

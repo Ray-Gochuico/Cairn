@@ -310,6 +310,21 @@ describe('Spending page', () => {
     expect(screen.queryByText('2026-05-02')).toBeNull();
   });
 
+  it('the awaiting-reimbursement row keeps the merchant and its date apart in its text (v1.8.0 app-r7 A7)', async () => {
+    await useCategoriesStore.getState().load();
+    const pending: Omit<Transaction, 'id'> = {
+      householdId: 1, date: '2026-12-05', merchant: 'Harbor Cab Co', merchantRaw: 'HARBOR CAB CO',
+      amount: 46, categoryId: 37, sourceAccountId: null, propertyId: null,
+      vehicleId: null, personId: null, sourcePdfFilename: null, reimbursable: true,
+      reimbursedAt: null, reimbursedAmount: null, isRecurring: false, notes: null,
+    };
+    await useTransactionsStore.getState().createMany([pending]);
+    renderPage();
+    const section = await screen.findByRole('region', { name: 'Awaiting reimbursement' });
+    const row = await within(section).findByRole('listitem');
+    expect(row.firstElementChild!.textContent).toMatch(/^Harbor Cab Co\sDec 5, 2026$/);
+  });
+
   it('(open-all) shows an "Open all transactions" link to the sub-route when transactions exist', async () => {
     await useCategoriesStore.getState().load();
     const txn: Omit<Transaction, 'id'> = {
