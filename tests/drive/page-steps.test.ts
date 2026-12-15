@@ -1638,6 +1638,17 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(passed(await step(session, 'expect-no-text "11/03/2026"'))).toBe('"11/03/2026" is not shown in the whole page');
       expect(passed(await step(session, 'expect-no-text "2026" in "Statement notes"'))).toBe('"2026" is not shown in section "Statement notes"');
     });
+
+    it('counts such a field for expect-no-text even where a person cannot see it, unless display none or visibility hidden keeps it from being drawn, as Limits says', async () => {
+      const session = await open(
+        appShell(
+          '<h1>Review transactions</h1><label>Paid on <input type="date" value="2026-11-03" style="opacity:0"></label><label>Due on <input type="date" value="2027-01-05" style="display:none"></label><label>Closed on <input type="date" value="2028-02-07" style="visibility:hidden"></label>',
+        ),
+      );
+      expect(failed(await step(session, 'expect-no-text "2026"'))).toMatch(/^The driver cannot say "2026" is gone from the whole page: the date or time field "Paid on" holds "2026-11-03" as its value, /);
+      expect(passed(await step(session, 'expect-no-text "2027"'))).toBe('"2027" is not shown in the whole page');
+      expect(passed(await step(session, 'expect-no-text "2028"'))).toBe('"2028" is not shown in the whole page');
+    });
   });
 
   describe('state checks', () => {

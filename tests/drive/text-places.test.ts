@@ -73,6 +73,13 @@ describe('where whole words end', () => {
     expect(whole('Net+$5,732', '$5,732')).toBe(false);
     expect(whole('Day loss -$20', '-$20')).toBe(true);
   });
+
+  it('reads a - straight after any other mark as a minus sign, even where it joins two numbers, as Limits says', () => {
+    expect(whole('Fees of 5%-10% a year', '10%')).toBe(false);
+    expect(whole('From 10°-20° today', '20°')).toBe(false);
+    expect(whole('Fees of 5%-10% a year', '5%-10%')).toBe(true);
+    expect(touchingAt('Fees of 5%-10% a year', 'Fees of 5%-10% a year'.indexOf('10%'), 3)).toBe('-10%');
+  });
 });
 
 describe('what the page shows at a place that is not whole words', () => {
