@@ -871,6 +871,25 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(failed(await step(session, 'expect-no-text "Tinted by its card"'))).toMatch(/a person may still see it: something see-through is drawn over it/);
     });
 
+    it('cannot be sure of words drawn through a clip-path, a mask or a filter on their element or a box around it, and passes words under a shadow filter', async () => {
+      const session = await open(
+        appShell(`<h1>Clipping</h1><p style="clip-path:circle(0)">Clipped words</p><p style="filter:opacity(0)">Filtered words</p>
+          <p style="-webkit-mask-image:linear-gradient(transparent,transparent);mask-image:linear-gradient(transparent,transparent)">Masked words</p>
+          <div style="filter:brightness(0)"><p>Words in a darkened card</p></div><div style="filter:drop-shadow(0 1px 2px rgba(0,0,0,.4))"><p>Words in a shadowed card</p></div>
+          <span style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">Read aloud only</span>`),
+      );
+      const notSure = (what: string) => new RegExp(`but the driver cannot be sure a person sees it: it is drawn through ${what}, which the driver does not read\\.$`);
+      expect(failed(await step(session, 'expect-text "Clipped words"'))).toMatch(notSure('a clip-path on paragraph "Clipped words"'));
+      expect(failed(await step(session, 'expect-text "Filtered words"'))).toMatch(notSure('a filter on paragraph "Filtered words"'));
+      expect(failed(await step(session, 'expect-text "Masked words"'))).toMatch(notSure('a mask on paragraph "Masked words"'));
+      expect(failed(await step(session, 'expect-text "Words in a darkened card"'))).toMatch(notSure('a filter on <div> "Words in a darkened card"'));
+      for (const text of ['Clipped words', 'Filtered words', 'Masked words', 'Words in a darkened card']) {
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(/a person may still see it: it is drawn through a /);
+      }
+      expect(passed(await step(session, 'expect-text "Words in a shadowed card"'))).toBe('found "Words in a shadowed card" in the main area, paragraph "Words in a shadowed card"');
+      expect(passed(await step(session, 'expect-text "Read aloud only"'))).toMatch(/; it is screen-reader-only text, clipped to a box too small to draw it$/);
+    });
+
     it('passes expect-text on words under a layer, a frame or an outline that draws nothing over them, and on words over a layer drawn below them', async () => {
       const session = await open(clear);
       for (const text of ['Card with a stretched link', 'Framed by a thin border', 'Framed by an SVG outline', 'Over its own layer below']) {

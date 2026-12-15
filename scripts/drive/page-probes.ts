@@ -1609,6 +1609,17 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     }
     return false;
   };
+  const SHADOWS_ONLY = /^(drop-shadow\((?:[^()]|\([^()]*\))*\)\s*)+$/;
+  const drawnThrough = (el: Element): string | null => {
+    for (let a: Element | null = el; a !== null; a = a.parentElement) {
+      const style = styleOf(a) as CSSStyleDeclaration & { webkitMaskImage?: string };
+      if (style.clipPath !== '' && style.clipPath !== 'none' && !/inset\(\s*50%/.test(style.clipPath)) return `a clip-path on ${describe(a)}`;
+      const masks = [style.maskImage, style.webkitMaskImage, style.getPropertyValue('-webkit-mask-box-image-source')];
+      if (masks.some((mask) => mask !== undefined && mask !== '' && mask !== 'none')) return `a mask on ${describe(a)}`;
+      if (style.filter !== '' && style.filter !== 'none' && !SHADOWS_ONLY.test(style.filter.trim())) return `a filter on ${describe(a)}`;
+    }
+    return null;
+  };
   const sticksInPlace = (el: Element): boolean => {
     for (let a: Element | null = el; a !== null; a = a.parentElement) if (styleOf(a).position === 'sticky') return true;
     return false;
@@ -1672,6 +1683,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       if (first.by === 'page') return whole({ state: 'hidden', reason: 'it is placed outside the page' }, keys);
       return whole({ state: 'hidden', reason: `it is clipped away by ${first.by instanceof Element ? describe(first.by) : 'a box around it'}` }, keys);
     }
+    const effect = drawnThrough(el);
+    if (effect !== null) return whole({ state: 'unsure', reason: `it is drawn through ${effect}, which the driver does not read` }, keys);
     const kept: Kept = new Map();
     let centred = false;
     const centre = async () => {
