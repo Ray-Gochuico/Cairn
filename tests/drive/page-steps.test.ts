@@ -1117,6 +1117,45 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const gone = failed(await step(session, 'expect-no-text "Harborview Grocer and Bakery"'));
       expect(gone).toMatch(new RegExp(`^"Harborview Grocer and Bakery" is still partly shown in the main area, paragraph "Harborview Grocer and Bakery" after 1 s \\(at [^)]*\\): a person sees "[^"]+"${esc(rest)}$`));
     });
+
+    it('reads words under a popover as covered by it where a thin line the popover draws crosses them, and stays not sure where no one cover hides them on its own', async () => {
+      const box = (words: string, cover: string) => `<div style="position:relative;width:420px;height:40px;margin:12px 0"><p style="margin:0;line-height:40px">${words}</p>${cover}</div>`;
+      const session = await open(
+        appShell(`<h1>Under lines</h1>
+          ${box('Under a popover with a divider', '<div role="dialog" aria-label="Glossary" style="position:absolute;left:0;top:-10px;width:420px;height:60px;background:#fff;border:1px solid #333"><div id="divider" style="position:absolute;left:0;right:0;top:29.5px;height:1px;background:#ddd"></div></div>')}
+          ${box('Under a card with a seam', '<div style="position:absolute;inset:0;background:#fff"><div style="height:24px;background:#fff"></div><div style="height:16px;background:#f1f1f1"></div></div>')}
+          ${box('Under two halves', '<div style="position:absolute;inset:0"><div style="height:24px;background:#fff"></div><div style="height:16px;background:#f1f1f1"></div></div>')}
+          <div style="position:relative;width:420px;margin:12px 0"><p id="striped" style="margin:0;line-height:40px">Under three thin lines</p><svg id="stripes" style="position:absolute;left:0;top:0" width="420" height="40"></svg></div>`),
+      );
+      await pageNow().evaluate(() => {
+        const range = document.createRange();
+        range.selectNodeContents(document.getElementById('striped') as Element);
+        const words = range.getClientRects()[0];
+        const frame = (document.getElementById('stripes') as Element).getBoundingClientRect();
+        const top = words.top - frame.top;
+        const height = words.bottom - words.top;
+        (document.getElementById('stripes') as Element).innerHTML = [top + height / 5, top + height / 2, top + height - height / 5]
+          .map((y) => `<line x1="0" y1="${y}" x2="420" y2="${y}" stroke="#c00" stroke-width="1"/>`)
+          .join('');
+        const divider = document.getElementById('divider') as HTMLElement;
+        const under = document.createRange();
+        under.selectNodeContents((divider.closest('div[style*="relative"]') as Element).querySelector('p') as Element);
+        const line = under.getClientRects()[0];
+        const popover = (divider.parentElement as Element).getBoundingClientRect();
+        divider.style.top = `${(line.top + line.bottom) / 2 - 0.5 - popover.top - 1}px`;
+      });
+      expect(failed(await step(session, 'expect-text "Under a popover with a divider"'))).toBe('"Under a popover with a divider" is present in the main area, paragraph "Under a popover with a divider", but a person cannot see it: it is covered by dialog "Glossary".');
+      expect(passed(await step(session, 'expect-no-text "Under a popover with a divider"'))).toBe('"Under a popover with a divider" is not shown in the whole page; it is present but not visible: it is covered by dialog "Glossary" (paragraph "Under a popover with a divider")');
+      expect(failed(await step(session, 'expect-text "Under a card with a seam"'))).toBe('"Under a card with a seam" is present in the main area, paragraph "Under a card with a seam", but a person cannot see it: it is covered by <div>.');
+      expect(passed(await step(session, 'expect-no-text "Under a card with a seam"'))).toMatch(/^"Under a card with a seam" is not shown in the whole page; it is present but not visible: it is covered by <div> /);
+      for (const [text, what] of [
+        ['Under two halves', '<div>'],
+        ['Under three thin lines', '<line>'],
+      ]) {
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but the driver cannot be sure a person sees it: ${THIN(what)}.`);
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, paragraph "${text}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(THIN(what))}\\.$`));
+      }
+    }, 30_000);
   });
 
   describe('words a person sees only in part', () => {

@@ -1522,29 +1522,33 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     }
     return CLEAR;
   };
-  const coverAt = (x: number, y: number, target: Element, asName: boolean): Cover => {
+  const coversAt = (x: number, y: number, target: Element, asName: boolean): Cover[] => {
     const stack = document.elementsFromPoint(x, y);
     const isTarget = (el: Element) => el === target || (asName && target.contains(el));
     const hit = stack.some(isTarget);
+    const found: Cover[] = [];
     for (const el of stack) {
-      if (isTarget(el)) return asName ? CLEAR : ownLayerAt(target, x, y);
+      if (isTarget(el)) {
+        const own = asName ? CLEAR : ownLayerAt(target, x, y);
+        if (own.state !== 'clear') found.push(own);
+        return found;
+      }
       const around = el.contains(target);
-      if (around && !hit) return CLEAR;
+      if (around && !hit) return found;
       const over = hit ? target : null;
       let layered = false;
       for (const which of ['::after', '::before'] as const) {
         if (!hasLayer(el, which)) continue;
         layered = true;
         const paint = layerPaint(el, which);
-        if (paint !== 'none' && partAt(el, which === '::after' ? 'after' : 'before', x, y, over)) return coveredBy(paint, el, target, which);
+        if (paint !== 'none' && partAt(el, which === '::after' ? 'after' : 'before', x, y, over)) found.push(coveredBy(paint, el, target, which));
       }
       if (layered && !partAt(el, 'own', x, y, over)) continue;
       const paint = paintAt(el, x, y);
       if (paint === 'none') continue;
-      if (around) return { state: 'unsure', by: el, over: true };
-      return coveredBy(paint, el, target);
+      found.push(around ? { state: 'unsure', by: el, over: true } : coveredBy(paint, el, target));
     }
-    return CLEAR;
+    return found;
   };
   const liesOver = (cover: Cover, x: number, y: number, target: Element, asName: boolean): boolean => {
     const by = cover.by;
@@ -1804,11 +1808,13 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       }
       return lines;
     };
-    const sureOf = (cover: Cover, x: number, top: number, bottom: number): Cover => {
-      if (cover.state !== 'hidden') return cover;
+    const sureOf = (x: number, y: number, top: number, bottom: number): Cover => {
+      const found = coversAt(x, y, el, asName);
+      const first = found[0] ?? CLEAR;
+      if (first.state !== 'hidden') return first;
       const fifth = (bottom - top) / 5;
-      if (liesOver(cover, x, top + fifth, el, asName) && liesOver(cover, x, bottom - fifth, el, asName)) return cover;
-      return { ...cover, state: 'unsure', thin: true };
+      const hides = found.find((cover) => cover.state === 'hidden' && liesOver(cover, x, top + fifth, el, asName) && liesOver(cover, x, bottom - fifth, el, asName));
+      return hides ?? { ...first, state: 'unsure', thin: true };
     };
     const coversOf = (lines: Placed[][]): Array<Cover & { at: Placed }> =>
       withPointers(() => {
@@ -1823,7 +1829,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
           const inset = Math.min(2, (right - left) / 4);
           for (const x of [left + inset, (left + right) / 2, right - inset]) {
             const at = line.find((p) => x <= (p.now as Box).right) ?? line[line.length - 1];
-            covers.push({ ...sureOf(coverAt(x, y, el, asName), x, top, bottom), at });
+            covers.push({ ...sureOf(x, y, top, bottom), at });
           }
         }
         return covers;
@@ -1877,7 +1883,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
             if (mark === undefined || !mark.seen) continue;
             const box = p.now as Box;
             const x = (box.left + box.right) / 2;
-            const cover = sureOf(coverAt(x, (box.top + box.bottom) / 2, el, asName), x, box.top, box.bottom);
+            const cover = sureOf(x, (box.top + box.bottom) / 2, box.top, box.bottom);
             if (cover.state !== 'clear') glyphs.set(p.glyph.key, { seen: false, why: coverWhy(cover) });
           }
         });
