@@ -73,7 +73,7 @@ export function CategoryDonut({
   return (
     <div className="relative" style={{ height }}>
       <div role="img" aria-label={ariaSummary} className="h-full w-full">
-        <ResponsiveContainer width="100%" height="100%">
+        <ResponsiveContainer width="100%" height={height}>
           <PieChart>
             <Pie
               data={slices}
