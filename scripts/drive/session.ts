@@ -43,7 +43,7 @@ import {
   readClicks,
   selectAllIn,
   sidewaysProbe,
-  textProbe,
+  textProbeInPage,
   clearMarks,
   wordsIntoView,
   wordsScrollBack,
@@ -1294,7 +1294,7 @@ export class Session {
       }
     }
     this.marked = true;
-    const probe = await root.evaluate(textProbe, { needle: text, mode, styleId: FORCE_STYLE, markAttr: FOUND_ATTR, ...(also !== undefined ? { also } : {}) }, { timeout: 2000 }).catch(() => null);
+    const probe = await root.evaluate(textProbeInPage, { needle: text, mode, styleId: FORCE_STYLE, markAttr: FOUND_ATTR, ...(also !== undefined ? { also } : {}) }, { timeout: 2000 }).catch(() => null);
     if (probe === null) return { ok: false, reason: mode === 'region' ? `${label} went away (the page drew it again)` : 'the page could not be searched' };
     const lines = new Map<TextFound, string>();
     let snapshot: string | null = null;
@@ -1368,7 +1368,7 @@ export class Session {
         `${quote(text)} is only partly on show ${foundPlace(unseen, look.label)}: ${unseen.partly}.`,
         'A person sees only part of these words. If the page should show them whole, this is a real finding; look at the failure screenshot. To check the part that is on show, give only those words.',
         undefined,
-        look.found.slice(1, 6).map((f) => `also ${f.exact ? '' : `as "${f.matched}" `}${foundPlace(f, look.label)}: ${f.state}${f.reason !== '' ? ` (${f.reason})` : ''}`),
+        look.found.slice(1, 6).map((f) => `also ${f.exact ? '' : `as "${f.shows}" `}${foundPlace(f, look.label)}: ${f.state}${f.reason !== '' ? ` (${f.reason})` : ''}`),
       );
     }
     if (unseen !== undefined) {
@@ -1376,14 +1376,14 @@ export class Session {
         `${quote(text)} is present ${foundPlace(unseen, look.label)}, but ${unseen.state === 'unsure' ? 'the driver cannot be sure a person sees it' : 'a person cannot see it'}: ${unseen.reason}.`,
         'If the text should show, this is a real finding; look at the failure screenshot.',
         undefined,
-        look.found.slice(1, 6).map((f) => `also ${f.exact ? '' : `as "${f.matched}" `}${foundPlace(f, look.label)}: ${f.state}${f.reason !== '' ? ` (${f.reason})` : ''}`),
+        look.found.slice(1, 6).map((f) => `also ${f.exact ? '' : `as "${f.shows}" `}${foundPlace(f, look.label)}: ${f.state}${f.reason !== '' ? ` (${f.reason})` : ''}`),
       );
     }
     const loose = look.found[0];
     if (loose !== undefined) {
       this.showWords(look, loose);
       return fail(
-        `${quote(text)} is not shown${scoped.inText} as whole words in that case; the page shows ${quote(loose.matched)} ${foundPlace(loose, look.label)}${loose.state === 'drawn' ? '' : ` (${loose.reason})`}.`,
+        `${quote(text)} is not shown${scoped.inText} as whole words in that case; the page shows ${quote(loose.shows)} ${foundPlace(loose, look.label)}${loose.state === 'drawn' ? '' : ` (${loose.reason})`}.`,
         'Text checks match whole words in the case given. If that is the text you mean, write it exactly as shown.',
       );
     }
@@ -1421,14 +1421,14 @@ export class Session {
     const visible = look.found.find((f) => NOT_SURE_GONE.has(f.state));
     if (visible !== undefined) this.showWords(look, visible);
     if (visible !== undefined && visible.partly !== undefined) {
-      const as = visible.exact ? '' : ` as ${quote(visible.matched)}`;
+      const as = visible.exact ? '' : ` as ${quote(visible.shows)}`;
       return fail(
         `${quote(text)} is still partly shown${as} ${foundPlace(visible, look.label)} after ${seconds(this.expectMs)} (at ${this.where()}): ${visible.partly}.`,
         'Part of it is on show, so a person still sees it. If it should be gone, this is a real finding; look at the failure screenshot. If the page is right to show that part, change the step or point at a region with in.',
       );
     }
     if (visible !== undefined) {
-      const as = visible.exact ? '' : ` as ${quote(visible.matched)}`;
+      const as = visible.exact ? '' : ` as ${quote(visible.shows)}`;
       const how =
         visible.state === 'unsure'
           ? `; a person may still see it: ${visible.reason}`

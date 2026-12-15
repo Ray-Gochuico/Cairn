@@ -679,7 +679,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const session = await open(appShell('<p>Reopens guided setup with your saved answers filled in.</p><p>AAPL Apple Inc</p>'));
       expect(failed(await step(session, 'expect-text Saved'))).toMatch(/"Saved" is not shown as whole words in that case; the page shows "saved" in the main area, inside paragraph "Reopens guided setup/);
       expect(failed(await step(session, 'expect-text apple'))).toMatch(/the page shows "Apple"/);
-      expect(failed(await step(session, 'expect-text guide'))).toMatch(/the page shows "guide" in the main area, inside paragraph/);
+      expect(failed(await step(session, 'expect-text guide'))).toMatch(/the page shows "guided" in the main area, inside paragraph/);
       expect(passed(await step(session, 'expect-text saved'))).toMatch(/found "saved" in the main area, inside paragraph "Reopens guided setup with your saved answers filled in\."/);
     });
 
@@ -687,6 +687,17 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const session = await open(appShell('<p role="alert">Could not save your changes</p>'));
       expect(failed(await step(session, 'expect-no-text "could not save"'))).toMatch(/still shown as "Could not save" in the main area, inside alert/);
       expect(passed(await step(session, 'expect-no-text "Import failed"'))).toMatch(/"Import failed" is not shown in the whole page/);
+    });
+  });
+
+  describe('an amount is whole words only where no digit, point, comma or sign joins it', () => {
+    it('fails an amount that is part of a signed or longer one and says what the page shows there, and lets a left-out currency mark through', async () => {
+      const session = await open(appShell('<h1>Positions</h1><p>Day change <span>−</span><span>$114.00</span></p><p>Up 2.5% this year</p><p>Balance $1,250</p>'));
+      expect(failed(await step(session, 'expect-text "$114.00"'))).toMatch(/^"\$114\.00" is not shown as whole words in that case; the page shows "−\$114\.00" in the main area, <span> "\$114\.00"\.$/);
+      expect(failed(await step(session, 'expect-text "5%"'))).toMatch(/^"5%" is not shown as whole words in that case; the page shows "2\.5%" in the main area, inside paragraph "Up 2\.5% this year"\.$/);
+      expect(passed(await step(session, 'expect-text "1,250"'))).toMatch(/^found "1,250" in the main area, inside paragraph "Balance \$1,250"$/);
+      expect(passed(await step(session, 'expect-text "−$114.00"'))).toMatch(/^found "−\$114\.00" in the main area, inside paragraph "Day change −\$114\.00"$/);
+      expect(failed(await step(session, 'expect-no-text "$114.00"'))).toMatch(/^"\$114\.00" is still shown as "−\$114\.00" in the main area, <span> "\$114\.00" after /);
     });
   });
 

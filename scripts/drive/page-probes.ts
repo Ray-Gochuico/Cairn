@@ -994,6 +994,7 @@ export interface TextFound {
   where: string;
   what: string;
   matched: string;
+  shows: string;
   reason: string;
   ariaHidden: boolean;
   broughtToMiddle: boolean;
@@ -1012,6 +1013,55 @@ export interface TextProbeResult {
   root: 'ready' | 'loading' | 'empty' | 'missing';
   blank: boolean;
   found: TextFound[];
+}
+
+export function wholeWordsAt(text: string, at: number, needle: string): boolean {
+  if (needle === '' || text.slice(at, at + needle.length) !== needle) return false;
+  const word = /[\p{L}\p{N}_]/u;
+  const digit = /\p{Nd}/u;
+  const point = /^[.,]$/;
+  const sign = /^[-−+]$/;
+  const currency = /\p{Sc}/u;
+  const before = text.charAt(at - 1);
+  const after = text.charAt(at + needle.length);
+  if ((word.test(needle.charAt(0)) && word.test(before)) || (word.test(needle.charAt(needle.length - 1)) && word.test(after))) return false;
+  if (!digit.test(needle)) return true;
+  if (digit.test(after) || (point.test(after) && digit.test(text.charAt(at + needle.length + 1)))) return false;
+  if (digit.test(before) || (point.test(before) && digit.test(text.charAt(at - 2)))) return false;
+  const first = needle.charAt(0);
+  const amountStart = digit.test(first) || currency.test(first);
+  return !(amountStart && (sign.test(before) || (currency.test(before) && sign.test(text.charAt(at - 2)))));
+}
+
+export function touchingAt(text: string, at: number, length: number): string {
+  const word = /[\p{L}\p{N}_]/u;
+  const digit = /\p{Nd}/u;
+  const point = /^[.,]$/;
+  const sign = /^[-−+]$/;
+  const currency = /\p{Sc}/u;
+  const place = text.slice(at, at + length);
+  const amount = digit.test(place);
+  let start = at;
+  let end = at + length;
+  const first = place.charAt(0);
+  const last = place.charAt(place.length - 1);
+  const runsOn = (from: number) => word.test(text.charAt(from)) || (point.test(text.charAt(from)) && digit.test(text.charAt(from + 1)) && (amount || digit.test(text.charAt(from - 1))));
+  const runsBack = (from: number) => word.test(text.charAt(from)) || (point.test(text.charAt(from)) && digit.test(text.charAt(from - 1)) && (amount || digit.test(text.charAt(from + 1))));
+  const touchesAfter = (word.test(last) && word.test(text.charAt(end))) || (amount && runsOn(end));
+  const signed = (digit.test(first) || currency.test(first)) && (sign.test(text.charAt(at - 1)) || (currency.test(text.charAt(at - 1)) && sign.test(text.charAt(at - 2))));
+  const touchesBefore = (word.test(first) && word.test(text.charAt(at - 1))) || (amount && (runsBack(at - 1) || signed));
+  if (touchesAfter) while (end < text.length && runsOn(end)) end += 1;
+  if (touchesBefore) {
+    while (start > 0 && runsBack(start - 1)) start -= 1;
+    if (start > 0 && currency.test(text.charAt(start - 1)) && digit.test(text.charAt(start))) start -= 1;
+    if (start > 0 && sign.test(text.charAt(start - 1)) && (digit.test(text.charAt(start)) || currency.test(text.charAt(start)))) start -= 1;
+  }
+  return text.slice(start, end);
+}
+
+export function inPage<A, R>(probe: (scope: Element, args: A) => R, helpers: ReadonlyArray<(...args: never[]) => unknown>): (scope: Element, args: A) => R {
+  const defined = helpers.map((helper) => `const ${helper.name} = ${helper.toString()};`).join('\n');
+  return new Function('scope', 'args', `${defined}\nreturn (${probe.toString()})(scope, args);`) as (scope: Element, args: A) => R;
 }
 
 export async function textProbe(scope: Element, args: TextArgs): Promise<TextProbeResult> {
@@ -1155,15 +1205,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   const blank = norm(flat) === '' && named.length === 0;
 
   const needle = norm(args.needle);
-  const wordChar = /[\p{L}\p{N}_]/u;
-  const isStrict = (text: string, at: number): boolean => {
-    if (text.slice(at, at + needle.length) !== needle) return false;
-    const before = at === 0 ? '' : text.charAt(at - 1);
-    const after = text.charAt(at + needle.length);
-    const startsWord = wordChar.test(needle.charAt(0));
-    const endsWord = wordChar.test(needle.charAt(needle.length - 1));
-    return (!startsWord || before === '' || !wordChar.test(before)) && (!endsWord || after === '' || !wordChar.test(after));
-  };
+  const isStrict = (text: string, at: number): boolean => wholeWordsAt(text, at, needle);
 
   const viewportRect = () => ({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight });
   type Box = { left: number; top: number; right: number; bottom: number };
@@ -1676,13 +1718,15 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
         const holder = standIn(common, new Set()) ?? common;
         const holderText = norm((holder as HTMLElement).innerText ?? holder.textContent);
         const matched = flat.slice(at, end);
+        const exact = isStrict(flat, at);
         const item: TextFound = {
           state: partText !== undefined ? 'unsure' : worst.state,
-          exact: isStrict(flat, at),
+          exact,
           crosses,
           where: placeOf(holder),
           what: holderText === matched ? describe(holder, holderText) : `inside ${describe(holder, holderText)}`,
           matched,
+          shows: exact ? matched : touchingAt(flat, at, needle.length),
           reason: partText !== undefined ? `only part of it is on show: ${partText}` : worst.reason,
           ariaHidden: elements.some((el) => el.closest('[aria-hidden="true"]') !== null),
           broughtToMiddle: centredCount > centredBefore,
@@ -1725,6 +1769,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
             where: placeOf(present),
             what: describe(el, name),
             matched: name.slice(at, at + needle.length),
+            shows: exact ? name.slice(at, at + needle.length) : touchingAt(name, at, needle.length),
             reason: seen.state === 'drawn' ? `it is the accessible name of ${describe(el, name)}, not text drawn on screen` : seen.reason,
             ariaHidden: el.closest('[aria-hidden="true"]') !== null,
             broughtToMiddle: centredCount > centredBeforeName,
@@ -1758,6 +1803,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   });
   return { root: rootState, blank, found };
 }
+
+export const textProbeInPage = inPage(textProbe, [wholeWordsAt, touchingAt]);
 
 export interface WordsArgs {
   attr: string;
