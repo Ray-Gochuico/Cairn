@@ -18,6 +18,7 @@ import {
 import { CHART_PALETTE } from './palette';
 import { CHART_TOOLTIP_PROPS } from './ChartTooltip';
 import { ChartLegend } from './ChartLegend';
+import { CategoryAxisTick } from './CategoryAxisTick';
 
 // CSS-variable references so axes / grid flip with the theme (Wave-3
 // Design must-have #2). ProjectionChart established the pattern; chart
@@ -25,6 +26,7 @@ import { ChartLegend } from './ChartLegend';
 const GRID_STROKE = 'hsl(var(--border))';
 const AXIS_STROKE = 'hsl(var(--muted-foreground))';
 const AXIS_TICK = { fill: AXIS_STROKE };
+const CATEGORY_AXIS_TICK = <CategoryAxisTick fill={AXIS_STROKE} />;
 
 export interface BarChartPoint {
   [key: string]: number | string;
@@ -157,7 +159,7 @@ export default function BarChartCard({
                   dataKey={xKey}
                   stroke={AXIS_STROKE}
                   fontSize={12}
-                  tick={AXIS_TICK}
+                  tick={CATEGORY_AXIS_TICK}
                   width={YAXIS_VERTICAL_WIDTH}
                   interval={0}
                   tickFormatter={truncateTick}
