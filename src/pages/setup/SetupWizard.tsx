@@ -53,6 +53,7 @@ export default function SetupWizard() {
   // writes the REAL setupWizard.progress.v2) never mounts on the way into
   // the sample profile. Released if the entry fails.
   const [exploreEntering, setExploreEntering] = useState(false);
+  const [disclaimerHost, setDisclaimerHost] = useState<HTMLElement | null>(null);
   // Stored view preference; the initializer also runs the one-time v1→v2
   // progress migration if needed (harmless and idempotent).
   const [storedView, setStoredView] = useState<'worded' | 'form'>(() => loadSetupProgress().view);
@@ -112,13 +113,16 @@ export default function SetupWizard() {
 
   if (showDisclaimer) {
     return (
-      <>
+      <main ref={setDisclaimerHost}>
         <StoreErrorBanner errors={gate.errors} onRetry={gate.retry} />
-        <Step0Disclaimer
-          onComplete={() => setStepZeroAccepted(true)}
-          onExploreEntering={setExploreEntering}
-        />
-      </>
+        {disclaimerHost && (
+          <Step0Disclaimer
+            container={disclaimerHost}
+            onComplete={() => setStepZeroAccepted(true)}
+            onExploreEntering={setExploreEntering}
+          />
+        )}
+      </main>
     );
   }
 
@@ -134,7 +138,7 @@ export default function SetupWizard() {
   const effectiveView = initialSection !== undefined ? 'form' : storedView;
 
   return (
-    <>
+    <main>
       <StoreErrorBanner errors={gate.errors} onRetry={gate.retry} />
       {effectiveView === 'form' ? (
         <SectionLayout
@@ -145,6 +149,6 @@ export default function SetupWizard() {
       ) : (
         <FlowShell originIfNew={originIfNew} onSwitchView={() => switchView('form')} />
       )}
-    </>
+    </main>
   );
 }

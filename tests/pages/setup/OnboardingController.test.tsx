@@ -258,3 +258,37 @@ describe('OnboardingController', () => {
     await waitFor(() => expect(mockTourStart).toHaveBeenCalledTimes(1));
   });
 });
+
+describe('the Welcome screen renders its content in one main area (v1.8.0 app-r7 A4)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+    stubLoads();
+    setAllStores({ loading: true });
+    mockHasAnyHideRecommendation.mockReturnValue(false);
+    mockComputeTailoring.mockReturnValue(RESULT_NO_RECS);
+  });
+
+  it('"You\'re set up" sits inside the one main area', () => {
+    renderController();
+    const mains = screen.getAllByRole('main');
+    expect(mains).toHaveLength(1);
+    expect(mains[0]).toContainElement(screen.getByRole('heading', { name: /you'?re set up/i }));
+  });
+
+  it('the Tailor step sits inside the one main area', async () => {
+    const user = userEvent.setup();
+    setAllStores({ loading: false });
+    mockComputeTailoring.mockReturnValue(RESULT_WITH_RECS);
+    mockHasAnyHideRecommendation.mockReturnValue(true);
+    renderController();
+    await waitFor(() => {
+      expect(screen.getByTestId('onboarding-step-indicator').textContent).toMatch(/step\s*1\s*of\s*3/i);
+    });
+    await user.click(screen.getByRole('button', { name: /continue/i }));
+    const tailor = await screen.findByTestId('tailor-step');
+    const mains = screen.getAllByRole('main');
+    expect(mains).toHaveLength(1);
+    expect(mains[0]).toContainElement(tailor);
+  });
+});

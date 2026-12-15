@@ -17,6 +17,7 @@ interface Props {
    * ever written on the way into the sample profile.
    */
   onExploreEntering?: (entering: boolean) => void;
+  container?: HTMLElement | null;
 }
 
 /**
@@ -31,7 +32,7 @@ interface Props {
  * current version is already accepted, so Step 0 is a no-op if it even
  * renders.
  */
-function Step0Disclaimer({ onComplete, onExploreEntering }: Props) {
+function Step0Disclaimer({ onComplete, onExploreEntering, container }: Props) {
   const acceptDisclaimer = useHouseholdStore((s) => s.acceptDisclaimer);
   const persons = usePersonsStore((s) => s.persons);
 
@@ -57,6 +58,7 @@ function Step0Disclaimer({ onComplete, onExploreEntering }: Props) {
 
   return (
     <DisclosureModal
+      container={container}
       // A-7(3) (v1.7.1): the registry entry itself. The modal alone
       // decides the what-changed box (R3, D-R3-2: only over a recorded EARLIER
       // acceptance of this id), so a first-run household sees no box without

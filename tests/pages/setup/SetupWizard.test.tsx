@@ -17,7 +17,7 @@ vi.mock('@/lib/statements-archive', () => ({
   resolveArchivePath: vi.fn(),
 }));
 
-import { render, screen, act } from '@testing-library/react';
+import { render, screen, act, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { useDependentsStore } from '@/stores/dependents-store';
@@ -353,5 +353,44 @@ describe('SetupWizard route handler', () => {
     expect(
       screen.getByRole('heading', { name: /Section 4 of 4/i }),
     ).toBeInTheDocument();
+  });
+});
+
+describe('each setup screen renders its content in one main area (v1.8.0 app-r7 A4)', () => {
+  beforeEach(() => {
+    resetStores();
+    localStorage.clear();
+  });
+
+  it('the first-launch disclaimer sits inside the one main area', () => {
+    renderAt(['/setup']);
+    const mains = screen.getAllByRole('main');
+    expect(mains).toHaveLength(1);
+    expect(within(mains[0]).getByRole('dialog', { name: /disclaimer/i })).toBeInTheDocument();
+  });
+
+  it('the guided questions sit inside the one main area, with the Setup progress bar', async () => {
+    resetStores({
+      household: makeHousehold({ inflationAssumption: 0.024 }),
+      appWideAccepted: DISCLOSURES.app_wide.version,
+    });
+    renderAt(['/setup']);
+    const heading = await screen.findByRole('heading', { name: 'About you — step 1 of 5' });
+    const mains = screen.getAllByRole('main');
+    expect(mains).toHaveLength(1);
+    expect(mains[0]).toContainElement(heading);
+    expect(screen.getByRole('navigation', { name: 'Setup progress' })).toBeInTheDocument();
+  });
+
+  it('the form view sits inside the one main area', () => {
+    resetStores({
+      household: makeHousehold({ inflationAssumption: 0.024 }),
+      appWideAccepted: DISCLOSURES.app_wide.version,
+      persons: [{ id: 1, name: 'Alice' }],
+    });
+    renderAt(['/setup?section=4']);
+    const mains = screen.getAllByRole('main');
+    expect(mains).toHaveLength(1);
+    expect(mains[0]).toContainElement(screen.getByRole('heading', { name: /Section 4 of 4/i }));
   });
 });

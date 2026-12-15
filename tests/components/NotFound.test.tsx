@@ -24,4 +24,18 @@ describe('NotFound', () => {
     expect(home).toBeInTheDocument();
     expect(home).toHaveAttribute('href', '/');
   });
+
+  it('renders its content in one main area (v1.8.0 app-r7 A4)', () => {
+    const router = createMemoryRouter(
+      [
+        { path: '/', element: <div>home</div> },
+        { path: '*', element: <NotFound /> },
+      ],
+      { initialEntries: ['/does-not-exist'] },
+    );
+    render(<RouterProvider router={router} />);
+    const mains = screen.getAllByRole('main');
+    expect(mains).toHaveLength(1);
+    expect(mains[0]).toContainElement(screen.getByRole('link', { name: /go to dashboard/i }));
+  });
 });
