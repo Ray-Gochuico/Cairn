@@ -701,6 +701,41 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+  describe('every place where the letters occur is found', () => {
+    const CLIPPED = (copies: number, words: string) => `<div style="height:20px;overflow:hidden"><p style="margin:0;height:20px">Status of the car loan:</p>${Array.from({ length: copies }, () => `<p style="margin:0">${words}</p>`).join('')}</div>`;
+
+    it('judges whole words in the case given first, so a symbol after far more than thirty looser places is found', async () => {
+      const rows = Array.from({ length: 40 }, (_, i) => `<p style="margin:0">Account ${i + 1} cash and cards</p>`).join('');
+      const session = await open(appShell(`<h1>Tickers</h1>${rows}<table><tr><td>C</td><td>Citigroup Inc</td></tr><tr><td>V</td><td>Visa Inc</td></tr></table>`));
+      expect(passed(await step(session, 'expect-text "C"'))).toBe('found "C" in the main area, cell "C"');
+      expect(passed(await step(session, 'expect-text "V"'))).toBe('found "V" in the main area, cell "V"');
+    });
+
+    it('fails expect-no-text and passes expect-text on the copy on show after thirty hidden copies', async () => {
+      const session = await open(appShell(`<h1>Car loan</h1>${CLIPPED(30, 'Paid in full')}<p>Paid in full</p>`));
+      expect(failed(await step(session, 'expect-no-text "Paid in full"'))).toMatch(/^"Paid in full" is still shown in the main area, paragraph "Paid in full" after 1 s /);
+      expect(passed(await step(session, 'expect-text "Paid in full"'))).toBe('found "Paid in full" in the main area, paragraph "Paid in full"');
+    });
+
+    it('says how many places it left unjudged, and expect-no-text fails as not sure while any is left', async () => {
+      const session = await open(appShell(`<h1>Car loan</h1>${CLIPPED(45, 'Paid in full')}<p>Paid in full</p>`));
+      const text = failed(await step(session, 'expect-text "Paid in full"'));
+      expect(text).toMatch(/^"Paid in full" is present in the main area, paragraph "Paid in full", but a person cannot see it: it is clipped away by <div> /);
+      expect(text).toContain(' The driver judged 40 places where the letters occur and left 6 more unjudged, 6 of them whole words in that case, so it cannot be sure none of those is on show.');
+      expect(failed(await step(session, 'expect-no-text "Paid in full"'))).toMatch(
+        /^The driver cannot say "Paid in full" is gone from the whole page: a person sees none of the 40 places where the letters occur that it judged, but it left 6 more unjudged\.$/,
+      );
+    });
+
+    it('treats accessible names the same way: whole words first, the ones left unjudged counted', async () => {
+      const named = (n: number) => Array.from({ length: n }, (_, i) => `<span role="img" aria-label="Paid in full ${i + 1}" style="display:block;width:10px;height:10px"></span>`).join('');
+      const session = await open(appShell(`<h1>Car loan</h1><div style="height:20px;overflow:hidden"><p style="margin:0;height:20px">Status of the car loan:</p>${named(45)}</div><button aria-label="Paid in full">✓</button>`));
+      const text = failed(await step(session, 'expect-text "Paid in full"'));
+      expect(text).toContain('left 6 more unjudged, 6 of them whole words in that case');
+      expect(failed(await step(session, 'expect-no-text "Paid in full"'))).toMatch(/^The driver cannot say "Paid in full" is gone from the whole page: .* but it left 6 more unjudged\.$/);
+    });
+  });
+
   describe('text a person cannot see', () => {
     const hidden = appShell(`<h1>Totals</h1>
        <span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">Saved for screen readers</span>

@@ -47,6 +47,8 @@ import {
   clearMarks,
   wordsIntoView,
   wordsScrollBack,
+  NAME_CAP,
+  PLACE_CAP,
   type ContrastPiece,
   type Extent,
   type PartialField,
@@ -410,6 +412,12 @@ function datedNote(field: DatedField): string {
   const name = field.name !== '' ? quote(field.name) : 'with no name';
   const check = field.name !== '' ? `expect-value ${quote(field.name)} ${quote(field.value)}` : "expect-value, naming the field by its label";
   return `the date or time field ${name} holds ${quote(field.value)} as its value, which the browser draws in its own form, so text steps leave it out; check it with ${check}`;
+}
+
+function unjudgedNote(probe: TextProbeResult): string {
+  if (probe.left === 0) return '';
+  const exact = probe.leftExact > 0 ? `, ${probe.leftExact} of them whole words in that case, so it cannot be sure none of those is on show` : '';
+  return ` The driver judged ${probe.judged} places where the letters occur and left ${probe.left} more unjudged${exact}.`;
 }
 
 function failureDetails(found: readonly TextFound[], unseen: TextFound, scopeLabel: string): string[] {
@@ -1321,7 +1329,9 @@ export class Session {
       }
     }
     this.marked = true;
-    const probe = await root.evaluate(textProbeInPage, { needle: text, mode, styleId: FORCE_STYLE, markAttr: FOUND_ATTR, ...(also !== undefined ? { also } : {}) }, { timeout: 2000 }).catch(() => null);
+    const probe = await root
+      .evaluate(textProbeInPage, { needle: text, mode, styleId: FORCE_STYLE, markAttr: FOUND_ATTR, placeCap: PLACE_CAP, nameCap: NAME_CAP, ...(also !== undefined ? { also } : {}) }, { timeout: 2000 })
+      .catch(() => null);
     if (probe === null) return { ok: false, reason: mode === 'region' ? `${label} went away (the page drew it again)` : 'the page could not be searched' };
     const lines = new Map<TextFound, string>();
     let snapshot: string | null = null;
@@ -1389,13 +1399,14 @@ export class Session {
       const across = line !== undefined ? `, across elements, on the printed line: ${line}` : '';
       const loading = look.probe.root === 'loading' ? '; the page was still loading' : '';
       const behind = look.modal !== null ? behindNote(look.modal) : '';
-      return pass(`found ${quote(text)} ${foundPlace(hit, look.label)}${behind}${scoped.note}${across}${foundNotes(hit)}${loading}`);
+      const unjudged = look.probe.left > 0 ? `; ${look.probe.left} more places where the letters occur were not judged` : '';
+      return pass(`found ${quote(text)} ${foundPlace(hit, look.label)}${behind}${scoped.note}${across}${foundNotes(hit)}${loading}${unjudged}`);
     }
     const unseen = look.found.find((f) => f.exact);
     if (unseen !== undefined) this.showWords(look, unseen);
     if (unseen !== undefined && unseen.partly !== undefined) {
       return failing(
-        `${quote(text)} is only partly on show ${foundPlace(unseen, look.label)}: ${unseen.partly}.`,
+        `${quote(text)} is only partly on show ${foundPlace(unseen, look.label)}: ${unseen.partly}.${unjudgedNote(look.probe)}`,
         'A person sees only part of these words. If the page should show them whole, this is a real finding; look at the failure screenshot. To check the part that is on show, give only those words.',
         undefined,
         failureDetails(look.found, unseen, look.label),
@@ -1403,17 +1414,24 @@ export class Session {
     }
     if (unseen !== undefined) {
       return failing(
-        `${quote(text)} is present ${foundPlace(unseen, look.label)}, but ${unseen.state === 'unsure' ? 'the driver cannot be sure a person sees it' : 'a person cannot see it'}: ${unseen.reason}.`,
+        `${quote(text)} is present ${foundPlace(unseen, look.label)}, but ${unseen.state === 'unsure' ? 'the driver cannot be sure a person sees it' : 'a person cannot see it'}: ${unseen.reason}.${unjudgedNote(look.probe)}`,
         'If the text should show, this is a real finding; look at the failure screenshot.',
         undefined,
         failureDetails(look.found, unseen, look.label),
       );
     }
     const loose = look.found[0];
+    if (loose !== undefined && look.probe.leftExact > 0) {
+      this.showWords(look, loose);
+      return failing(
+        `${quote(text)} could not be checked in full${scoped.inText}: of the ${look.probe.judged} places where the letters occur that the driver judged, none is whole words in that case (the page shows ${quote(loose.shows)} ${foundPlace(loose, look.label)}), and it left ${look.probe.left} more unjudged, ${look.probe.leftExact} of them whole words in that case.`,
+        'Point at a region with in, or give longer words, so that fewer places hold these letters.',
+      );
+    }
     if (loose !== undefined) {
       this.showWords(look, loose);
       return failing(
-        `${quote(text)} is not shown${scoped.inText} as whole words in that case; the page shows ${quote(loose.shows)} ${foundPlace(loose, look.label)}${loose.state === 'drawn' ? '' : ` (${loose.reason})`}.`,
+        `${quote(text)} is not shown${scoped.inText} as whole words in that case; the page shows ${quote(loose.shows)} ${foundPlace(loose, look.label)}${loose.state === 'drawn' ? '' : ` (${loose.reason})`}.${unjudgedNote(look.probe)}`,
         'Text checks match whole words in the case given. If that is the text you mean, write it exactly as shown.',
       );
     }
@@ -1441,7 +1459,7 @@ export class Session {
 
   private async expectNoText(text: string, region: string | undefined, full: boolean): Promise<StepOutcome> {
     const gone = (look: Extract<TextLook, { ok: true }>) =>
-      !look.found.some((f) => NOT_SURE_GONE.has(f.state)) && this.blankReason(look.probe, look.label) === null;
+      !look.found.some((f) => NOT_SURE_GONE.has(f.state)) && this.blankReason(look.probe, look.label) === null && look.probe.left === 0;
     const watched = await this.watchText(text, region, full ? 'full' : 'whole', this.expectMs, gone);
     if (!watched.ok) return watched.outcome;
     const { look, scoped } = watched;
@@ -1473,6 +1491,12 @@ export class Session {
     const blank = this.blankReason(look.probe, look.label);
     if (blank !== null) {
       return fail(`Could not look for ${quote(text)}${scoped.inText}: ${blank}, after ${seconds(this.expectMs)} (at ${this.where()}).`, 'A blank or loading page shows no text at all, so it proves nothing. Look at the failure screenshot.');
+    }
+    if (look.probe.left > 0) {
+      return fail(
+        `The driver cannot say ${quote(text)} is gone from ${look.label}${scoped.note}: a person sees none of the ${look.probe.judged} places where the letters occur that it judged, but it left ${look.probe.left} more unjudged.`,
+        'Point at a region with in, or give longer words, so that fewer places hold these letters.',
+      );
     }
     const hidden = look.found[0];
     const note = hidden !== undefined ? `; it is present but not visible: ${hidden.reason} (${hidden.what})` : '';

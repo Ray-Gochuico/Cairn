@@ -1007,6 +1007,8 @@ export interface TextArgs {
   mode: 'default' | 'full' | 'region';
   styleId: string;
   markAttr: string;
+  placeCap: number;
+  nameCap: number;
   also?: { selector: string; place: string };
 }
 
@@ -1020,7 +1022,13 @@ export interface TextProbeResult {
   blank: boolean;
   found: TextFound[];
   dated: DatedField[];
+  judged: number;
+  left: number;
+  leftExact: number;
 }
+
+export const PLACE_CAP = 40;
+export const NAME_CAP = 40;
 
 export function wholeWordsAt(text: string, at: number, needle: string): boolean {
   if (needle === '' || text.slice(at, at + needle.length) !== needle) return false;
@@ -1687,9 +1695,22 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   let holders = new Map<TextFound, Element[]>();
   for (const old of Array.from(document.querySelectorAll(`[${args.markAttr}]`))) old.removeAttribute(args.markAttr);
   const lowerNeedle = needle.toLowerCase();
+  let left = 0;
+  let leftExact = 0;
   const judgeAll = async (): Promise<void> => {
       const lowerFlat = flat.toLowerCase();
-      for (let at = lowerFlat.indexOf(lowerNeedle); at >= 0 && found.length < 30; at = lowerFlat.indexOf(lowerNeedle, at + 1)) {
+      const places: number[] = [];
+      for (let at = lowerFlat.indexOf(lowerNeedle); at >= 0; at = lowerFlat.indexOf(lowerNeedle, at + 1)) places.push(at);
+      const exactAt = new Set(places.filter((at) => isStrict(flat, at)));
+      const ordered = [...places.filter((at) => exactAt.has(at)), ...places.filter((at) => !exactAt.has(at))];
+      let placesJudged = 0;
+      for (const [index, at] of ordered.entries()) {
+        if (placesJudged >= args.placeCap) {
+          const rest = ordered.slice(index);
+          left += rest.length;
+          leftExact += rest.filter((place) => exactAt.has(place)).length;
+          break;
+        }
         const end = at + needle.length;
         const covered = slots.slice(at, end);
         const crosses = blockAt.slice(at, end - 1).some(Boolean);
@@ -1705,6 +1726,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
         }
         for (const [node, piece] of pieces) if (!piece.field && (node.textContent ?? '').slice(piece.from, piece.to).trim() === '') pieces.delete(node);
         if (pieces.size === 0) continue;
+        placesJudged += 1;
         const judged = new Map<Node, Judged>();
         const centredBefore = centredCount;
         for (const [node, piece] of pieces) {
@@ -1786,9 +1808,10 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
         };
         found.push(item);
         holders.set(item, [holder, ...elements]);
+        if (item.exact && item.state === 'drawn' && !item.crosses) return;
       }
+      const candidates: Array<{ el: Element; name: string; at: number; exact: boolean }> = [];
       for (const el of named) {
-        if (found.length >= 40) break;
         const labelledBy = (el.getAttribute('aria-labelledby') ?? '')
           .split(/\s+/)
           .filter((id) => id !== '')
@@ -1803,8 +1826,16 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
             if (pick === null || exact) pick = { name, at, exact };
           }
         }
-        if (pick === null) continue;
-        const { name, at, exact } = pick;
+        if (pick !== null) candidates.push({ el, ...pick });
+      }
+      const orderedNames = [...candidates.filter((c) => c.exact), ...candidates.filter((c) => !c.exact)];
+      for (const [index, { el, name, at, exact }] of orderedNames.entries()) {
+        if (index >= args.nameCap) {
+          const rest = orderedNames.slice(index);
+          left += rest.length;
+          leftExact += rest.filter((c) => c.exact).length;
+          break;
+        }
         const centredBeforeName = centredCount;
         const judgedName = await judgeBox(
           el,
@@ -1856,7 +1887,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     holder.setAttribute(args.markAttr, [...marks, String(index)].join(' '));
   });
   const datedHits = needle === '' ? [] : dated.filter((d) => d.value.toLowerCase().includes(lowerNeedle)).map((d) => ({ name: fieldName(d.el), value: d.value }));
-  return { root: rootState, blank, found, dated: datedHits };
+  return { root: rootState, blank, found, dated: datedHits, judged: found.length, left, leftExact };
 }
 
 export const textProbeInPage = inPage(textProbe, [wholeWordsAt, touchingAt]);
