@@ -1580,16 +1580,6 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     }
   };
   const fixedAxis = (overflow: string): boolean => overflow === 'hidden' || overflow === 'clip';
-  const putBackFixed = (el: Element, kept: Kept): void => {
-    for (let a: Element | null = el.parentElement; a !== null; a = a.parentElement) {
-      const before = kept.get(a);
-      if (before === undefined) continue;
-      const style = styleOf(a);
-      const left = fixedAxis(style.overflowX) ? before.left : a.scrollLeft;
-      const top = fixedAxis(style.overflowY) ? before.top : a.scrollTop;
-      if (left !== a.scrollLeft || top !== a.scrollTop) a.scrollTo({ left, top, behavior: 'instant' });
-    }
-  };
   const scrollBack = (kept: Kept): boolean => {
     let moved = false;
     for (const [box, { left, top }] of kept) {
@@ -1785,9 +1775,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       centredCount += 1;
       if (across === 'center') sideways = true;
       keepScroll(el, kept);
-      el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-      putBackFixed(el, kept);
-      if (across === 'center') bring('x', 'center');
+      bring('y', 'center');
+      bring('x', across);
       await settle();
       placed = place(sizedOf());
     };

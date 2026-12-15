@@ -853,6 +853,30 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+  describe('the driver brings the letters of the words to the middle, not the box that holds them', () => {
+    it('passes words at the end of one paragraph taller than the main area, and fails expect-no-text on them', async () => {
+      const filler = Array.from({ length: 70 }, (_, i) => `Filler sentence number ${i + 1} goes here.`).join(' ');
+      const session = await open(appShell(`<p style="margin:0;line-height:24px;width:300px">Opening words of the long note. ${filler} Closing words of the long note.</p>`));
+      expect(passed(await step(session, 'expect-text "Closing words of the long note"'))).toMatch(/^found "Closing words of the long note" in the main area, inside paragraph "Opening words of the long note\./);
+      expect(failed(await step(session, 'expect-no-text "Closing words of the long note"'))).toMatch(/^"Closing words of the long note" is still shown in the main area, inside paragraph "Opening words [^"]*" after 1 s \(at [^)]*\)\.$/);
+      expect(passed(await step(session, 'expect-text "Opening words of the long note"'))).toMatch(/^found "Opening words of the long note" in the main area/);
+      expect(await pageNow().evaluate(() => (document.querySelector('main') as HTMLElement).scrollTop)).toBe(0);
+    });
+
+    it('passes words at the far end of a line wider than the box that scrolls it sideways, and words placed straight in a box that scrolls', async () => {
+      const lines = Array.from({ length: 30 }, (_, i) => `Line ${i + 1} of the box`).join('<br>');
+      const session = await open(
+        appShell(
+          `<div id="across" style="overflow-x:auto;width:300px"><p style="white-space:nowrap;margin:0">Start of the long line ${'and more words '.repeat(40)}End of the long line</p></div><div id="direct" style="height:100px;overflow-y:auto;line-height:20px">${lines}<br>Last words straight in the box</div>`,
+        ),
+      );
+      expect(passed(await step(session, 'expect-text "End of the long line"'))).toMatch(/^found "End of the long line" in the main area, inside paragraph "Start of the long line/);
+      expect(failed(await step(session, 'expect-no-text "End of the long line"'))).toMatch(/^"End of the long line" is still shown in the main area, inside paragraph "Start of the long line [^"]*" after 1 s \(at [^)]*\)\.$/);
+      expect(passed(await step(session, 'expect-text "Last words straight in the box"'))).toMatch(/^found "Last words straight in the box" in the main area/);
+      expect(await pageNow().evaluate(() => [(document.getElementById('across') as HTMLElement).scrollLeft, (document.getElementById('direct') as HTMLElement).scrollTop])).toEqual([0, 0]);
+    });
+  });
+
   describe('words under a box that sticks beside them are brought out from under it, sideways too', () => {
     const cells = ['Alpha cell', 'Bravo cell', 'Charlie cell', 'Delta cell', 'Echo cell', 'Foxtrot cell', 'Golf cell'].map((text) => `<td style="width:150px;min-width:150px">${text}</td>`).join('');
     const wide = `<h1>Positions</h1><div id="wide" style="overflow-x:auto;width:400px"><table style="border-collapse:collapse"><tr><td style="position:sticky;left:0;background:#fff;width:150px;min-width:150px">Account name</td>${cells}</tr></table></div>`;
