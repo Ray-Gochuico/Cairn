@@ -837,6 +837,71 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+  describe('a list that draws its rows again as the driver scrolls', () => {
+    const all = (outcome: StepOutcome): string => [outcome.ok ? outcome.summary : outcome.problem, ...(outcome.details ?? [])].join('\n');
+    const virtual = (labels: string[], row = 'text') => `<div id="virtual" style="height:300px;overflow:auto;position:relative"><div id="rows" style="height:4000px;position:relative"></div></div>
+      <script>(function(){var labels=${JSON.stringify(labels)};var box=document.getElementById('virtual');var holder=document.getElementById('rows');
+      function draw(){var from=box.scrollTop-60,to=box.scrollTop+900;var html='';for(var i=0;i<100;i++){var top=i*40;if(top>=from&&top<to){var text=labels[i]||('Row '+(i+1));html+='<div style="position:absolute;top:'+top+'px;height:40px">'+(${JSON.stringify(row)}==='field'?'<input aria-label="Merchant '+(i+1)+'" value="Shop '+(i+1)+'"> <button aria-label="Edit row '+(i+1)+'">e</button>':text)+'</div>'}}holder.innerHTML=html}
+      box.addEventListener('scroll',draw);draw()})()</script>`;
+    const below = (label: (i: number, draws: number) => string) => `<div style="position:relative;height:60px"><p style="margin:0;line-height:60px">Coffee Stand</p><div style="position:absolute;inset:0;background:#fff"></div></div><div style="height:1500px">Filler above the list</div>
+      <div id="rows" style="position:relative;height:4000px"></div>
+      <script>(function(){var main=document.querySelector('main');var holder=document.getElementById('rows');var draws=0;var label=${label.toString()};
+      function draw(){var start=holder.offsetTop-main.offsetTop;var from=main.scrollTop-100,to=main.scrollTop+900;var html='';for(var i=0;i<100;i++){var top=start+i*40;if(top>=from&&top<to){html+='<div style="position:absolute;top:'+(i*40)+'px;height:40px">'+label(i,draws)+'</div>'}}holder.innerHTML=html;if(window.counting)draws+=1}
+      main.addEventListener('scroll',draw);draw()})()</script>`;
+    const scrolledDown = async (): Promise<void> => {
+      await pageNow().evaluate(() => {
+        (document.querySelector('main') as HTMLElement).scrollTop = 1500;
+      });
+      await pageNow().waitForTimeout(100);
+      await pageNow().evaluate(() => {
+        (window as unknown as { counting: boolean }).counting = true;
+      });
+    };
+
+    it('looks a copy up again when an earlier scroll took its row off the page, before it reads it, so it is never read as drawn at 0% opacity', async () => {
+      const labels: string[] = [];
+      labels[12] = 'Coffee Stand refund<span style="position:absolute;left:0;top:0;width:400px;height:40px;background:#fff"></span>';
+      labels[13] = 'Coffee Stand';
+      const session = await open(appShell(virtual(labels)));
+      const shown = await step(session, 'expect-text "Coffee Stand"');
+      expect(passed(shown)).toBe('found "Coffee Stand" in the main area, <div> "Coffee Stand"');
+      const gone = await step(session, 'expect-no-text "Coffee Stand"');
+      expect(failed(gone)).toMatch(/^"Coffee Stand" is still shown in the main area, <div> "Coffee Stand" after 1 s /);
+      expect(all(shown) + all(gone)).not.toContain('0% opacity');
+    });
+
+    it('judges the copy a list draws in place of words that a scroll for other words took off the page, and names their place where they were', async () => {
+      const session = await open(appShell(below((i) => (i === 3 ? 'Coffee Stand' : `Row ${i + 1}`))));
+      await scrolledDown();
+      const gone = await step(session, 'expect-no-text "Coffee Stand"');
+      expect(failed(gone)).toMatch(/^"Coffee Stand" is still shown in the main area, <div> "Coffee Stand" after 1 s /);
+      const shown = await step(session, 'expect-text "Coffee Stand"');
+      expect(passed(shown)).toBe('found "Coffee Stand" in the main area, <div> "Coffee Stand"');
+      expect(all(shown) + all(gone)).not.toMatch(/0% opacity|outside the main area/);
+    });
+
+    it('of several copies judges the one drawn where the words were', async () => {
+      const session = await open(appShell(below((i) => (i === 3 || i === 8 ? 'Coffee Stand' : `Row ${i + 1}`))));
+      await scrolledDown();
+      const gone = await step(session, 'expect-no-text "Coffee Stand"');
+      expect(failed(gone)).toMatch(/^"Coffee Stand" is still shown in the main area, <div> "Coffee Stand" after 1 s /);
+      expect(passed(await step(session, 'expect-text "Coffee Stand"'))).toBe('found "Coffee Stand" in the main area, <div> "Coffee Stand"');
+      expect(all(gone)).not.toMatch(/0% opacity|outside the main area|drew it again/);
+    });
+
+    it('cannot be sure when no copy lies where the words were, names their place where they were, and does not let expect-no-text pass', async () => {
+      const session = await open(appShell(below((i, draws) => ((i - (draws % 3) + 3) % 3 === 0 && i < 12 ? 'Coffee Stand' : `Row ${i + 1}`))));
+      await scrolledDown();
+      const gone = await step(session, 'expect-no-text "Coffee Stand"');
+      expect(failed(gone)).toMatch(
+        /^"Coffee Stand" is still shown in the main area, <div> "Coffee Stand" after 1 s \(at [^)]*\); a person may still see it: the page drew it again while the driver scrolled, and the driver could not tell which copy, if any, now stands for it, so what a person sees there could not be checked\.$/,
+      );
+      const shown = await step(session, 'expect-text "Coffee Stand"');
+      expect(failed(shown)).toMatch(/^"Coffee Stand" is present in the main area, <div> "Coffee Stand", but the driver cannot be sure a person sees it: the page drew it again while the driver scrolled, /);
+      expect(all(shown) + all(gone)).not.toMatch(/0% opacity|outside the main area/);
+    });
+  });
+
   describe('a box shown inline clips nothing, whatever its overflow', () => {
     it('reads words in an inline box with overflow hidden as a browser draws them, and still clips an inline-block', async () => {
       const session = await open(
