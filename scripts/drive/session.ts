@@ -394,6 +394,26 @@ function foundPlace(found: TextFound, scopeLabel: string): string {
   return `in ${where}, ${found.what}`;
 }
 
+function carrying(found: readonly TextFound[]): TextFound | undefined {
+  const drawn = found.filter((f) => f.exact && !f.byName);
+  const seen = drawn.find((f) => SEEN.has(f.state));
+  if (seen !== undefined || drawn.length > 0) return seen;
+  return found.find((f) => f.exact && f.byName && SEEN.has(f.state));
+}
+
+function alsoLine(f: TextFound, scopeLabel: string): string {
+  return `also ${f.exact ? '' : `as "${f.shows}" `}${foundPlace(f, scopeLabel)}: ${f.state}${f.reason !== '' ? ` (${f.reason})` : ''}`;
+}
+
+function failureDetails(found: readonly TextFound[], unseen: TextFound, scopeLabel: string): string[] {
+  const named = unseen.byName ? undefined : found.find((f) => f.exact && f.byName && SEEN.has(f.state));
+  const notCounted =
+    named !== undefined
+      ? [`not counted: the accessible name of ${named.what} in ${named.where !== '' ? named.where : scopeLabel} holds these words too, and a name does not count while the page's own text holds them`]
+      : [];
+  return [...notCounted, ...found.filter((f) => f !== unseen && f !== named).slice(0, 5).map((f) => alsoLine(f, scopeLabel))];
+}
+
 function pieceText(piece: ContrastPiece, placed: boolean): string {
   const shownRatio = Math.floor(piece.ratio * 100) / 100;
   const place = placed ? `, at the ${piece.at} of line ${piece.line}` : '';
@@ -1344,7 +1364,7 @@ export class Session {
   }
 
   private async expectText(text: string, timeoutMs: number, mode: 'wait' | 'expect', region: string | undefined, full: boolean): Promise<StepOutcome> {
-    const seen = (look: Extract<TextLook, { ok: true }>) => look.found.some((f) => f.exact && SEEN.has(f.state));
+    const seen = (look: Extract<TextLook, { ok: true }>) => carrying(look.found) !== undefined;
     const watched = await this.watchText(text, region, full ? 'full' : 'default', timeoutMs, seen);
     if (!watched.ok) return watched.outcome;
     const { look, scoped } = watched;
@@ -1353,7 +1373,7 @@ export class Session {
       return fail(`${quote(text)} is not shown${scoped.inText} after ${seconds(timeoutMs)} (at ${this.where()}). The driver could not look: ${look.reason}.`, later);
     }
     const inScope = scoped.inText !== '' ? scoped.inText : ` in ${look.label}`;
-    const hit = look.found.find((f) => f.exact && SEEN.has(f.state));
+    const hit = carrying(look.found);
     if (hit !== undefined) {
       const line = look.lines.get(hit);
       const across = line !== undefined ? `, across elements, on the printed line: ${line}` : '';
@@ -1368,7 +1388,7 @@ export class Session {
         `${quote(text)} is only partly on show ${foundPlace(unseen, look.label)}: ${unseen.partly}.`,
         'A person sees only part of these words. If the page should show them whole, this is a real finding; look at the failure screenshot. To check the part that is on show, give only those words.',
         undefined,
-        look.found.slice(1, 6).map((f) => `also ${f.exact ? '' : `as "${f.shows}" `}${foundPlace(f, look.label)}: ${f.state}${f.reason !== '' ? ` (${f.reason})` : ''}`),
+        failureDetails(look.found, unseen, look.label),
       );
     }
     if (unseen !== undefined) {
@@ -1376,7 +1396,7 @@ export class Session {
         `${quote(text)} is present ${foundPlace(unseen, look.label)}, but ${unseen.state === 'unsure' ? 'the driver cannot be sure a person sees it' : 'a person cannot see it'}: ${unseen.reason}.`,
         'If the text should show, this is a real finding; look at the failure screenshot.',
         undefined,
-        look.found.slice(1, 6).map((f) => `also ${f.exact ? '' : `as "${f.shows}" `}${foundPlace(f, look.label)}: ${f.state}${f.reason !== '' ? ` (${f.reason})` : ''}`),
+        failureDetails(look.found, unseen, look.label),
       );
     }
     const loose = look.found[0];
@@ -1391,7 +1411,7 @@ export class Session {
     if (blank !== null) return fail(`Could not look for ${quote(text)}${scoped.inText}: ${blank}, after ${seconds(timeoutMs)} (at ${this.where()}).`, 'Look at the failure screenshot; if the app is slow to start, raise --timeout.');
     if (region === undefined && !full) {
       const wide = await this.lookFor(text, { kind: 'full' });
-      const elsewhere = wide.ok ? wide.found.find((f) => f.exact && SEEN.has(f.state)) : undefined;
+      const elsewhere = wide.ok ? carrying(wide.found) : undefined;
       if (wide.ok && elsewhere !== undefined) this.showWords(wide, elsewhere);
       if (elsewhere !== undefined && look.modal !== null) {
         return fail(

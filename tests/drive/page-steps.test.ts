@@ -1030,6 +1030,64 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+  describe('an accessible name does not carry words drawn on the page where a person does not see them whole', () => {
+    const NAMED = appShell(`<section aria-label="Since November"><a href="#" aria-label="Net worth is up. See net worth." style="display:block">Net worth is up. <span style="opacity:0">See net worth</span></a></section>
+      <div style="display:flex;gap:8px;align-items:center"><div style="width:22px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis"><h3 style="margin:0;display:inline">Sample Home</h3></div><button aria-label="Edit details for Sample Home">Edit</button></div>
+      <div style="position:relative;width:max-content"><p style="margin:0">Harbor Federal savings</p><div style="position:absolute;inset:0;background:#fff"></div></div><img alt="Logo of Harbor Federal savings" width="20" height="20" style="background:#ccc">
+      <button aria-label="Delete row"><svg width="10" height="10"></svg></button>`);
+
+    const NOT_COUNTED = "holds these words too, and a name does not count while the page's own text holds them";
+
+    it('fails on the drawn copy at 0% opacity and names the element whose name holds the words, and still passes a name with no drawn copy', async () => {
+      const session = await open(NAMED);
+      const faded = await step(session, 'expect-text "See net worth"');
+      expect(failed(faded)).toMatch(/^"See net worth" is present in the main area, <span> "See net worth", but a person cannot see it: it is drawn at 0% opacity\.$/);
+      expect(faded.ok ? [] : faded.details).toContain(`not counted: the accessible name of link "Net worth is up. See net worth." in the main area ${NOT_COUNTED}`);
+      expect(failed(await step(session, 'expect-no-text "See net worth"'))).toMatch(/^"See net worth" is still shown in the main area, link "Net worth is up\. See net worth\." after 1 s .*; it is the accessible name of link/);
+      expect(passed(await step(session, 'expect-text "Delete row"'))).toBe('found "Delete row" in the main area, button "Delete row"; it is the accessible name of button "Delete row", not text drawn on screen');
+    });
+
+    it('fails on the drawn copy only partly on show beside a button whose name holds the words, and names the button', async () => {
+      const session = await open(NAMED);
+      const cut = await step(session, 'expect-text "Sample Home"');
+      expect(failed(cut)).toMatch(/^"Sample Home" is only partly on show in the main area, heading "Sample Home": a person sees "S", and the rest is cut off with an ellipsis by <div>/);
+      expect(cut.ok ? [] : cut.details).toContain(`not counted: the accessible name of button "Edit details for Sample Home" in the main area ${NOT_COUNTED}`);
+    });
+
+    it('fails on the drawn copy under a cover while an image elsewhere is named with the words, and names the image', async () => {
+      const session = await open(NAMED);
+      const covered = await step(session, 'expect-text "Harbor Federal savings"');
+      expect(failed(covered)).toMatch(/^"Harbor Federal savings" is present in the main area, paragraph "Harbor Federal savings", but a person cannot see it: it is covered by <div>\.$/);
+      expect(covered.ok ? [] : covered.details).toContain(`not counted: the accessible name of img "Logo of Harbor Federal savings" in the main area ${NOT_COUNTED}`);
+    });
+
+    it('tries every place in a name and keeps the one that is whole words in the case given', async () => {
+      const session = await open(
+        appShell(`<label>Withdrawal order <select><option>Taxable first</option></select></label>
+          <div aria-label="Safe Withdrawal Rate — annual % of your portfolio you can withdraw">4%</div>`),
+      );
+      expect(passed(await step(session, 'expect-text "withdraw"'))).toBe(
+        'found "withdraw" in the main area, <div> "Safe Withdrawal Rate — annual % of your portfolio you can..."; it is the accessible name of <div> "Safe Withdrawal Rate — annual % of your portfolio you can...", not text drawn on screen',
+      );
+    });
+
+    it('tries every name of an element, not only the first that holds the letters', async () => {
+      const session = await open(appShell('<h1>Plan</h1><img alt="Chart of withdrawals" title="How much you can withdraw" width="20" height="20" style="background:#ccc">'));
+      expect(passed(await step(session, 'expect-text "withdraw"'))).toBe(
+        'found "withdraw" in the main area, img "How much you can withdraw"; it is the accessible name of img "How much you can withdraw", not text drawn on screen',
+      );
+    });
+
+    it('reads a placeholder as the field\'s own drawn text while the field is empty, and not at all once it holds text', async () => {
+      const session = await open(appShell('<h1>Manage tickers</h1><input type="search" role="searchbox" aria-label="Search tickers" placeholder="Search 286 tickers…">'));
+      expect(passed(await step(session, 'expect-text "Search 286 tickers"'))).toBe('found "Search 286 tickers" in the main area, inside searchbox');
+      expect(failed(await step(session, 'expect-no-text "Search 286 tickers"'))).toMatch(/^"Search 286 tickers" is still shown in the main area, inside searchbox after 1 s /);
+      expect(passed(await step(session, 'fill "Search tickers" C'))).toMatch(/holds "C"/);
+      expect(failed(await step(session, 'expect-text "Search 286 tickers"'))).toMatch(/^"Search 286 tickers" is not shown in the page outside the sidebar after 1 s /);
+      expect(passed(await step(session, 'expect-no-text "Search 286 tickers"'))).toBe('"Search 286 tickers" is not shown in the whole page');
+    });
+  });
+
   describe('the failure picture of a text step shows its words', () => {
     const BLUE: [number, number, number] = [0, 160, 240];
     const bluePixels = (file: string) =>

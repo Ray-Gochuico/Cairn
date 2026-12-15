@@ -998,6 +998,7 @@ export interface TextFound {
   reason: string;
   ariaHidden: boolean;
   broughtToMiddle: boolean;
+  byName: boolean;
   partly?: string;
 }
 
@@ -1158,13 +1159,14 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (SKIP.has(tag)) return;
     if (args.mode === 'default' && isSidebar(el)) return;
     if (!visibleNow(el, false)) return;
-    if (el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') || el.hasAttribute('alt') || el.hasAttribute('title') || el.hasAttribute('placeholder')) named.push(el);
+    if (el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') || el.hasAttribute('alt') || el.hasAttribute('title')) named.push(el);
     const block = tag === 'br' || BLOCKISH.test(styleOf(el).display);
     if (block) space(true);
     if (tag === 'select') {
       addField(el, (el as HTMLSelectElement).selectedOptions[0]?.textContent ?? '');
     } else if (TEXT_INPUT(el)) {
-      addField(el, (el as HTMLInputElement).value);
+      const value = (el as HTMLInputElement).value;
+      addField(el, value !== '' ? value : (el.getAttribute('placeholder') ?? ''));
     } else {
       for (const child of Array.from(el.childNodes)) {
         if (child.nodeType === Node.TEXT_NODE) {
@@ -1730,12 +1732,12 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
           reason: partText !== undefined ? `only part of it is on show: ${partText}` : worst.reason,
           ariaHidden: elements.some((el) => el.closest('[aria-hidden="true"]') !== null),
           broughtToMiddle: centredCount > centredBefore,
+          byName: false,
           ...(partText !== undefined ? { partly: partText } : {}),
         };
         found.push(item);
         holders.set(item, [holder, ...elements]);
       }
-      const drawnInPart = [...holders.entries()].filter(([item]) => item.partly !== undefined);
       for (const el of named) {
         if (found.length >= 40) break;
         const labelledBy = (el.getAttribute('aria-labelledby') ?? '')
@@ -1743,41 +1745,44 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
           .filter((id) => id !== '')
           .map((id) => norm(document.getElementById(id)?.textContent))
           .join(' ');
-        const names = [el.getAttribute('aria-label'), labelledBy, el.getAttribute('alt'), el.getAttribute('title'), el.getAttribute('placeholder')].map(norm).filter((n) => n !== '');
+        const names = [el.getAttribute('aria-label'), labelledBy, el.getAttribute('alt'), el.getAttribute('title')].map(norm).filter((n) => n !== '');
+        let pick: { name: string; at: number; exact: boolean } | null = null;
         for (const name of names) {
-          const at = name.toLowerCase().indexOf(lowerNeedle);
-          if (at < 0) continue;
-          const exact = isStrict(name, at);
-          const sameWordsInPart = drawnInPart.some(([item, els]) => (item.exact || !exact) && els.some((d) => d === el || el.contains(d) || d.contains(el)));
-          if (sameWordsInPart) break;
-          const centredBeforeName = centredCount;
-          const judgedName = await judgeBox(
-            el,
-            () => {
-              const r = el.getBoundingClientRect();
-              return [{ key: 0, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }];
-            },
-            null,
-            true,
-          );
-          const seen: Seen = judgedName.partly ? { state: 'unsure', reason: `only part of it is on show: part of it is ${[...judgedName.glyphs.values()].find((g) => !g.seen)?.why ?? 'hidden'}` } : judgedName;
-          const present = standIn(el, new Set()) ?? el;
-          const item: TextFound = {
-            state: seen.state === 'drawn' ? 'label' : seen.state,
-            exact,
-            crosses: false,
-            where: placeOf(present),
-            what: describe(el, name),
-            matched: name.slice(at, at + needle.length),
-            shows: exact ? name.slice(at, at + needle.length) : touchingAt(name, at, needle.length),
-            reason: seen.state === 'drawn' ? `it is the accessible name of ${describe(el, name)}, not text drawn on screen` : seen.reason,
-            ariaHidden: el.closest('[aria-hidden="true"]') !== null,
-            broughtToMiddle: centredCount > centredBeforeName,
-          };
-          found.push(item);
-          holders.set(item, [present]);
-          break;
+          const lower = name.toLowerCase();
+          for (let at = lower.indexOf(lowerNeedle); at >= 0 && pick?.exact !== true; at = lower.indexOf(lowerNeedle, at + 1)) {
+            const exact = isStrict(name, at);
+            if (pick === null || exact) pick = { name, at, exact };
+          }
         }
+        if (pick === null) continue;
+        const { name, at, exact } = pick;
+        const centredBeforeName = centredCount;
+        const judgedName = await judgeBox(
+          el,
+          () => {
+            const r = el.getBoundingClientRect();
+            return [{ key: 0, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }];
+          },
+          null,
+          true,
+        );
+        const seen: Seen = judgedName.partly ? { state: 'unsure', reason: `only part of it is on show: part of it is ${[...judgedName.glyphs.values()].find((g) => !g.seen)?.why ?? 'hidden'}` } : judgedName;
+        const present = standIn(el, new Set()) ?? el;
+        const item: TextFound = {
+          state: seen.state === 'drawn' ? 'label' : seen.state,
+          exact,
+          crosses: false,
+          where: placeOf(present),
+          what: describe(el, name),
+          matched: name.slice(at, at + needle.length),
+          shows: exact ? name.slice(at, at + needle.length) : touchingAt(name, at, needle.length),
+          reason: seen.state === 'drawn' ? `it is the accessible name of ${describe(el, name)}, not text drawn on screen` : seen.reason,
+          ariaHidden: el.closest('[aria-hidden="true"]') !== null,
+          broughtToMiddle: centredCount > centredBeforeName,
+          byName: true,
+        };
+        found.push(item);
+        holders.set(item, [present]);
       }
   };
   if (needle !== '') {
@@ -1792,7 +1797,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       for (const type of HOVER_EVENTS) window.removeEventListener(type, stopHover, true);
     }
   }
-  found.sort((a, b) => Number(b.exact) - Number(a.exact) || RANK[a.state] - RANK[b.state]);
+  found.sort((a, b) => Number(b.exact) - Number(a.exact) || Number(a.byName) - Number(b.byName) || RANK[a.state] - RANK[b.state]);
   const connectedHolders = new Set([...holders.values()].map((els) => els[0]).filter((el) => el !== undefined && el.isConnected));
   found.forEach((item, index) => {
     const first = holders.get(item)?.[0];
