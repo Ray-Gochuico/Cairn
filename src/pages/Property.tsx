@@ -111,9 +111,9 @@ function PropertyAssetCard({
   return (
     <Card>
       <CardHeader className="pb-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <CardTitle className="text-base truncate">{property.name}</CardTitle>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 grow">
+            <CardTitle className="text-base break-words">{property.name}</CardTitle>
             <CardDescription className="text-xs">
               {PROPERTY_TYPE_LABELS[property.type]}
             </CardDescription>
@@ -292,11 +292,11 @@ function PropertyUtilitiesCard({
   return (
     <Card>
       <CardHeader className="pb-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 grow">
             <CardTitle className="text-base">Utilities</CardTitle>
             {/* Wave A C19: linked spending sums every payer, in every view. */}
-            <CardDescription className="text-xs truncate">{propertyName} · all payers</CardDescription>
+            <CardDescription className="text-xs truncate w-0 min-w-full">{propertyName} · all payers</CardDescription>
           </div>
           <CategoryMultiSelect
             categories={categories}
