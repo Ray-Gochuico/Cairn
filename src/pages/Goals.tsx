@@ -32,6 +32,7 @@ import type { RegisteredFigure } from '@/lib/calculators/basis-view';
 import GoalForm, { DEFAULT_GOAL, GOAL_TYPE_LABELS } from '@/components/forms/GoalForm';
 import { EditDrawer } from '@/components/layout/EditDrawer';
 import { useConfirm } from '@/components/ui/confirm-dialog';
+import { NoWidthSpace } from '@/components/ui/no-width-space';
 import { GoalType } from '@/types/enums';
 import type {
   AccountSnapshot,
@@ -276,6 +277,7 @@ export function GoalProgressCard({
                   >
                     <span className="min-w-0 truncate">
                       <span className="font-medium">{info.name}</span>
+                      <NoWidthSpace />
                       <span className="text-muted-foreground ml-2">
                         {info.lastUpdated
                           ? `updated ${formatDate(info.lastUpdated)}`

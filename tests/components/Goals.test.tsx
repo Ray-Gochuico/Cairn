@@ -920,3 +920,25 @@ describe('v1.8.0 A-2′: Goals counts months-to-target and the contribution wind
     expect(screen.getByTestId('goal-recent-contribution').textContent).toBe('$100');
   });
 });
+
+describe('Goals page — a linked account\'s name and its updated date are separate words (v1.8.0 app-r7 A5)', () => {
+  beforeEach(() => {
+    resetStores();
+  });
+
+  it('the row\'s text holds a space between the account name and "updated …", and between the name and "never updated"', () => {
+    primeStores({
+      goals: [{ name: 'Emergency fund', targetAmount: 20_000, targetDate: '2031-01-01', linkedAccountIds: [1, 2] }],
+      accounts: [
+        { id: 1, name: 'Joint Checking' },
+        { id: 2, name: 'Partner Savings' },
+      ],
+      snapshotValues: [{ accountId: 1, snapshotDate: '2026-12-11', totalValue: 5_000 }],
+    });
+    render(<MemoryRouter><Goals /></MemoryRouter>);
+    const joint = screen.getByText('Joint Checking').closest('li')!;
+    const partner = screen.getByText('Partner Savings').closest('li')!;
+    expect(partner.textContent).toMatch(/^Partner Savings\snever updatedUpdate$/);
+    expect(joint.textContent).toMatch(/^Joint Checking\supdated Dec 11, 2026Update$/);
+  });
+});
