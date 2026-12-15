@@ -341,9 +341,9 @@ function RentalCard({ rental, ownerLabel, today, onRemove, onEdit }: RentalCardP
   return (
     <Card>
       <CardHeader className="pb-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <CardTitle className="text-base truncate">{rental.name}</CardTitle>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 grow">
+            <CardTitle className="text-base break-words">{rental.name}</CardTitle>
             <CardDescription className="text-xs">
               Rent
               {ended && rental.endDate ? (

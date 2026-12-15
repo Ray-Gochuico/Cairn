@@ -121,9 +121,9 @@ function VehicleAssetCard({
   return (
     <Card>
       <CardHeader className="pb-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <CardTitle className="text-base truncate">{vehicle.name}</CardTitle>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 grow">
+            <CardTitle className="text-base break-words">{vehicle.name}</CardTitle>
             {description ? (
               <CardDescription className="text-xs">{description}</CardDescription>
             ) : null}
@@ -335,9 +335,9 @@ function LeaseCard({ lease, ownerLabel, today, onRemove, onEdit }: LeaseCardProp
   return (
     <Card>
       <CardHeader className="pb-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <CardTitle className="text-base truncate">{lease.name}</CardTitle>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 grow">
+            <CardTitle className="text-base break-words">{lease.name}</CardTitle>
             <CardDescription className="text-xs">
               Lease
               {ended && lease.endDate ? (

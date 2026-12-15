@@ -1179,3 +1179,29 @@ describe('Property page — card headings keep their words beside their buttons 
     expect(row).toHaveClass('flex-wrap');
   });
 });
+
+describe('Property page — the rental card heading keeps its words beside its buttons (v1.8.0 app-r8 B1)', () => {
+  beforeEach(() => {
+    resetStores();
+  });
+
+  it('the rental name heading is never cut with an ellipsis, and its Edit and Remove buttons may move below it', () => {
+    const name = 'Lakeside cottage rental on the quiet north shore of the lake';
+    useHousingPaymentsStore.setState({
+      housingPayments: [
+        { id: 1, householdId: 1, ownerPersonId: null, name, monthlyAmount: 1500, startDate: '2026-01-01', endDate: null },
+      ],
+      isLoading: false,
+      error: null,
+      load: async () => {},
+    } as never);
+    renderPage();
+    const edit = screen.getByRole('button', { name: 'Edit rental' });
+    const row = edit.parentElement!.parentElement!;
+    const heading = within(row).getByText(name);
+    expect(heading).not.toHaveClass('truncate');
+    expect(heading).toHaveClass('break-words');
+    expect(row).toHaveClass('flex-wrap');
+    expect(within(row).getByRole('button', { name: 'Remove' })).toBeEnabled();
+  });
+});
