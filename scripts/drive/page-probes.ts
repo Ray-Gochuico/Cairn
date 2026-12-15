@@ -1035,7 +1035,7 @@ export function wholeWordsAt(text: string, at: number, needle: string): boolean 
   const word = /[\p{L}\p{N}_]/u;
   const digit = /\p{Nd}/u;
   const point = /^[.,]$/;
-  const sign = /^[-−+]$/;
+  const signAt = (i: number) => /^[−+]$/.test(text.charAt(i)) || (text.charAt(i) === '-' && !/[\p{L}\p{N})\]}]/u.test(text.charAt(i - 1)));
   const currency = /\p{Sc}/u;
   const before = text.charAt(at - 1);
   const after = text.charAt(at + needle.length);
@@ -1045,14 +1045,14 @@ export function wholeWordsAt(text: string, at: number, needle: string): boolean 
   if (digit.test(before) || (point.test(before) && digit.test(text.charAt(at - 2)))) return false;
   const first = needle.charAt(0);
   const amountStart = digit.test(first) || currency.test(first);
-  return !(amountStart && (sign.test(before) || (currency.test(before) && sign.test(text.charAt(at - 2)))));
+  return !(amountStart && (signAt(at - 1) || (currency.test(before) && signAt(at - 2))));
 }
 
 export function touchingAt(text: string, at: number, length: number): string {
   const word = /[\p{L}\p{N}_]/u;
   const digit = /\p{Nd}/u;
   const point = /^[.,]$/;
-  const sign = /^[-−+]$/;
+  const signAt = (i: number) => /^[−+]$/.test(text.charAt(i)) || (text.charAt(i) === '-' && !/[\p{L}\p{N})\]}]/u.test(text.charAt(i - 1)));
   const currency = /\p{Sc}/u;
   const place = text.slice(at, at + length);
   const amount = digit.test(place);
@@ -1063,13 +1063,13 @@ export function touchingAt(text: string, at: number, length: number): string {
   const runsOn = (from: number) => word.test(text.charAt(from)) || (point.test(text.charAt(from)) && digit.test(text.charAt(from + 1)) && (amount || digit.test(text.charAt(from - 1))));
   const runsBack = (from: number) => word.test(text.charAt(from)) || (point.test(text.charAt(from)) && digit.test(text.charAt(from - 1)) && (amount || digit.test(text.charAt(from + 1))));
   const touchesAfter = (word.test(last) && word.test(text.charAt(end))) || (amount && runsOn(end));
-  const signed = (digit.test(first) || currency.test(first)) && (sign.test(text.charAt(at - 1)) || (currency.test(text.charAt(at - 1)) && sign.test(text.charAt(at - 2))));
+  const signed = (digit.test(first) || currency.test(first)) && (signAt(at - 1) || (currency.test(text.charAt(at - 1)) && signAt(at - 2)));
   const touchesBefore = (word.test(first) && word.test(text.charAt(at - 1))) || (amount && (runsBack(at - 1) || signed));
   if (touchesAfter) while (end < text.length && runsOn(end)) end += 1;
   if (touchesBefore) {
     while (start > 0 && runsBack(start - 1)) start -= 1;
     if (start > 0 && currency.test(text.charAt(start - 1)) && digit.test(text.charAt(start))) start -= 1;
-    if (start > 0 && sign.test(text.charAt(start - 1)) && (digit.test(text.charAt(start)) || currency.test(text.charAt(start)))) start -= 1;
+    if (start > 0 && signAt(start - 1) && (digit.test(text.charAt(start)) || currency.test(text.charAt(start)))) start -= 1;
   }
   return text.slice(start, end);
 }

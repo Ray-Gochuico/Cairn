@@ -47,6 +47,32 @@ describe('where whole words end', () => {
     expect(whole('Sub-Account 1 of 3', 'Account 1')).toBe(true);
     expect(whole('Plan 401k-Roth 2', 'Roth 2')).toBe(true);
   });
+
+  it('reads a - straight after a letter, a digit or a closing bracket as a hyphen, so the number after it stands whole', () => {
+    expect(whole('Plan for 10-20 years', '20 years')).toBe(true);
+    expect(whole('Balance on 2026-11-30', '11-30')).toBe(true);
+    expect(whole('Balance on 2026-11-30', '30')).toBe(true);
+    expect(whole('Open a solo-401(k) first', '401(k)')).toBe(true);
+    expect(whole('The 1871-to-2022 replay', '2022')).toBe(true);
+    expect(whole('iShares 7-10 Year Treasury Bond ETF', '10 Year Treasury Bond ETF')).toBe(true);
+    expect(whole('the 2025-26 academic year', '26 academic year')).toBe(true);
+    expect(whole('Range $1.2M-$1.8M', '$1.8M')).toBe(true);
+    expect(whole('Range $1.2M-$1.8M', '1.8M')).toBe(true);
+    expect(whole('Plan (A)-2 and [B]-3 and {C}-4', '2')).toBe(true);
+    expect(whole('Plan (A)-2 and [B]-3 and {C}-4', '3')).toBe(true);
+    expect(whole('Plan (A)-2 and [B]-3 and {C}-4', '4')).toBe(true);
+  });
+
+  it('keeps a - with no letter, digit or closing bracket before it as a minus sign, and U+2212 and + as signs everywhere', () => {
+    expect(whole('Day loss -$20', '$20')).toBe(false);
+    expect(whole('Day loss -$20', '20')).toBe(false);
+    expect(whole('Change (-10%)', '10%')).toBe(false);
+    expect(whole('-20 at the start', '20')).toBe(false);
+    expect(whole('Net −$5,732', '$5,732')).toBe(false);
+    expect(whole('Net−$5,732', '$5,732')).toBe(false);
+    expect(whole('Net+$5,732', '$5,732')).toBe(false);
+    expect(whole('Day loss -$20', '-$20')).toBe(true);
+  });
 });
 
 describe('what the page shows at a place that is not whole words', () => {
@@ -67,5 +93,15 @@ describe('what the page shows at a place that is not whole words', () => {
     expect(at('Joint Checkingupdated Dec 11, 2026', 'Joint Checking')).toBe('Joint Checkingupdated');
     expect(at('Sub-Account 1 of 3', 'Account 1')).toBe('Account 1');
     expect(at('Pay $Apple, 2.5', 'pple')).toBe('Apple');
+  });
+
+  it('takes in a minus sign before an amount, and not a hyphen that joins a word or number to it', () => {
+    const at = (text: string, needle: string) => touchingAt(text, text.indexOf(needle), needle.length);
+    expect(at('Day loss -$20', '$20')).toBe('-$20');
+    expect(at('Change (-10%)', '10%')).toBe('-10%');
+    expect(at('Net −$5,732', '5,732')).toBe('−$5,732');
+    expect(at('Plan for 10-20 years', '2')).toBe('20');
+    expect(at('iShares 7-10 Year Treasury Bond ETF', '10 Yea')).toBe('10 Year');
+    expect(at('Range $1.2M-$1.8M', '1.8')).toBe('1.8M');
   });
 });

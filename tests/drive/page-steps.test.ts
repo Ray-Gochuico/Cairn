@@ -699,6 +699,23 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(passed(await step(session, 'expect-text "−$114.00"'))).toMatch(/^found "−\$114\.00" in the main area, inside paragraph "Day change −\$114\.00"$/);
       expect(failed(await step(session, 'expect-no-text "$114.00"'))).toMatch(/^"\$114\.00" is still shown as "−\$114\.00" in the main area, <span> "\$114\.00" after /);
     });
+
+    it('reads a - that follows a letter, a digit or a closing bracket as a hyphen, so the number after it stands whole, and keeps the other signs', async () => {
+      const session = await open(
+        appShell(
+          '<h1>Hyphens</h1><p>iShares 7-10 Year Treasury Bond ETF</p><p>Balance on 2026-11-30</p><p>Open a solo-401(k) first</p><p>The 1871-to-2022 replay</p><p>for the 2025-26 academic year</p><p>Plan for 10-20 years</p><p>Day loss -$20</p><p>Change (-10%)</p><p>Net −$5,732</p>',
+        ),
+      );
+      expect(passed(await step(session, 'expect-text "10 Year Treasury Bond ETF"'))).toBe('found "10 Year Treasury Bond ETF" in the main area, inside paragraph "iShares 7-10 Year Treasury Bond ETF"');
+      expect(passed(await step(session, 'expect-text "11-30"'))).toBe('found "11-30" in the main area, inside paragraph "Balance on 2026-11-30"');
+      expect(passed(await step(session, 'expect-text "401(k)"'))).toBe('found "401(k)" in the main area, inside paragraph "Open a solo-401(k) first"');
+      expect(passed(await step(session, 'expect-text "2022 replay"'))).toBe('found "2022 replay" in the main area, inside paragraph "The 1871-to-2022 replay"');
+      expect(passed(await step(session, 'expect-text "26 academic year"'))).toBe('found "26 academic year" in the main area, inside paragraph "for the 2025-26 academic year"');
+      expect(passed(await step(session, 'expect-text "20 years"'))).toBe('found "20 years" in the main area, inside paragraph "Plan for 10-20 years"');
+      expect(failed(await step(session, 'expect-text "$20"'))).toBe('"$20" is not shown as whole words in that case; the page shows "-$20" in the main area, inside paragraph "Day loss -$20".');
+      expect(failed(await step(session, 'expect-text "10%"'))).toBe('"10%" is not shown as whole words in that case; the page shows "-10%" in the main area, inside paragraph "Change (-10%)".');
+      expect(failed(await step(session, 'expect-text "$5,732"'))).toBe('"$5,732" is not shown as whole words in that case; the page shows "−$5,732" in the main area, inside paragraph "Net −$5,732".');
+    });
   });
 
   describe('every place where the letters occur is found', () => {
