@@ -1412,14 +1412,88 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (empty(box)) return { box: null, by: 'page', byEllipsis: false, reader: false, part, cutBy, cutByEllipsis };
     return { box, by: null, byEllipsis: false, reader: false, part, cutBy, cutByEllipsis };
   };
-  const paints = (el: Element): 'opaque' | 'partial' | 'none' => {
+  type Paint = 'opaque' | 'partial' | 'none';
+  type Layer = '::before' | '::after';
+  const SIDES = ['top', 'right', 'bottom', 'left'] as const;
+  const borderShows = (style: CSSStyleDeclaration, side: (typeof SIDES)[number]): boolean =>
+    parseFloat(style.getPropertyValue(`border-${side}-width`)) > 0 && !['none', 'hidden'].includes(style.getPropertyValue(`border-${side}-style`)) && alphaOf(style.getPropertyValue(`border-${side}-color`)) > 0;
+  const borderSolid = (style: CSSStyleDeclaration, side: (typeof SIDES)[number]): boolean =>
+    style.getPropertyValue(`border-${side}-style`) === 'solid' && alphaOf(style.getPropertyValue(`border-${side}-color`)) === 255;
+  const SHAPES = new Set(['rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'path', 'text', 'tspan', 'textpath', 'use', 'image']);
+  const SHAPE_TEXT = new Set(['text', 'tspan', 'textpath', 'use']);
+  const fillOf = (paint: string, opacity: string): Paint => {
+    if (paint === '' || paint === 'none') return 'none';
+    if (paint.includes('url(')) return 'partial';
+    const alpha = alphaOf(paint);
+    const amount = parseFloat(opacity);
+    if (alpha === 0 || amount === 0) return 'none';
+    return alpha === 255 && !(amount < 1) ? 'opaque' : 'partial';
+  };
+  const shapePaint = (el: Element, style: CSSStyleDeclaration): Paint => {
     const tag = el.tagName.toLowerCase();
-    const style = styleOf(el);
+    if (!SHAPES.has(tag)) return 'none';
+    if (tag === 'image') return 'opaque';
+    const parts = [fillOf(style.fill, style.fillOpacity), fillOf(style.stroke, style.strokeOpacity)].filter((part) => part !== 'none');
+    if (parts.length === 0) return 'none';
+    return SHAPE_TEXT.has(tag) || parts.includes('partial') ? 'partial' : 'opaque';
+  };
+  const paintAt = (el: Element, x: number, y: number): Paint => {
+    const tag = el.tagName.toLowerCase();
     if (['img', 'video', 'canvas', 'iframe', 'picture'].includes(tag)) return 'opaque';
-    if (style.backgroundImage !== 'none') return 'partial';
+    const style = styleOf(el);
+    if (el instanceof SVGElement && tag !== 'svg' && tag !== 'foreignobject') return shapePaint(el, style);
+    const r = el.getBoundingClientRect();
+    const band = { top: y - r.top < parseFloat(style.borderTopWidth), right: r.right - x < parseFloat(style.borderRightWidth), bottom: r.bottom - y < parseFloat(style.borderBottomWidth), left: x - r.left < parseFloat(style.borderLeftWidth) };
+    const inBand = SIDES.filter((side) => band[side]);
+    const edges = inBand.filter((side) => borderShows(style, side));
+    if (edges.length > 0) return edges.every((side) => borderSolid(style, side)) ? 'opaque' : 'partial';
+    const alpha = inBand.length > 0 && style.backgroundClip !== 'border-box' ? 0 : alphaOf(style.backgroundColor);
+    const image = !(inBand.length > 0 && style.backgroundClip !== 'border-box') && style.backgroundImage !== 'none';
+    if (alpha === 255 && !image) return 'opaque';
+    if (image || alpha > 0 || (style.backdropFilter ?? 'none') !== 'none') return 'partial';
+    return 'none';
+  };
+  const layerStyles = new Map<string, CSSStyleDeclaration>();
+  const layerKeys = new Map<Element, number>();
+  const layerStyle = (el: Element, which: Layer): CSSStyleDeclaration => {
+    let key = layerKeys.get(el);
+    if (key === undefined) {
+      key = layerKeys.size;
+      layerKeys.set(el, key);
+    }
+    let style = layerStyles.get(`${key}${which}`);
+    if (style === undefined) {
+      style = getComputedStyle(el, which);
+      layerStyles.set(`${key}${which}`, style);
+    }
+    return style;
+  };
+  const hasLayer = (el: Element, which: Layer): boolean => {
+    const style = layerStyle(el, which);
+    return style.content !== 'none' && style.content !== 'normal' && style.display !== 'none';
+  };
+  const layerPaint = (el: Element, which: Layer): Paint => {
+    if (!hasLayer(el, which)) return 'none';
+    const style = layerStyle(el, which);
+    if (style.visibility !== 'visible') return 'none';
+    const text = !/^"\s*"$/.test(style.content);
+    const edges = SIDES.filter((side) => borderShows(style, side));
     const alpha = alphaOf(style.backgroundColor);
-    if (alpha === 0) return 'none';
-    return alpha === 255 ? 'opaque' : 'partial';
+    if (style.backgroundImage === 'none' && alpha === 0 && edges.length === 0 && !text && style.boxShadow === 'none' && (style.backdropFilter ?? 'none') === 'none') return 'none';
+    const solid = style.backgroundImage === 'none' && alpha === 255 && !text && !(parseFloat(style.opacity) < 1) && edges.every((side) => borderSolid(style, side));
+    return solid ? 'opaque' : 'partial';
+  };
+  const PART_ATTR = `data-${args.styleId}-part`;
+  const partAt = (el: Element, part: 'own' | 'before' | 'after', x: number, y: number, over: Element | null): boolean => {
+    el.setAttribute(PART_ATTR, part);
+    try {
+      const stack = document.elementsFromPoint(x, y);
+      const at = stack.indexOf(el);
+      const under = over === null ? -1 : stack.indexOf(over);
+      return at >= 0 && (under < 0 || at < under);
+    } finally {
+      el.removeAttribute(PART_ATTR);
+    }
   };
   const fadedBetween = (el: Element, stopAt: Element): Element | null => {
     for (let a: Element | null = el; a !== null && !a.contains(stopAt); a = a.parentElement) {
@@ -1427,23 +1501,50 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     }
     return null;
   };
-  type Cover = { state: 'clear' | 'hidden' | 'unsure'; by: Element | null };
+  type Cover = { state: 'clear' | 'hidden' | 'unsure'; by: Element | null; layer?: Layer; over?: boolean };
+  const CLEAR: Cover = { state: 'clear', by: null };
+  const coveredBy = (paint: Paint, el: Element, target: Element, layer?: Layer): Cover => {
+    const state = paint === 'opaque' && fadedBetween(el, target) === null ? 'hidden' : 'unsure';
+    return layer === undefined ? { state, by: el } : { state, by: el, layer };
+  };
+  const ownLayerAt = (target: Element, x: number, y: number): Cover => {
+    for (const which of ['::after', '::before'] as const) {
+      const paint = layerPaint(target, which);
+      if (paint === 'none') continue;
+      const style = layerStyle(target, which);
+      if (style.position === 'static' || parseInt(style.zIndex, 10) < 0) continue;
+      if (partAt(target, which === '::after' ? 'after' : 'before', x, y, null)) return { state: paint === 'opaque' ? 'hidden' : 'unsure', by: target, layer: which };
+    }
+    return CLEAR;
+  };
   const coverAt = (x: number, y: number, target: Element, asName: boolean): Cover => {
     const stack = document.elementsFromPoint(x, y);
+    const isTarget = (el: Element) => el === target || (asName && target.contains(el));
+    const hit = stack.some(isTarget);
     for (const el of stack) {
-      if (el === target || el.contains(target) || (asName && target.contains(el))) return { state: 'clear', by: null };
-      const paint = paints(el);
+      if (isTarget(el)) return asName ? CLEAR : ownLayerAt(target, x, y);
+      const around = el.contains(target);
+      if (around && !hit) return CLEAR;
+      const over = hit ? target : null;
+      let layered = false;
+      for (const which of ['::after', '::before'] as const) {
+        if (!hasLayer(el, which)) continue;
+        layered = true;
+        const paint = layerPaint(el, which);
+        if (paint !== 'none' && partAt(el, which === '::after' ? 'after' : 'before', x, y, over)) return coveredBy(paint, el, target, which);
+      }
+      if (layered && !partAt(el, 'own', x, y, over)) continue;
+      const paint = paintAt(el, x, y);
       if (paint === 'none') continue;
-      const faded = fadedBetween(el, target);
-      if (paint === 'opaque' && faded === null) return { state: 'hidden', by: el };
-      return { state: 'unsure', by: el };
+      if (around) return { state: 'unsure', by: el, over: true };
+      return coveredBy(paint, el, target);
     }
-    return { state: 'clear', by: null };
+    return CLEAR;
   };
   const withPointers = <T>(look: () => T): T => {
     const force = document.createElement('style');
     force.id = args.styleId;
-    force.textContent = '* { pointer-events: auto !important; }';
+    force.textContent = `*, *::before, *::after { pointer-events: auto !important; } [${PART_ATTR}], [${PART_ATTR}]::before, [${PART_ATTR}]::after { pointer-events: none !important; } [${PART_ATTR}="own"], [${PART_ATTR}="before"]::before, [${PART_ATTR}="after"]::after { pointer-events: auto !important; }`;
     document.head.appendChild(force);
     try {
       return look();
@@ -1636,7 +1737,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       if (undrawn) return { state: 'unsure', reason: UNDRAWN, partly: false, glyphs: new Map(keys.map((key) => [key, { seen: false, why: UNDRAWN }])) };
       const glyphs = new Map<number, GlyphSeen>(keys.map((key) => [key, { seen: false, why: 'cut off' }]));
       for (const p of placed) glyphs.set(p.glyph.key, { seen: p.kind === 'whole', why: p.why });
-      const coverWhy = (cover: Cover) => (cover.state === 'hidden' ? `covered by ${describe(cover.by as Element)}` : `under something see-through (${describe(cover.by as Element)})`);
+      const coverName = (cover: Cover) => (cover.layer !== undefined ? `a layer that ${describe(cover.by as Element)} draws with ${cover.layer}` : describe(cover.by as Element));
+      const coverWhy = (cover: Cover) => (cover.state === 'hidden' ? `covered by ${coverName(cover)}` : cover.over === true ? `under ${coverName(cover)}` : `under something see-through (${coverName(cover)})`);
       for (const cover of covers) if (cover.state !== 'clear') glyphs.set(cover.at.glyph.key, { seen: false, why: coverWhy(cover) });
       const shown = covers.some((c) => c.state === 'clear');
       const hiddenAt = covers.find((c) => c.state === 'hidden');
@@ -1657,10 +1759,13 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
         return { state: 'unsure', reason: '', partly: true, glyphs };
       }
       if (!shown && hiddenAt !== undefined && seeThrough === undefined) {
-        const why = `covered by ${describe(hiddenAt.by as Element)}`;
+        const why = `covered by ${coverName(hiddenAt)}`;
         return { state: 'hidden', reason: `it is ${why}`, partly: false, glyphs: new Map(keys.map((key) => [key, { seen: false, why }])) };
       }
-      if (seeThrough !== undefined) return { state: 'unsure', reason: `something see-through is drawn over it (${describe(seeThrough.by as Element)})`, partly: false, glyphs };
+      if (seeThrough !== undefined) {
+        const reason = seeThrough.over === true ? `${coverName(seeThrough)} is drawn over it, and the driver cannot tell what of it a person sees through that` : `something see-through is drawn over it (${coverName(seeThrough)})`;
+        return { state: 'unsure', reason, partly: false, glyphs };
+      }
       if (!shown) return { state: 'unsure', reason: 'it could not be brought into the window to check what is drawn over it', partly: false, glyphs };
       if (away !== undefined) return { state: 'unsure', reason: 'part of it could not be brought into the window to check what is drawn over it', partly: false, glyphs };
       return { state: 'drawn', reason: '', partly: false, glyphs };

@@ -837,6 +837,48 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+  describe('an SVG shape, a border and a layer drawn with ::before or ::after cover words', () => {
+    const LAYERS =
+      '<style>.veil{position:relative;width:320px}.veil::after{content:"";position:absolute;inset:0;background:#1d4ed8}.lid{position:absolute;inset:0}.lid::before{content:"";position:absolute;inset:0;background:#1d4ed8}.own{position:relative;width:320px;margin:0;line-height:40px}.own::after{content:"";position:absolute;inset:0;background:#1d4ed8}.tint::after{content:"";position:absolute;inset:0;background:rgba(29,78,216,.5)}.stretch{position:relative;width:320px}.stretch a::after{content:"";position:absolute;inset:0}.under::before{content:"";position:absolute;inset:0;background:#fde68a;z-index:-1}</style>';
+    const covered = appShell(`${LAYERS}<h1>Covers</h1>
+      <div style="position:relative;width:320px"><p style="margin:0;line-height:40px">Harbor words here</p><svg style="position:absolute;left:0;top:0" width="320" height="40"><rect width="320" height="40" fill="#1d4ed8"/></svg></div>
+      <div class="veil"><p style="margin:0;line-height:40px">Veiled by its card</p></div>
+      <div style="position:relative;width:320px"><p style="margin:0;line-height:40px">Under a neighbour layer</p><div class="lid"></div></div>
+      <div style="position:relative;width:320px;margin-top:20px"><p style="margin:0;line-height:40px">Under a thick border</p><div style="position:absolute;left:0;top:0;width:0;height:0;border:20px solid #1d4ed8;border-width:20px 160px"></div></div>
+      <p class="own">Under its own layer</p>
+      <div class="tint" style="position:relative;width:320px"><p style="margin:0;line-height:40px">Tinted by its card</p></div>`);
+    const clear = appShell(`${LAYERS}<h1>Not covers</h1>
+      <div class="stretch"><p style="margin:0;line-height:40px">Card with a stretched link</p><a href="#">Open</a></div>
+      <div style="position:relative;width:320px"><p style="margin:0;line-height:40px;padding:0 8px">Framed by a thin border</p><div style="position:absolute;inset:0;border:1px solid #1d4ed8"></div></div>
+      <div style="position:relative;width:320px"><p style="margin:0;line-height:40px;padding:0 8px">Framed by an SVG outline</p><svg style="position:absolute;left:0;top:0" width="320" height="40"><rect x="1" y="1" width="318" height="38" fill="none" stroke="#1d4ed8"/></svg></div>
+      <p class="under" style="position:relative;width:320px;margin:0;line-height:40px">Over its own layer below</p>`);
+
+    it('fails expect-text on words under an SVG shape, a border or a layer that paints, and says what covers them', async () => {
+      const session = await open(covered);
+      expect(failed(await step(session, 'expect-text "Harbor words here"'))).toMatch(/^"Harbor words here" is present in the main area, paragraph "Harbor words here", but a person cannot see it: it is covered by <rect>\.$/);
+      expect(failed(await step(session, 'expect-text "Veiled by its card"'))).toMatch(/but a person cannot see it: it is covered by a layer that <div> "Veiled by its card" draws with ::after\.$/);
+      expect(failed(await step(session, 'expect-text "Under a neighbour layer"'))).toMatch(/but a person cannot see it: it is covered by a layer that <div> draws with ::before\.$/);
+      expect(failed(await step(session, 'expect-text "Under a thick border"'))).toMatch(/but a person cannot see it: it is covered by <div>\.$/);
+      expect(failed(await step(session, 'expect-text "Under its own layer"'))).toMatch(/but a person cannot see it: it is covered by a layer that paragraph "Under its own layer" draws with ::after\.$/);
+      expect(failed(await step(session, 'expect-text "Tinted by its card"'))).toMatch(/but the driver cannot be sure a person sees it: something see-through is drawn over it \(a layer that <div> "Tinted by its card" draws with ::after\)\.$/);
+    });
+
+    it('passes expect-no-text on words such a cover hides, and fails it on words a see-through layer leaves in sight', async () => {
+      const session = await open(covered);
+      for (const text of ['Harbor words here', 'Veiled by its card', 'Under a neighbour layer', 'Under a thick border', 'Under its own layer']) {
+        expect(passed(await step(session, `expect-no-text "${text}"`)), text).toMatch(/is not shown in the whole page; it is present but not visible: it is covered by /);
+      }
+      expect(failed(await step(session, 'expect-no-text "Tinted by its card"'))).toMatch(/a person may still see it: something see-through is drawn over it/);
+    });
+
+    it('passes expect-text on words under a layer, a frame or an outline that draws nothing over them, and on words over a layer drawn below them', async () => {
+      const session = await open(clear);
+      for (const text of ['Card with a stretched link', 'Framed by a thin border', 'Framed by an SVG outline', 'Over its own layer below']) {
+        expect(passed(await step(session, `expect-text "${text}"`)), text).toMatch(new RegExp(`^found "${text}" in the main area, paragraph "${text}"$`));
+      }
+    });
+  });
+
   describe('words a person sees only in part', () => {
     const NAME = 'Harborview Grocer and Bakery';
     const partly = async (body: string, text: string, seen: RegExp, hiddenBy: RegExp) => {
