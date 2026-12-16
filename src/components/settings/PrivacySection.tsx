@@ -18,8 +18,7 @@ const DEVICE_ENCRYPTION_DOCS_URL =
  *
  *   1. Where the data lives (filesystem path) — with a "Show in Finder" /
  *      "Show in File Explorer" action that reveals it directly. Clipboard
- *      fallback when the opener API isn't available (browser-shim /
- *      pre-Tauri context).
+ *      fallback when the opener rejects; the browser shim only warns.
  *   2. The complete outbound-network list — Yahoo Finance refresh
  *      (manual cadence) and the updater check (user-initiated only).
  *   3. Data-at-rest guidance — FileVault on macOS, BitLocker / device
@@ -37,9 +36,9 @@ const DEVICE_ENCRYPTION_DOCS_URL =
  * so the section still renders cleanly.
  *
  * The reveal button likewise wraps `revealItemInDir` in a try/catch
- * with a copy-to-clipboard fallback. In a browser shim it logs and
- * copies; in a Tauri prod context the OS opens the file manager at
- * the path.
+ * with a copy-to-clipboard fallback: the browser shim logs one warning
+ * (nothing copied); in an unshimmed browser it throws, and in Tauri it
+ * rejects a nonexistent path.
  */
 export function PrivacySection() {
   const onWindows = isWindows();
@@ -72,7 +71,7 @@ export function PrivacySection() {
     try {
       await revealItemInDir(dataPath);
     } catch {
-      // Opener not available (browser-shim) — copy the path so the user
+      // The real opener rejected — copy the path so the user
       // can paste it into the file manager manually (Finder's Go → Go to
       // Folder, or File Explorer's address bar).
       try {
