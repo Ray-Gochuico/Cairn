@@ -67,7 +67,7 @@ describe('PrivacySection', () => {
     });
   });
 
-  it('keeps the default path when appDataDir throws (browser-shim path)', async () => {
+  it('keeps the default path when appDataDir throws, as it does in an unshimmed browser', async () => {
     mockAppDataDir.mockRejectedValueOnce(new Error('not available in browser'));
     render(<PrivacySection />);
     // Wait for the effect to settle; the default path stays visible.
