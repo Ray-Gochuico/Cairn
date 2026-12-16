@@ -1222,3 +1222,18 @@ describe('Property page — the Utilities card subtitle keeps its words beside i
     expect(subtitle).toHaveClass('w-0', 'min-w-full');
   });
 });
+
+describe('Property page — the Expenses card subtitle keeps its words (v1.8.0 app-r9 C1)', () => {
+  beforeEach(() => {
+    resetStores();
+  });
+
+  it('the "· all payers" subtitle is never cut with an ellipsis: a long name wraps', () => {
+    seedPropertyWithUtilities();
+    renderPage();
+    const header = screen.getByText('Expenses', { selector: 'div' }).parentElement as HTMLElement;
+    const subtitle = within(header).getByText('My Home · all payers');
+    expect(subtitle).not.toHaveClass('truncate');
+    expect(subtitle).toHaveClass('break-words');
+  });
+});

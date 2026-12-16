@@ -217,7 +217,7 @@ function PropertyExpensesCard({
       <CardHeader className="pb-3">
         <CardTitle className="text-base">Expenses</CardTitle>
         {/* Wave A C19: linked spending sums every payer, in every view. */}
-        <CardDescription className="text-xs truncate">{propertyName} · all payers</CardDescription>
+        <CardDescription className="text-xs break-words">{propertyName} · all payers</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
         <dl className="grid grid-cols-2 gap-3 text-sm">
