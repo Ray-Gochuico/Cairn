@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, type RefObject } from 'react';
+import { useState, useEffect, type RefObject } from 'react';
 import {
   Dialog,
   EntryDialogContent,
@@ -95,7 +95,6 @@ export function PdfReviewModal({
   // fires no input event, so the dialog is told.
   const [rowsEdited, setRowsEdited] = useState(false);
   const [saving, setSaving] = useState(false);
-  const savedRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   // One-shot row initialisation on mount. We await every store load so we read
@@ -253,7 +252,6 @@ export function PdfReviewModal({
       setSaving(false);
       return;
     }
-    savedRef.current = true;
     // The rows are written. Stay locked until the caller is done with them
     // (the importer archives the PDF, then moves its queue on), so Save,
     // Cancel, the X and Escape cannot come back in between (PG-4).
@@ -300,7 +298,7 @@ export function PdfReviewModal({
           if (saving) e.preventDefault();
         }}
         onCloseAutoFocus={(e) => {
-          if (!savedRef.current || document.activeElement !== document.body) return;
+          if (document.activeElement !== document.body) return;
           e.preventDefault();
           returnFocusTo?.current?.focus();
         }}

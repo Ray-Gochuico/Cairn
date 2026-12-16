@@ -91,6 +91,13 @@ async function settle() {
   await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
 }
 
+type User = ReturnType<typeof userEvent.setup>;
+const closeWith = {
+  cancel: (user: User) => user.click(screen.getByRole('button', { name: 'Cancel' })),
+  x: (user: User) => user.click(screen.getByRole('button', { name: 'Close' })),
+  escape: (user: User) => user.keyboard('{Escape}'),
+};
+
 describe('PDF review: where focus is while a statement saves and after (v1.8.0 app-r11 E3)', () => {
   it('while a.pdf saves, Save keeps focus as a tab stop a keyboard user can come back to, and neither Enter on it nor Escape saves twice or closes the review', async () => {
     const { user } = await queuePdfs([1, 2]);
@@ -129,12 +136,54 @@ describe('PDF review: where focus is while a statement saves and after (v1.8.0 a
     expect(await stored()).toEqual(['ALPHA MART']);
   });
 
-  it('a review closed with Cancel, with nothing saved, leaves focus where the review always has', async () => {
+  it('a review closed with Cancel, with nothing saved, sends focus back to the drop zone, as a save does', async () => {
     const { user } = await queuePdfs([1]);
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await settle();
-    expect(screen.getByRole('button', { name: DROP_ZONE })).not.toHaveFocus();
+    expect(screen.getByRole('button', { name: DROP_ZONE })).toHaveFocus();
+    expect(await stored()).toEqual([]);
+  });
+
+  it.each([
+    ['the X', closeWith.x],
+    ['Escape', closeWith.escape],
+  ])('a review closed with %s, with nothing saved, sends focus back to the drop zone', async (_how, close) => {
+    const { user } = await queuePdfs([1]);
+    await close(user);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await settle();
+    expect(screen.getByRole('button', { name: DROP_ZONE })).toHaveFocus();
+    expect(await stored()).toEqual([]);
+  });
+
+  it.each([
+    ['Cancel', closeWith.cancel],
+    ['the X', closeWith.x],
+    ['Escape', closeWith.escape],
+  ])('closed with %s, the first of two reviews hands focus to the next review, and the last sends it back to the drop zone', async (_how, close) => {
+    const { user } = await queuePdfs([1, 2]);
+    await close(user);
+    expect(await screen.findByDisplayValue('BRAVO CAFE', {}, REVIEW_OPENS)).toBeInTheDocument();
+    await settle();
+    expect(screen.getByRole('dialog', { name: 'Review transactions' })).toContainElement(
+      document.activeElement as HTMLElement,
+    );
+    await close(user);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await settle();
+    expect(screen.getByRole('button', { name: DROP_ZONE })).toHaveFocus();
+    expect(await stored()).toEqual([]);
+  });
+
+  it('a review closed with "Discard entries" after a row was unticked sends focus back to the drop zone', async () => {
+    const { user } = await queuePdfs([1]);
+    await user.click(screen.getByRole('checkbox', { name: 'Include ALPHA MART' }));
+    await user.keyboard('{Escape}');
+    await user.click(await screen.findByRole('button', { name: 'Discard entries' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await settle();
+    expect(screen.getByRole('button', { name: DROP_ZONE })).toHaveFocus();
     expect(await stored()).toEqual([]);
   });
 });
