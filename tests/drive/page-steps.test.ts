@@ -980,6 +980,11 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
           <div style="height:60px"><div style="height:0;overflow:clip;overflow-clip-margin:30px"><span>Chi words past a margin not read</span></div></div>
           <div style="height:60px"><div style="height:40px;overflow:clip;overflow-clip-margin:30px"><span>Psi words inside a margin not read</span></div></div>
           <div style="height:60px"><div style="height:0;padding:20px 0;overflow:clip;overflow-clip-margin:content-box"><span>Nu content box with no room</span></div></div>
+          <div style="height:60px"><div style="height:2px;overflow:clip;overflow-clip-margin:40px"><span>Eta two high clip with a margin</span></div></div>
+          <div style="height:60px"><div style="height:0;overflow:clip;overflow-clip-margin:content-box 40px"><span>Iota flat clip with a content-box margin</span></div></div>
+          <div style="height:60px"><div style="height:2px;overflow:clip"><span>Zeta two high clip no margin</span></div></div>
+          <div style="height:60px"><div style="height:2px;overflow-y:clip;overflow-clip-margin:40px"><span>Xi two high clip one way with a margin</span></div></div>
+          <div style="height:60px"><div style="height:2px;overflow:hidden;overflow-clip-margin:40px"><span>Upsilon two high hidden with a margin</span></div></div>
           <div style="position:absolute;top:40px;left:700px;width:1px;height:1px;overflow:clip;overflow-clip-margin:400px;white-space:nowrap">Pi words in a placed pixel with a margin</div>`),
         { width: 1024, height: 1000 },
       );
@@ -993,6 +998,8 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       for (const [text, holder] of [
         ['Alpha flat clip with a margin', '<span>'],
         ['Bravo two high clip with a content-box margin', '<span>'],
+        ['Eta two high clip with a margin', '<span>'],
+        ['Iota flat clip with a content-box margin', '<span>'],
         ['Theta words below a clip with a margin', '<span>'],
         ['Mu words in the padding', '<span>'],
         ['Rho words over the border', '<span>'],
@@ -1006,6 +1013,9 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         ['Delta flat clip no margin', ', squeezed to 0 px high'],
         ['Gamma flat clip one way with a margin', ', squeezed to 0 px high'],
         ['Kappa flat hidden with a margin', ', squeezed to 0 px high'],
+        ['Zeta two high clip no margin', ', squeezed to 2 px high'],
+        ['Xi two high clip one way with a margin', ', squeezed to 2 px high'],
+        ['Upsilon two high hidden with a margin', ', squeezed to 2 px high'],
         ['Sigma flat clip with a one pixel margin', ', squeezed to 2 px high'],
         ['Lambda words in the padding', ''],
         ['Tau words over the border', ''],
