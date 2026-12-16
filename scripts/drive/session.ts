@@ -1,4 +1,4 @@
-import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Locator, type Page } from '@playwright/test';
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type ElementHandle, type Locator, type Page } from '@playwright/test';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Profile } from './args';
@@ -31,6 +31,7 @@ import {
 import {
   CLICKS_KEY,
   LAYER_ATTR,
+  REGION_ATTR,
   armClicks,
   caretToEnd,
   contrastProbe,
@@ -45,10 +46,13 @@ import {
   sidewaysProbe,
   textProbeInPage,
   clearMarks,
+  fieldStyles,
+  restoreFieldStyles,
   wordsIntoView,
   wordsScrollBack,
   NAME_CAP,
   PLACE_CAP,
+  type ClickRecord,
   type ContrastPiece,
   type Extent,
   type PartialField,
@@ -466,6 +470,13 @@ function mergePieces(pieces: readonly ContrastPiece[]): ContrastPiece[] {
 
 const POPUP_SELECTOR = `[${LAYER_ATTR}="popup"]`;
 
+const MARKS = { attrs: [FOUND_ATTR, REGION_ATTR, LAYER_ATTR], outline: OUTLINE_ATTR } as const;
+
+interface Kept {
+  words: { el: ElementHandle<Element> | null; label: string; broughtToMiddle: boolean } | null;
+  focus: { el: ElementHandle<Element>; label: string } | null;
+}
+
 export function contextOptionsFor(options: Pick<SessionOptions, 'video' | 'out'>): BrowserContextOptions {
   return {
     viewport: { ...DEFAULT_VIEWPORT },
@@ -487,7 +498,7 @@ export class Session {
   private readonly outside = new Map<string, { count: number; sockets: number }>();
   private focus: { locator: Locator; label: string } | null = null;
   private words: { index: number; label: string; broughtToMiddle: boolean } | null = null;
-  private marked = false;
+  private kept: Kept | null = null;
   private warnings: string[] = [];
   private depth = 0;
   private readonly blockedUrls = new Set<string>();
@@ -715,20 +726,61 @@ export class Session {
   }
 
   async run(step: Step, index: number, fileBase: string = invocationDir()): Promise<StepOutcome> {
+    const top = this.depth === 0;
+    if (top) {
+      this.warnings = [];
+      await this.letGo(this.kept);
+      this.kept = null;
+    }
     this.focus = null;
     this.words = null;
-    const top = this.depth === 0;
-    if (top) this.warnings = [];
     this.depth += 1;
+    let outcome: StepOutcome | null = null;
     try {
-      const outcome = await this.runOnce(step, index, fileBase);
-      if (outcome.ok && this.marked) {
-        this.marked = false;
-        await this.p.evaluate(clearMarks, FOUND_ATTR).catch(() => undefined);
-      }
+      outcome = await this.runOnce(step, index, fileBase);
       return top && this.warnings.length > 0 ? { ...outcome, warnings: [...this.warnings] } : outcome;
     } finally {
       this.depth -= 1;
+      if (top) {
+        if (outcome !== null && !outcome.ok) this.kept = await this.keepForEvidence();
+        await this.unmark();
+      }
+    }
+  }
+
+  private async unmark(): Promise<void> {
+    if (this.page === null) return;
+    await this.page.evaluate(clearMarks, MARKS).catch(() => undefined);
+  }
+
+  private async keepForEvidence(): Promise<Kept> {
+    const words = this.words;
+    const focus = this.focus;
+    this.words = null;
+    this.focus = null;
+    if (words !== null) {
+      const el = await this.p.$(`[${FOUND_ATTR}~="${words.index}"]`).catch(() => null);
+      return { words: { el, label: words.label, broughtToMiddle: words.broughtToMiddle }, focus: null };
+    }
+    if (focus === null) return { words: null, focus: null };
+    const el = await focus.locator.elementHandle({ timeout: 1000 }).catch(() => null);
+    return { words: null, focus: el === null ? null : { el, label: focus.label } };
+  }
+
+  private async letGo(kept: Kept | null): Promise<void> {
+    await kept?.words?.el?.dispose().catch(() => undefined);
+    await kept?.focus?.el.dispose().catch(() => undefined);
+  }
+
+  private async shoot(options: { path: string; type?: 'png' | 'jpeg'; fullPage?: boolean }): Promise<void> {
+    const fields = await this.p.evaluateHandle(fieldStyles).catch(() => null);
+    try {
+      await this.p.screenshot(options);
+    } finally {
+      if (fields !== null) {
+        await fields.evaluate(restoreFieldStyles).catch(() => undefined);
+        await fields.dispose().catch(() => undefined);
+      }
     }
   }
 
@@ -962,8 +1014,12 @@ export class Session {
     await locator.evaluate(armClicks, CLICKS_KEY);
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
-    for (let i = 0; i < times; i++) await this.p.mouse.click(x, y);
-    const record = await this.p.evaluate(readClicks, CLICKS_KEY).catch(() => null);
+    let record: ClickRecord | null = null;
+    try {
+      for (let i = 0; i < times; i++) await this.p.mouse.click(x, y);
+    } finally {
+      record = await this.p.evaluate(readClicks, CLICKS_KEY).catch(() => null);
+    }
     const after = await this.afterAction();
     if (after.blank) return this.blank(`${times} clicks on ${target}`);
     if (record === null) {
@@ -1337,7 +1393,6 @@ export class Session {
         label = target.kind === 'default' ? 'the page outside the sidebar' : 'the whole page';
       }
     }
-    this.marked = true;
     const probe = await root
       .evaluate(textProbeInPage, { needle: text, mode, styleId: FORCE_STYLE, markAttr: FOUND_ATTR, placeCap: PLACE_CAP, nameCap: NAME_CAP, ...(also !== undefined ? { also } : {}) }, { timeout: 2000 })
       .catch(() => null);
@@ -1890,7 +1945,7 @@ export class Session {
       return size === null ? 'size unreadable' : `${size.width}x${size.height} px`;
     };
     if (!full) {
-      await this.p.screenshot({ path: target, type });
+      await this.shoot({ path: target, type });
       const [top] = await scopesOf(this.p);
       if (top.kind === 'dialog' && top.modal) return pass(`saved ${shown(target)} (${sizeOf()}): the window only, with ${top.label} open`, undefined, [target]);
       const extent = await this.extent();
@@ -1932,7 +1987,7 @@ export class Session {
       );
     }
     try {
-      await this.p.screenshot({ path: target, type, fullPage: true });
+      await this.shoot({ path: target, type, fullPage: true });
     } finally {
       await restore();
     }
@@ -2037,61 +2092,63 @@ export class Session {
     return pass(`every database write and stubbed file write now waits ${grouped(ms)} ms before it runs, until delay-writes 0, the next open of a feature or a reload; db waits for held writes`);
   }
 
-  private async outlineWords(words: { index: number; label: string; broughtToMiddle: boolean }): Promise<{ label: string; scrolled: boolean } | null> {
-    const shot = await this.p.evaluate(wordsIntoView, { attr: FOUND_ATTR, index: words.index, key: KEPT_KEY, broughtToMiddle: words.broughtToMiddle }).catch(() => null);
+  private async outlineWords(words: { el: ElementHandle<Element>; label: string; broughtToMiddle: boolean }): Promise<{ label: string; scrolled: boolean } | null> {
+    const shot = await words.el.evaluate(wordsIntoView, { key: KEPT_KEY, broughtToMiddle: words.broughtToMiddle }).catch(() => null);
     if (shot === null || shot.box.width <= 0 || shot.box.height <= 0) return null;
     await this.p.evaluate(drawOutline, { box: shot.box, attr: OUTLINE_ATTR });
     return { label: words.label, scrolled: shot.scrolled };
   }
 
-  private async outlineFocus(): Promise<{ label: string } | null> {
-    if (this.focus === null) return null;
-    const { locator, label } = this.focus;
+  private async outlineFocus(focus: { el: ElementHandle<Element>; label: string } | null): Promise<{ label: string } | null> {
+    if (focus === null) return null;
     try {
-      await locator.scrollIntoViewIfNeeded({ timeout: 1000 });
-      const box = await locator.boundingBox({ timeout: 1000 });
+      await focus.el.scrollIntoViewIfNeeded({ timeout: 1000 });
+      const box = await focus.el.boundingBox();
       if (box === null) return null;
       await this.p.evaluate(drawOutline, { box, attr: OUTLINE_ATTR });
-      return { label };
+      return { label: focus.label };
     } catch {
       return null;
     }
   }
 
   async failureEvidence(index: number): Promise<FailureEvidence> {
-    const at = this.safeWhere();
-    const screenshot = path.join(this.options.out, `failure-step-${pad(index)}.png`);
-    const snapshotFile = path.join(this.options.out, `failure-step-${pad(index)}.txt`);
-    let shot: string | null = null;
-    let excerpt: string[] = [];
-    let where = 'the page';
-    let savedSnapshot: string | null = null;
-    const words = this.words;
-    this.words = null;
-    const wordsShot = words !== null ? await this.outlineWords(words) : null;
-    const outlined = words !== null ? wordsShot : await this.outlineFocus();
+    const kept = this.kept;
+    this.kept = null;
     try {
-      await this.p.screenshot({ path: screenshot });
-      shot = screenshot;
-    } catch {
-      shot = null;
+      const at = this.safeWhere();
+      const screenshot = path.join(this.options.out, `failure-step-${pad(index)}.png`);
+      const snapshotFile = path.join(this.options.out, `failure-step-${pad(index)}.txt`);
+      let shot: string | null = null;
+      let excerpt: string[] = [];
+      let where = 'the page';
+      let savedSnapshot: string | null = null;
+      const words = kept?.words ?? null;
+      const wordsShot = words?.el != null ? await this.outlineWords({ ...words, el: words.el }) : null;
+      const outlined = words !== null ? wordsShot : await this.outlineFocus(kept?.focus ?? null);
+      try {
+        await this.shoot({ path: screenshot });
+        shot = screenshot;
+      } catch {
+        shot = null;
+      }
+      await this.p.evaluate(removeOutline, OUTLINE_ATTR).catch(() => undefined);
+      if (words?.el != null) await this.p.evaluate(wordsScrollBack, KEPT_KEY).catch(() => undefined);
+      try {
+        const snap = await this.snapshotText('focus');
+        where = snap.where;
+        const lines = snap.text.split('\n');
+        writeFileSync(snapshotFile, `${snap.text}\n`);
+        savedSnapshot = snapshotFile;
+        excerpt = lines.length > EXCERPT_LINES ? [...lines.slice(0, EXCERPT_LINES), `... ${lines.length - EXCERPT_LINES} more lines in ${shown(snapshotFile)}`] : lines;
+      } catch {
+        excerpt = ['(the page could not be read)'];
+      }
+      const measured = shot !== null && wordsShot !== null ? { scrolledForShot: wordsShot.scrolled } : {};
+      return { at, where, excerpt, screenshot: shot, snapshotFile: savedSnapshot, outlined: shot === null ? null : (outlined?.label ?? null), ...measured };
+    } finally {
+      await this.unmark();
+      await this.letGo(kept);
     }
-    await this.p.evaluate(removeOutline, OUTLINE_ATTR).catch(() => undefined);
-    if (words !== null || this.marked) {
-      this.marked = false;
-      await this.p.evaluate(wordsScrollBack, { attr: FOUND_ATTR, index: words?.index ?? -1, key: KEPT_KEY }).catch(() => undefined);
-    }
-    try {
-      const snap = await this.snapshotText('focus');
-      where = snap.where;
-      const lines = snap.text.split('\n');
-      writeFileSync(snapshotFile, `${snap.text}\n`);
-      savedSnapshot = snapshotFile;
-      excerpt = lines.length > EXCERPT_LINES ? [...lines.slice(0, EXCERPT_LINES), `... ${lines.length - EXCERPT_LINES} more lines in ${shown(snapshotFile)}`] : lines;
-    } catch {
-      excerpt = ['(the page could not be read)'];
-    }
-    const measured = shot !== null && wordsShot !== null ? { scrolledForShot: wordsShot.scrolled } : {};
-    return { at, where, excerpt, screenshot: shot, snapshotFile: savedSnapshot, outlined: shot === null ? null : (outlined?.label ?? null), ...measured };
   }
 }

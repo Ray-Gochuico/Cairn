@@ -877,9 +877,11 @@ export function armClicks(target: Element, key: string): void {
 }
 
 export function readClicks(key: string): ClickRecord | null {
-  const record = (window as unknown as Record<string, { target: Element; landed: number; refused: number; elsewhere: string[]; stop: () => void } | undefined>)[key];
+  const holder = window as unknown as Record<string, { target: Element; landed: number; refused: number; elsewhere: string[]; stop: () => void } | undefined>;
+  const record = holder[key];
   if (record === undefined) return null;
   record.stop();
+  delete holder[key];
   const target = record.target;
   const gone = !target.isConnected;
   let covered: string | null = null;
@@ -2321,19 +2323,13 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
 
 export const textProbeInPage = inPage(textProbe, [wholeWordsAt, touchingAt]);
 
-export interface WordsArgs {
-  attr: string;
-  index: number;
+export interface WordsShotArgs {
   key: string;
-}
-
-export interface WordsShotArgs extends WordsArgs {
   broughtToMiddle: boolean;
 }
 
-export async function wordsIntoView(args: WordsShotArgs): Promise<{ box: { x: number; y: number; width: number; height: number }; scrolled: boolean } | null> {
-  const el = document.querySelector(`[${args.attr}~="${args.index}"]`);
-  if (el === null) return null;
+export async function wordsIntoView(el: Element, args: WordsShotArgs): Promise<{ box: { x: number; y: number; width: number; height: number }; scrolled: boolean } | null> {
+  if (!el.isConnected) return null;
   const HOVER_EVENTS = ['pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointermove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'mousemove'];
   const drawnAgainWithin = (limitMs: number): Promise<void> =>
     new Promise((resolve) => {
@@ -2376,10 +2372,10 @@ export async function wordsIntoView(args: WordsShotArgs): Promise<{ box: { x: nu
   return { box: measured(), scrolled: kept.some(([box, left, top]) => box.scrollLeft !== left || box.scrollTop !== top) };
 }
 
-export async function wordsScrollBack(args: WordsArgs): Promise<void> {
+export async function wordsScrollBack(key: string): Promise<void> {
   const holder = window as unknown as Record<string, unknown>;
-  const held = holder[args.key] as { kept: Array<[Element, number, number]>; stopHover: (event: Event) => void } | undefined;
-  delete holder[args.key];
+  const held = holder[key] as { kept: Array<[Element, number, number]>; stopHover: (event: Event) => void } | undefined;
+  delete holder[key];
   const HOVER_EVENTS = ['pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointermove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'mousemove'];
   const drawnAgainWithin = (limitMs: number): Promise<void> =>
     new Promise((resolve) => {
@@ -2393,7 +2389,6 @@ export async function wordsScrollBack(args: WordsArgs): Promise<void> {
         ),
       );
     });
-  for (const marked of Array.from(document.querySelectorAll(`[${args.attr}]`))) marked.removeAttribute(args.attr);
   if (held === undefined) return;
   let moved = false;
   for (const [box, left, top] of held.kept) {
@@ -2406,6 +2401,33 @@ export async function wordsScrollBack(args: WordsArgs): Promise<void> {
   for (const type of HOVER_EVENTS) window.removeEventListener(type, held.stopHover, true);
 }
 
-export function clearMarks(attr: string): void {
-  for (const marked of Array.from(document.querySelectorAll(`[${attr}]`))) marked.removeAttribute(attr);
+export function clearMarks(args: { attrs: readonly string[]; outline: string }): void {
+  for (const attr of args.attrs) for (const marked of Array.from(document.querySelectorAll(`[${attr}]`))) marked.removeAttribute(attr);
+  for (const ring of Array.from(document.querySelectorAll(`[${args.outline}]`))) ring.remove();
+}
+
+export function fieldStyles(): Array<[Element, string | null]> {
+  const roots: Array<Document | ShadowRoot> = [document];
+  const fields: Array<[Element, string | null]> = [];
+  for (let i = 0; i < roots.length; i += 1) {
+    for (const el of Array.from(roots[i].querySelectorAll('*'))) {
+      if (el.shadowRoot !== null) roots.push(el.shadowRoot);
+      if (el.matches('input, textarea, [contenteditable]')) fields.push([el, el.getAttribute('style')]);
+    }
+  }
+  return fields;
+}
+
+export function restoreFieldStyles(fields: Array<[Element, string | null]>): void {
+  const same = document.createElement('div');
+  for (const [el, style] of fields) {
+    const now = el.getAttribute('style');
+    if (now === style) continue;
+    if (style === null) {
+      if (now === '') el.removeAttribute('style');
+      continue;
+    }
+    same.setAttribute('style', style);
+    if (now !== null && (el as HTMLElement).style.cssText === same.style.cssText) el.setAttribute('style', style);
+  }
 }

@@ -619,6 +619,73 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+  describe('the driver leaves no mark in the page when a step ends', () => {
+    const CARD = '<div style="border:1px solid #999;padding:8px;margin:8px 0"><div>Gas</div><p>Partner Car · all payers</p><button>Edit gas categories</button></div>';
+    const BODY = `<h2>Vehicles</h2><p>Partner Car</p>${CARD}<label>Name <input value="Partner Car" size="30"></label> <label>Note <input></label>`;
+    const PAGES: Record<string, string> = {
+      'nothing open': shell(`<main>${BODY}</main>`),
+      'a dialog open': shell(
+        `<div aria-hidden="true"><main><h2>Behind</h2></main></div><div role="dialog" aria-modal="true" aria-label="Edit vehicle" style="position:fixed;top:10px;left:10px;right:10px;background:#fff;padding:12px;border:1px solid #999">${BODY} <button role="combobox" aria-expanded="true" aria-controls="payers">Payer</button></div><div role="listbox" id="payers" aria-label="Payers" style="position:fixed;bottom:10px;left:10px;background:#fff;border:1px solid #999;padding:8px"><div role="option" aria-selected="false">Ray</div></div>`,
+      ),
+      'a popover open': shell(`<main>${BODY}</main><div role="dialog" aria-label="Pick a payer" style="position:fixed;top:10px;right:10px;background:#fff;padding:8px;border:1px solid #999"><p>Ray</p><label>Search <input value="Ray"></label></div>`),
+    };
+    const STEPS: Array<[string, 'pass' | 'fail']> = [
+      ['expect-text "Partner Car"', 'pass'],
+      ['expect-text "Zebra crossing"', 'fail'],
+      ['expect-text "Partner Car · all payers" in "Gas"', 'pass'],
+      ['expect-text "Zebra crossing" in "Gas"', 'fail'],
+      ['expect-no-text "Zebra"', 'pass'],
+      ['expect-no-text "Partner Car"', 'fail'],
+      ['snapshot', 'pass'],
+      ['snapshot in "Gas"', 'pass'],
+      ['names', 'pass'],
+      ['expect-enabled "Edit gas categories" in "Gas"', 'pass'],
+      ['expect-disabled "Edit gas categories" in "Gas"', 'fail'],
+      ['expect-contrast "Vehicles"', 'pass'],
+      ['expect-whole-values', 'pass'],
+      ['expect-no-sideways-scroll', 'pass'],
+      ['screenshot leave.png', 'pass'],
+      ['screenshot leave-full.png full', 'pass'],
+    ];
+    const html = (): Promise<string> => pageNow().evaluate(() => document.documentElement.outerHTML);
+    const changed = (before: string, after: string): string | null => {
+      if (before === after) return null;
+      let at = 0;
+      while (at < before.length && before[at] === after[at]) at += 1;
+      return `the page differs at character ${at}: before ...${before.slice(Math.max(0, at - 80), at + 80)}... after ...${after.slice(Math.max(0, at - 80), at + 80)}...`;
+    };
+    const fresh = async (body: string): Promise<Session> => {
+      await context?.close();
+      return open(body);
+    };
+
+    for (const [state, body] of Object.entries(PAGES)) {
+      for (const [line, result] of STEPS) {
+        it(`${line}, with ${state}: the page after the step${result === 'fail' ? ' and its failure evidence' : ''} is the page before it`, async () => {
+          const session = await fresh(body);
+          const before = await html();
+          const outcome = await step(session, line, 2);
+          if (result === 'pass') passed(outcome);
+          else {
+            failed(outcome);
+            await session.failureEvidence(2);
+          }
+          expect(changed(before, await html())).toBeNull();
+        });
+        if (result === 'fail') {
+          it(`${line}, with ${state}: a failure whose caller takes no evidence leaves nothing either, nor does a passing step after it`, async () => {
+            const session = await fresh(body);
+            const before = await html();
+            failed(await step(session, line, 2));
+            expect(changed(before, await html())).toBeNull();
+            passed(await step(session, 'expect-text "Partner Car"', 3));
+            expect(changed(before, await html())).toBeNull();
+          });
+        }
+      }
+    }
+  });
+
   describe('text checks look where a person looks', () => {
     it('leaves the sidebar out unless full is given, and says where the text is instead', async () => {
       const session = await open(appShell('<h1>Settings</h1><p>Pick a theme.</p>', SIDEBAR));
