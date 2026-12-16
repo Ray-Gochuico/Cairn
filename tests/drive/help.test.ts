@@ -142,6 +142,7 @@ describe('the help says no more than the driver checks', () => {
       "a background or a solid border in one colour, an SVG shape",
       "lies there with a background, a border, a shadow or text of its own",
       "whose own background is one solid colour that fills it inside its border",
+      "npm run test:drive (about 8 minutes,",
       "expect-no-sideways-scroll after that pass on the blank page, and the next text step",
       "screenshot, snapshot, expect-no-console-errors and expect-no-sideways-scroll after that pass",
       "The shot outlines what failed in red when the driver can point at it. For",
@@ -289,6 +290,12 @@ describe('the help says no more than the driver checks', () => {
     expect(help).toContain('npm run drive -- --keep-going open monthly-check-in resize 1024x700 theme dark expect-no-sideways-scroll expect-contrast "Confirm last month\'s values" 4.5:1 screenshot monthly.png full');
     expect(help).toContain('npm run drive -- open update-balance expect-one-main-area expect-no-console-warnings');
     expect(help).toMatch(/ wait-text <text> \[full\] +Wait until the text is shown, up to --timeout; full after quoted text searches the sidebar and the page behind a modal dialog too\. /);
+  });
+
+  it('ends by saying how the driver checks itself, about how long that takes as last timed, and on which ports', () => {
+    expect(usageText().trimEnd().split('\n').at(-1)).toBe(
+      'The driver checks itself with: npm run test:drive (about 11 minutes, on ports 1832 and 1833; nothing is left running).',
+    );
   });
 
   it('wraps What a person can see, Evidence and Limits at 99 columns or fewer', () => {
