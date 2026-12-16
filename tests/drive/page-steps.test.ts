@@ -1377,6 +1377,41 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, paragraph "${text}" after 1 s \\(at [^)]*\\)\\.$`));
       }
     });
+
+    it('looks every half pixel through one box that covers with its borders only, or whose background or clip-path leaves a slit, and reads a box its solid background fills as hiding the words all the way', async () => {
+      const row = (words: string, cover: string) => `<div style="position:relative;width:420px;height:40px;margin:10px 0"><p style="margin:0;line-height:40px">${words}</p>${cover}</div>`;
+      const at = 'position:absolute;left:0;top:0;width:420px';
+      const session = await open(
+        appShell(`<h1>Slits</h1>
+          ${row('Words behind a slit in one box', `<div style="${at};height:4px;border-top:21px solid #223;border-bottom:15px solid #223"></div>`)}
+          ${row('Words behind a slit in its padding', `<div style="${at};height:15px;border-top:21px solid #223;padding-top:4px;background:#223;background-clip:content-box"></div>`)}
+          ${row('Words behind a slit its clip-path cuts', `<div style="${at};height:40px;background:#223;clip-path:path('M0 0 H420 V21 H0 Z M0 25 H420 V40 H0 Z')"></div>`)}
+          ${row('Words behind a filled box with borders', `<div style="${at};height:4px;border-top:21px solid #223;border-bottom:15px solid #223;background:#223"></div>`)}
+          ${row('Words behind one thick border', `<div style="${at};height:0;border-top:40px solid #223"></div>`)}
+          ${row('Words beside a colour clipped to text', `<div style="${at};height:40px;background:#223;-webkit-background-clip:text;background-clip:text"></div>`)}`),
+        { width: 1024, height: 900 },
+      );
+      const letters = await pageNow().evaluate(() => {
+        const p = document.querySelector('main p') as Element;
+        const range = document.createRange();
+        range.selectNodeContents(p);
+        const r = range.getClientRects()[0];
+        return { top: r.top - p.getBoundingClientRect().top, bottom: r.bottom - p.getBoundingClientRect().top };
+      });
+      const fifth = (letters.bottom - letters.top) / 5;
+      expect(letters.top + fifth).toBeLessThan(21);
+      expect(letters.bottom - fifth).toBeGreaterThan(25);
+      for (const text of ['Words behind a slit in one box', 'Words behind a slit in its padding', 'Words behind a slit its clip-path cuts']) {
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but the driver cannot be sure a person sees it: ${THIN('<div>')}.`);
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, paragraph "${text}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(THIN('<div>'))}\\.$`));
+      }
+      for (const text of ['Words behind a filled box with borders', 'Words behind one thick border']) {
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but a person cannot see it: it is covered by <div>.`);
+        expect(passed(await step(session, `expect-no-text "${text}"`)), text).toBe(`"${text}" is not shown in the whole page; it is present but not visible: it is covered by <div> (paragraph "${text}")`);
+      }
+      expect(passed(await step(session, 'expect-text "Words beside a colour clipped to text"'))).toBe('found "Words beside a colour clipped to text" in the main area, paragraph "Words beside a colour clipped to text"');
+      expect(failed(await step(session, 'expect-no-text "Words beside a colour clipped to text"'))).toMatch(/^"Words beside a colour clipped to text" is still shown in the main area, paragraph "Words beside a colour clipped to text" after 1 s \(at [^)]*\)\.$/);
+    }, 30_000);
   });
 
   describe('words a person sees only in part', () => {

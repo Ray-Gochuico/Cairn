@@ -1513,15 +1513,33 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (alpha === null || (alpha === 0 && tag !== 'img')) return 'unread';
     return alpha > 0 ? 'partial' : box;
   };
+  const clipOf = (style: CSSStyleDeclaration): string => {
+    const s = style as CSSStyleDeclaration & { webkitBackgroundClip?: string };
+    const last = (list: string | undefined) => (list ?? '').split(',').pop()?.trim() ?? '';
+    return last(s.webkitBackgroundClip) === 'text' ? 'text' : last(s.backgroundClip) || 'border-box';
+  };
+  const unpadded = (style: CSSStyleDeclaration): boolean => SIDES.every((side) => parseFloat(style.getPropertyValue(`padding-${side}`)) === 0);
+  const fillsPadding = (style: CSSStyleDeclaration): boolean => {
+    const clip = clipOf(style);
+    return clip === 'border-box' || clip === 'padding-box' || (clip === 'content-box' && unpadded(style));
+  };
+  const paintsWhole = (style: CSSStyleDeclaration): boolean =>
+    clipOf(style) === 'border-box' || (fillsPadding(style) && SIDES.every((side) => parseFloat(style.getPropertyValue(`border-${side}-width`)) === 0 || borderShows(style, side)));
   const boxPaint = (el: Element, style: CSSStyleDeclaration, x: number, y: number): Paint => {
     const r = el.getBoundingClientRect();
-    const band = { top: y - r.top < parseFloat(style.borderTopWidth), right: r.right - x < parseFloat(style.borderRightWidth), bottom: r.bottom - y < parseFloat(style.borderBottomWidth), left: x - r.left < parseFloat(style.borderLeftWidth) };
-    const inBand = SIDES.filter((side) => band[side]);
+    const width = (side: (typeof SIDES)[number]) => parseFloat(style.getPropertyValue(`border-${side}-width`));
+    const inset = (side: (typeof SIDES)[number]) => width(side) + parseFloat(style.getPropertyValue(`padding-${side}`));
+    const from = { top: y - r.top, right: r.right - x, bottom: r.bottom - y, left: x - r.left };
+    const inBand = SIDES.filter((side) => from[side] < width(side));
     const edges = inBand.filter((side) => borderShows(style, side));
     if (edges.length > 0) return edges.every((side) => borderSolid(style, side)) ? 'opaque' : 'partial';
-    const alpha = inBand.length > 0 && style.backgroundClip !== 'border-box' ? 0 : alphaOf(style.backgroundColor);
-    const image = !(inBand.length > 0 && style.backgroundClip !== 'border-box') && style.backgroundImage !== 'none';
-    if (alpha === 255 && !image) return 'opaque';
+    const clip = clipOf(style);
+    const known = ['border-box', 'padding-box', 'content-box', 'text'].includes(clip);
+    const painted =
+      clip === 'border-box' || (clip === 'padding-box' && inBand.length === 0) || (clip === 'content-box' && SIDES.every((side) => from[side] >= inset(side))) || !known;
+    const alpha = painted ? alphaOf(style.backgroundColor) : 0;
+    const image = painted && style.backgroundImage !== 'none';
+    if (alpha === 255 && !image && known) return 'opaque';
     if (image || alpha > 0 || (style.backdropFilter ?? 'none') !== 'none') return 'partial';
     return 'none';
   };
@@ -1550,9 +1568,11 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (style.visibility !== 'visible' || parseFloat(style.opacity) === 0) return 'none';
     const text = !/^"\s*"$/.test(style.content);
     const edges = SIDES.filter((side) => borderShows(style, side));
-    const alpha = alphaOf(style.backgroundColor);
-    if (style.backgroundImage === 'none' && alpha === 0 && edges.length === 0 && !text && style.boxShadow === 'none' && (style.backdropFilter ?? 'none') === 'none') return 'none';
-    const solid = style.backgroundImage === 'none' && alpha === 255 && !text && !(parseFloat(style.opacity) < 1) && edges.every((side) => borderSolid(style, side));
+    const ground = clipOf(style) !== 'text';
+    const alpha = ground ? alphaOf(style.backgroundColor) : 0;
+    const image = ground && style.backgroundImage !== 'none';
+    if (!image && alpha === 0 && edges.length === 0 && !text && style.boxShadow === 'none' && (style.backdropFilter ?? 'none') === 'none') return 'none';
+    const solid = !image && alpha === 255 && paintsWhole(style) && !text && !(parseFloat(style.opacity) < 1) && edges.every((side) => borderSolid(style, side));
     return solid ? 'opaque' : 'partial';
   };
   const PART_ATTR = `data-${args.styleId}-part`;
@@ -1910,6 +1930,18 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       return lines;
     };
     const hiddenAt = (x: number, y: number): boolean => coversAt(x, y, el, asName).some((cover) => cover.state === 'hidden');
+    const fills = (cover: Cover): boolean => {
+      const by = cover.by;
+      if (!(by instanceof HTMLElement) || MEDIA.has(by.tagName.toLowerCase())) return false;
+      const style = cover.layer === undefined ? styleOf(by) : layerStyle(by, cover.layer);
+      if (style.display === 'inline' || style.backgroundImage !== 'none' || alphaOf(style.backgroundColor) !== 255 || !fillsPadding(style)) return false;
+      if (cover.layer !== undefined && style.clipPath !== '' && style.clipPath !== 'none') return false;
+      for (let a: Element | null = by; a !== null && !a.contains(el); a = a.parentElement) {
+        const shape = styleOf(a).clipPath;
+        if (shape !== '' && shape !== 'none') return false;
+      }
+      return true;
+    };
     const asWide = (x: number, y: number, left: number, right: number): boolean => {
       const width = right - left;
       let run = 1;
@@ -1923,7 +1955,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       if (first.state !== 'hidden') return first;
       const fifth = (bottom - top) / 5;
       const hides = found.find((cover) => cover.state === 'hidden' && liesOver(cover, x, top + fifth, el, asName) && liesOver(cover, x, bottom - fifth, el, asName));
-      let sure = hides !== undefined && !(hides.by instanceof SVGElement) && !MEDIA.has((hides.by as Element).tagName.toLowerCase()) ? hides : null;
+      let sure = hides !== undefined && fills(hides) ? hides : null;
       if (sure === null) {
         const heights: number[] = [];
         for (let h = top + fifth; h < bottom - fifth; h += 0.5) heights.push(h);
