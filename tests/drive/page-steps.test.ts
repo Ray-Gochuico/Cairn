@@ -1729,6 +1729,76 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       }
     }, 90_000);
 
+    it('cannot be sure of words under any picture: an input of type image, a picture given as content, a background or border image, a layer that shows one, or an SVG shape filled with a gradient; reads the same box\'s own solid colour under its picture as hiding them, and finds words beside a picture or on one that is their ground', async () => {
+      const svg = (inner: string, w = 460) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='${w}' height='40'>${inner}</svg>`)}`;
+      const full = svg("<rect width='460' height='40' fill='#1d4ed8'/>");
+      const half = svg("<rect width='230' height='40' fill='#1d4ed8'/>");
+      const small = svg("<rect width='160' height='40' fill='#1d4ed8'/>", 160);
+      const url = (src: string) => `url(&quot;${src}&quot;)`;
+      const at = 'position:absolute;left:0;top:0;width:460px;height:40px';
+      const aside = 'position:absolute;left:300px;top:0;width:160px;height:40px';
+      const row = (words: string, cover: string, right: boolean, own = '') =>
+        `<div style="position:relative;width:460px;height:40px;margin:4px 0;isolation:isolate"><p${own} style="margin:0;line-height:40px;white-space:nowrap${right ? ';text-align:right' : ''}">${words}</p>${cover}</div>`;
+      const css = `<style>
+        .lay::before{position:absolute;left:0;top:0;width:460px;height:40px;display:block}
+        .side::before{position:absolute;left:300px;top:0;width:160px;height:40px;display:block}
+        .u::before{content:url("${full}")} .us::before{content:url("${small}")}
+        .b::before{content:"";background-image:url("${full}")} .bs::before{content:"";background-image:url("${small}")}
+        .uc::before{content:url("${half}");background:#fff} .bc::before{content:"";background:#fff url("${half}") no-repeat}
+        .ground{position:relative} .ground::before{content:"";position:absolute;inset:0;z-index:-1;background-image:url("${full}")}
+      </style>`;
+      const layer = 'a layer that <div> draws with ::before';
+      const unsure: Array<[string, string, string]> = [
+        ['Alpha image input over', `<input type="image" alt="" src="${full}" style="${at}">`, 'button'],
+        ['Bravo content picture over', `<div style="${at};content:${url(full)}"></div>`, '<div>'],
+        ['Charlie background picture over', `<div style="${at};background-image:${url(full)}"></div>`, '<div>'],
+        ['Delta background gradient over', `<div style="${at};background-image:linear-gradient(#1d4ed8,#1d4ed8)"></div>`, '<div>'],
+        ['Echo layer content picture over', `<div class="lay u" style="${at}"></div>`, layer],
+        ['Foxtrot layer background picture over', `<div class="lay b" style="${at}"></div>`, layer],
+        ['Golf border image over', `<div style="${at};box-sizing:border-box;border:solid transparent;border-width:20px 230px;border-image:${url(full)} 50% stretch"></div>`, '<div>'],
+        ['Hotel filled border image over', `<div style="${at};border-image:${url(full)} 0 fill"></div>`, '<div>'],
+        ['India border image band over', `<div style="${at};border-image:${url(full)} 50% / 20px 230px stretch"></div>`, '<div>'],
+        ['Juliet gradient shape over', `<svg style="${at}" width="460" height="40"><defs><linearGradient id="k7g"><stop offset="0" stop-color="#1d4ed8"/><stop offset="1" stop-color="#1d4ed8"/></linearGradient></defs><rect width="460" height="40" fill="url(#k7g)"/></svg>`, '<rect>'],
+      ];
+      const covered: Array<[string, string, string]> = [
+        ['Kilo picture on its own colour', `<div style="${at};background:#fff ${url(half)} no-repeat"></div>`, '<div>'],
+        ['Lima gradient on its own colour', `<div style="${at};background:#fff linear-gradient(90deg,#1d4ed8 50%,transparent 50%)"></div>`, '<div>'],
+        ['Mike image input on its own colour', `<input type="image" alt="" src="${half}" style="${at};background:#fff;object-fit:none;object-position:0 0">`, 'button'],
+        ['November content picture on its own colour', `<div style="${at};background:#fff;content:${url(half)}"></div>`, '<div>'],
+        ['Oscar layer picture on its own colour', `<div class="lay uc" style="${at}"></div>`, layer],
+        ['Papa layer background on its own colour', `<div class="lay bc" style="${at}"></div>`, layer],
+      ];
+      const shown: Array<[string, string, string?]> = [
+        ['Quebec image input beside', `<input type="image" alt="" src="${small}" style="${aside}">`],
+        ['Romeo content picture beside', `<div style="${aside};content:${url(small)}"></div>`],
+        ['Sierra background picture beside', `<div style="${aside};background-image:${url(small)}"></div>`],
+        ['Tango layer picture beside', `<div class="side us" style="position:absolute;left:0;top:0;width:0;height:0"></div>`],
+        ['Uniform layer background beside', `<div class="side bs" style="position:absolute;left:0;top:0;width:0;height:0"></div>`],
+        ['Victor words on their ground', `<div style="${at};z-index:-1;background-image:${url(full)}"></div>`],
+        ['Whiskey words over their own layer', '', ' class="ground"'],
+      ];
+      const rows = [
+        ...unsure.map(([words, cover]) => row(words, cover, true)),
+        ...covered.map(([words, cover]) => row(words, cover, true)),
+        ...shown.map(([words, cover, own]) => row(words, cover, false, own)),
+      ];
+      const session = await open(appShell(`${css}<h1>Pictures</h1>${rows.join('')}`), { width: 1024, height: 1100 });
+      await pageNow().waitForFunction(() => Array.from(document.images).every((img) => img.complete) && Array.from(document.querySelectorAll('input[type=image]')).length === 3);
+      await pageNow().waitForTimeout(300);
+      for (const [text, , what] of unsure) {
+        const why = `${what} is drawn over it, and the driver cannot read what it draws there`;
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but the driver cannot be sure a person sees it: ${why}.`);
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${esc(text)}" is still shown in the main area, paragraph "${esc(text)}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(why)}\\.$`));
+      }
+      for (const [text, , what] of covered) {
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but a person cannot see it: it is covered by ${what}.`);
+        expect(passed(await step(session, `expect-no-text "${text}"`)), text).toBe(`"${text}" is not shown in the whole page; it is present but not visible: it is covered by ${what} (paragraph "${text}")`);
+      }
+      for (const [text] of shown) {
+        expect(passed(await step(session, `expect-text "${text}"`)), text).toBe(`found "${text}" in the main area, paragraph "${text}"`);
+      }
+    }, 120_000);
+
     it('reads a box, an SVG shape or a layer at 0% opacity, its own or that of a box around it, as no cover at all', async () => {
       const row = (words: string, cover: string) => `<div style="position:relative;width:420px;height:40px;margin:8px 0"><p style="margin:0;line-height:40px">${words}</p>${cover}</div>`;
       const at = 'position:absolute;left:0;top:0;width:420px;height:40px';

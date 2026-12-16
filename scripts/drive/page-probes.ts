@@ -1166,9 +1166,10 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     a: 'link', button: 'button', p: 'paragraph', li: 'listitem', td: 'cell', th: 'columnheader', label: 'label', table: 'table', nav: 'navigation',
     h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', h5: 'heading', h6: 'heading', select: 'combobox', textarea: 'textbox', input: 'textbox', img: 'img',
   };
+  const INPUT_ROLES: Record<string, string> = { image: 'button', button: 'button', submit: 'button', reset: 'button', checkbox: 'checkbox', radio: 'radio' };
   const describe = (el: Element, text?: string): string => {
     const tag = el.tagName.toLowerCase();
-    const role = el.getAttribute('role') ?? implicit[tag] ?? `<${tag}>`;
+    const role = el.getAttribute('role') ?? (el instanceof HTMLInputElement ? INPUT_ROLES[el.type] : undefined) ?? implicit[tag] ?? `<${tag}>`;
     const name = text ?? (norm(el.getAttribute('aria-label')) || norm((el as HTMLElement).innerText ?? el.textContent));
     return name !== '' ? `${role} "${clip(name)}"` : role;
   };
@@ -1569,7 +1570,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   const SHAPE_TEXT = new Set(['text', 'tspan', 'textpath', 'use']);
   const fillOf = (paint: string, opacity: string): Paint => {
     if (paint === '' || paint === 'none') return 'none';
-    if (paint.includes('url(')) return 'partial';
+    if (paint.includes('url(')) return 'unread';
     const alpha = alphaOf(paint);
     const amount = parseFloat(opacity);
     if (alpha === 0 || amount === 0) return 'none';
@@ -1581,17 +1582,109 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (tag === 'image') return 'unread';
     const parts = [fillOf(style.fill, style.fillOpacity), fillOf(style.stroke, style.strokeOpacity)].filter((part) => part !== 'none');
     if (parts.length === 0) return 'none';
+    if (parts.includes('unread')) return 'unread';
     return SHAPE_TEXT.has(tag) || parts.includes('partial') ? 'partial' : 'opaque';
   };
   const MEDIA = new Set(['img', 'video', 'canvas']);
   const FRAMES = new Set(['iframe', 'frame', 'embed', 'object']);
+  const PICTURE_CALLS = new Set([
+    'url',
+    'image',
+    'image-set',
+    '-webkit-image-set',
+    'cross-fade',
+    '-webkit-cross-fade',
+    'element',
+    'paint',
+    'linear-gradient',
+    'radial-gradient',
+    'conic-gradient',
+    'repeating-linear-gradient',
+    'repeating-radial-gradient',
+    'repeating-conic-gradient',
+    '-webkit-linear-gradient',
+    '-webkit-radial-gradient',
+    '-webkit-repeating-linear-gradient',
+    '-webkit-repeating-radial-gradient',
+    '-webkit-gradient',
+  ]);
+  const topLevel = (value: string): string[] => {
+    const parts: string[] = [];
+    let depth = 0;
+    let quote = '';
+    let start = 0;
+    for (let i = 0; i < value.length; i += 1) {
+      const c = value[i];
+      if (quote !== '') {
+        if (c === '\\') i += 1;
+        else if (c === quote) quote = '';
+      } else if (c === '"' || c === "'") quote = c;
+      else if (c === '(') depth += 1;
+      else if (c === ')') depth -= 1;
+      else if (c === ',' && depth === 0) {
+        parts.push(value.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    parts.push(value.slice(start).trim());
+    return parts;
+  };
+  const pictured = (value: string | undefined): boolean => topLevel(value ?? 'none').some((part) => part !== '' && part !== 'none');
+  const contentOf = (value: string): { text: boolean; picture: boolean } => {
+    let text = false;
+    let picture = false;
+    let i = 0;
+    while (i < value.length) {
+      const c = value[i];
+      if (c === '/') break;
+      if (c === '"' || c === "'") {
+        let j = i + 1;
+        let said = '';
+        while (j < value.length && value[j] !== c) {
+          if (value[j] === '\\') j += 1;
+          said += value[j] ?? '';
+          j += 1;
+        }
+        if (said.trim() !== '') text = true;
+        i = j + 1;
+        continue;
+      }
+      const word = /^[\w-]+/.exec(value.slice(i))?.[0] ?? '';
+      if (word === '') {
+        i += 1;
+        continue;
+      }
+      let j = i + word.length;
+      if (value[j] === '(') {
+        let depth = 0;
+        let quote = '';
+        for (; j < value.length; j += 1) {
+          const d = value[j];
+          if (quote !== '') {
+            if (d === '\\') j += 1;
+            else if (d === quote) quote = '';
+          } else if (d === '"' || d === "'") quote = d;
+          else if (d === '(') depth += 1;
+          else if (d === ')') {
+            depth -= 1;
+            if (depth === 0) break;
+          }
+        }
+        j += 1;
+        if (PICTURE_CALLS.has(word.toLowerCase())) picture = true;
+        else text = true;
+      } else if (/^(open|close)-quote$/i.test(word)) text = true;
+      i = j;
+    }
+    return { text, picture };
+  };
   const paintAt = (el: Element, x: number, y: number): Paint => {
     const tag = el.tagName.toLowerCase();
     const style = styleOf(el);
     if (el instanceof SVGElement && tag !== 'svg' && tag !== 'foreignobject') return shapePaint(el, style);
     const box = boxPaint(el, style, x, y);
     if (box === 'opaque') return box;
-    if (FRAMES.has(tag) || MEDIA.has(tag)) return 'unread';
+    if (FRAMES.has(tag) || MEDIA.has(tag) || (el instanceof HTMLInputElement && el.type === 'image') || contentOf(style.content).picture) return 'unread';
     return box;
   };
   const clipOf = (style: CSSStyleDeclaration): string => {
@@ -1606,22 +1699,51 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   };
   const paintsWhole = (style: CSSStyleDeclaration): boolean =>
     clipOf(style) === 'border-box' || (fillsPadding(style) && SIDES.every((side) => parseFloat(style.getPropertyValue(`border-${side}-width`)) === 0 || borderShows(style, side)));
+  const KNOWN_CLIPS = ['border-box', 'padding-box', 'content-box', 'text'];
+  const clipsOf = (style: CSSStyleDeclaration): string[] => {
+    const s = style as CSSStyleDeclaration & { webkitBackgroundClip?: string };
+    const plain = topLevel(s.backgroundClip ?? '');
+    const webkit = topLevel(s.webkitBackgroundClip ?? '');
+    return plain.map((clip, i) => (webkit[i % webkit.length] === 'text' ? 'text' : clip || 'border-box'));
+  };
+  const frameOf = (style: CSSStyleDeclaration, r: DOMRect): Record<(typeof SIDES)[number], number> => {
+    const given = style.borderImageWidth.trim().split(/\s+/);
+    const at = [given[0], given[1] ?? given[0], given[2] ?? given[0], given[3] ?? given[1] ?? given[0]];
+    const band = { top: 0, right: 0, bottom: 0, left: 0 };
+    SIDES.forEach((side, i) => {
+      const value = at[i] ?? '1';
+      const across = side === 'top' || side === 'bottom' ? r.height : r.width;
+      band[side] = /^[\d.]+$/.test(value)
+        ? parseFloat(value) * parseFloat(style.getPropertyValue(`border-${side}-width`))
+        : value.endsWith('px')
+          ? parseFloat(value)
+          : value.endsWith('%')
+            ? (parseFloat(value) / 100) * across
+            : Infinity;
+    });
+    return band;
+  };
   const boxPaint = (el: Element, style: CSSStyleDeclaration, x: number, y: number): Paint => {
     const r = el.getBoundingClientRect();
     const width = (side: (typeof SIDES)[number]) => parseFloat(style.getPropertyValue(`border-${side}-width`));
     const inset = (side: (typeof SIDES)[number]) => width(side) + parseFloat(style.getPropertyValue(`padding-${side}`));
     const from = { top: y - r.top, right: r.right - x, bottom: r.bottom - y, left: x - r.left };
     const inBand = SIDES.filter((side) => from[side] < width(side));
+    const paints = (clip: string): boolean =>
+      clip === 'border-box' || (clip === 'padding-box' && inBand.length === 0) || (clip === 'content-box' && SIDES.every((side) => from[side] >= inset(side))) || !KNOWN_CLIPS.includes(clip);
+    const clip = clipOf(style);
+    const painted = paints(clip);
+    const alpha = painted ? alphaOf(style.backgroundColor) : 0;
+    const solid = alpha === 255 && KNOWN_CLIPS.includes(clip);
+    const framed = pictured(style.borderImageSource) && (/\bfill\b/.test(style.borderImageSlice) || SIDES.some((side) => from[side] < frameOf(style, r)[side]));
+    if (framed) return solid ? 'opaque' : 'unread';
     const edges = inBand.filter((side) => borderShows(style, side));
     if (edges.length > 0) return edges.every((side) => borderSolid(style, side)) ? 'opaque' : 'partial';
-    const clip = clipOf(style);
-    const known = ['border-box', 'padding-box', 'content-box', 'text'].includes(clip);
-    const painted =
-      clip === 'border-box' || (clip === 'padding-box' && inBand.length === 0) || (clip === 'content-box' && SIDES.every((side) => from[side] >= inset(side))) || !known;
-    const alpha = painted ? alphaOf(style.backgroundColor) : 0;
-    const image = painted && style.backgroundImage !== 'none';
-    if (alpha === 255 && !image && known) return 'opaque';
-    if (image || alpha > 0 || (style.backdropFilter ?? 'none') !== 'none') return 'partial';
+    if (solid) return 'opaque';
+    const clips = clipsOf(style);
+    const image = topLevel(style.backgroundImage).some((layer, i) => layer !== '' && layer !== 'none' && paints(clips[i % clips.length] ?? 'border-box'));
+    if (image) return 'unread';
+    if (alpha > 0 || (style.backdropFilter ?? 'none') !== 'none') return 'partial';
     return 'none';
   };
   const layerStyles = new Map<string, CSSStyleDeclaration>();
@@ -1647,14 +1769,20 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (!hasLayer(el, which)) return 'none';
     const style = layerStyle(el, which);
     if (style.visibility !== 'visible' || parseFloat(style.opacity) === 0) return 'none';
-    const text = !/^"\s*"$/.test(style.content);
+    const content = contentOf(style.content);
     const edges = SIDES.filter((side) => borderShows(style, side));
     const ground = clipOf(style) !== 'text';
     const alpha = ground ? alphaOf(style.backgroundColor) : 0;
-    const image = ground && style.backgroundImage !== 'none';
-    if (!image && alpha === 0 && edges.length === 0 && !text && style.boxShadow === 'none' && (style.backdropFilter ?? 'none') === 'none') return 'none';
-    const solid = !image && alpha === 255 && paintsWhole(style) && !text && !(parseFloat(style.opacity) < 1) && edges.every((side) => borderSolid(style, side));
-    return solid ? 'opaque' : 'partial';
+    const framed = pictured(style.borderImageSource);
+    const picture = (ground && pictured(style.backgroundImage)) || content.picture || framed;
+    if (!picture && alpha === 0 && edges.length === 0 && !content.text && style.boxShadow === 'none' && (style.backdropFilter ?? 'none') === 'none') return 'none';
+    const solid =
+      alpha === 255 &&
+      !content.text &&
+      !(parseFloat(style.opacity) < 1) &&
+      (framed ? clipOf(style) === 'border-box' : paintsWhole(style) && edges.every((side) => borderSolid(style, side)));
+    if (solid) return 'opaque';
+    return picture ? 'unread' : 'partial';
   };
   const PART_ATTR = `data-${args.styleId}-part`;
   const partAt = (el: Element, part: 'own' | 'before' | 'after', x: number, y: number, over: Element | null): boolean => {
@@ -1714,6 +1842,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       if (!partAt(target, which === '::after' ? 'after' : 'before', x, y, null)) continue;
       const effect = effectOf(style);
       if (effect !== null) return { state: 'unsure', by: target, layer: which, effect };
+      if (paint === 'unread') return { state: 'unsure', by: target, layer: which, unread: true };
       return { state: paint === 'opaque' ? 'hidden' : 'unsure', by: target, layer: which };
     }
     return CLEAR;
@@ -2018,9 +2147,9 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     const hiddenAt = (x: number, y: number): boolean => coversAt(x, y, el, asName).some((cover) => cover.state === 'hidden');
     const fills = (cover: Cover): boolean => {
       const by = cover.by;
-      if (!(by instanceof HTMLElement) || MEDIA.has(by.tagName.toLowerCase())) return false;
+      if (!(by instanceof HTMLElement) || MEDIA.has(by.tagName.toLowerCase()) || (by instanceof HTMLInputElement && by.type === 'image')) return false;
       const style = cover.layer === undefined ? styleOf(by) : layerStyle(by, cover.layer);
-      if (style.display === 'inline' || style.backgroundImage !== 'none' || alphaOf(style.backgroundColor) !== 255 || !fillsPadding(style)) return false;
+      if (style.display === 'inline' || alphaOf(style.backgroundColor) !== 255 || !fillsPadding(style)) return false;
       if (cover.layer !== undefined && style.clipPath !== '' && style.clipPath !== 'none') return false;
       for (let a: Element | null = by; a !== null && !a.contains(el); a = a.parentElement) {
         const shape = styleOf(a).clipPath;
