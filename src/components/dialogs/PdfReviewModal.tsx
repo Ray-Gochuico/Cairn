@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, type RefObject } from 'react';
 import {
   Dialog,
   EntryDialogContent,
@@ -33,6 +33,7 @@ interface PdfReviewModalProps {
    *  the X and Escape) until the promise it returns settles: the importer
    *  archives the PDF and moves its queue on there (v1.8.0 W4, PG-4). */
   onSaved: (insertedCount: number, fileBytes: Uint8Array) => void | Promise<void>;
+  returnFocusTo?: RefObject<HTMLElement | null>;
 }
 
 interface EditableRow {
@@ -78,6 +79,7 @@ export function PdfReviewModal({
   existing,
   onClose,
   onSaved,
+  returnFocusTo,
 }: PdfReviewModalProps) {
   // Store hooks — used for rendering option lists (reactive so selects stay current)
   const categories = useCategoriesStore((s) => s.categories);
@@ -93,6 +95,7 @@ export function PdfReviewModal({
   // fires no input event, so the dialog is told.
   const [rowsEdited, setRowsEdited] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savedRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   // One-shot row initialisation on mount. We await every store load so we read
@@ -208,6 +211,7 @@ export function PdfReviewModal({
   }
 
   const handleSave = async () => {
+    if (saving) return;
     setSaving(true);
     setError(null);
     let savedCount: number;
@@ -249,6 +253,7 @@ export function PdfReviewModal({
       setSaving(false);
       return;
     }
+    savedRef.current = true;
     // The rows are written. Stay locked until the caller is done with them
     // (the importer archives the PDF, then moves its queue on), so Save,
     // Cancel, the X and Escape cannot come back in between (PG-4).
@@ -293,6 +298,11 @@ export function PdfReviewModal({
         // Mid-save, Escape neither closes the review nor asks (PG-4).
         onEscapeKeyDown={(e) => {
           if (saving) e.preventDefault();
+        }}
+        onCloseAutoFocus={(e) => {
+          if (!savedRef.current || document.activeElement !== document.body) return;
+          e.preventDefault();
+          returnFocusTo?.current?.focus();
         }}
       >
         <DialogHeader className="px-6 py-4 border-b text-left">
@@ -549,7 +559,9 @@ export function PdfReviewModal({
             <Button
               type="button"
               onClick={handleSave}
-              disabled={saving || includedCount === 0}
+              disabled={!saving && includedCount === 0}
+              aria-disabled={saving || undefined}
+              className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
             >
               {saving ? 'Saving…' : 'Save'}
             </Button>

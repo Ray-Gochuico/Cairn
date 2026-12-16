@@ -78,6 +78,7 @@ export default function TransactionsSectionImporter({
   archiveWaitMs = ARCHIVE_WAIT_MS,
 }: Props = {}) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const dropZoneRef = useRef<HTMLDivElement>(null);
   const [queue, setQueue] = useState<PendingImport[]>([]);
   const [errors, setErrors] = useState<BatchImportError[]>([]);
   // totalRef tracks the size of the current batch for the optional
@@ -278,6 +279,7 @@ export default function TransactionsSectionImporter({
   return (
     <div className="space-y-3">
       <div
+        ref={dropZoneRef}
         role="button"
         tabIndex={0}
         aria-label="Import transactions: drop PDFs or CSVs here, or browse"
@@ -351,6 +353,7 @@ export default function TransactionsSectionImporter({
           filename={current.filename}
           fileBytes={current.fileBytes}
           existing={transactions}
+          returnFocusTo={dropZoneRef}
           onClose={() => advancePast(current)}
           onSaved={async (_insertedCount, fileBytes) => {
             // The review stays locked until this settles (PG-4). The rows

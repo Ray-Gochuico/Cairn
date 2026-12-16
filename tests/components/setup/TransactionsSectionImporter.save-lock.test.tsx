@@ -152,7 +152,7 @@ describe('PDF review: locked from Save until the importer is done with the PDF (
     await waitFor(() => expect(h.archives).toHaveLength(1));
     // a.pdf's rows are written and its archive is still running.
     expect(screen.getByDisplayValue('ALPHA MART')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^Sav/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Sav/ })).toHaveAttribute('aria-disabled', 'true');
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
     await act(async () => { h.archives[0](); });
     expect(await screen.findByDisplayValue('BRAVO CAFE', {}, REVIEW_OPENS)).toBeInTheDocument();
