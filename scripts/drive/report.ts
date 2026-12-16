@@ -31,6 +31,19 @@ export interface ConsoleCounts {
   file: string | null;
 }
 
+export interface HeldRequest {
+  address: string;
+  heldAt: number;
+  end: 'held' | 'released' | 'given up' | 'left behind' | 'released when the run ended';
+  endedAt: number | null;
+}
+
+export interface HoldsRecord {
+  texts: string[];
+  requests: HeldRequest[];
+  endedWithRun: boolean;
+}
+
 export type RunResult = 'running' | 'passed' | 'failed' | 'did not start' | 'did not finish' | 'driver error';
 
 export interface RunRecord {
@@ -48,6 +61,7 @@ export interface RunRecord {
   console: ConsoleCounts | null;
   load: string | null;
   network: NetworkSummary | null;
+  holds?: HoldsRecord | null;
   startedAt: string;
   tookSeconds: number | null;
   keepGoing: boolean;
@@ -147,6 +161,27 @@ function consoleText(counts: ConsoleCounts | null): string {
   return `${page}${errors} and ${plural(counts.warnings, 'warning')}, ${noise}${file}`;
 }
 
+function heldText(request: HeldRequest): string {
+  const ended =
+    request.end === 'released'
+      ? `released at step ${request.endedAt}`
+      : request.end === 'given up'
+        ? `the page gave up on it at step ${request.endedAt}`
+        : request.end === 'left behind'
+          ? `left behind when the page loaded again at step ${request.endedAt}`
+          : request.end === 'released when the run ended'
+            ? 'released when the run ended'
+            : 'still held';
+  return `${request.address} (held at step ${request.heldAt}, ${ended})`;
+}
+
+function holdsText(holds: HoldsRecord): string {
+  const texts = holds.texts.map((text) => `"${text}"`).join(' or ');
+  const held = holds.requests.length === 0 ? `the holds on ${texts} held nothing` : holds.requests.map(heldText).join('; ');
+  const ended = holds.endedWithRun ? '; the run ended with a hold on, and the driver released it then' : '';
+  return escapeHtml(`${held}${ended}`);
+}
+
 export function recordFiles(record: RunRecord, transcript: readonly string[]): Array<[string, string]> {
   return [
     [TRANSCRIPT_FILE, `${transcript.join('\n')}\n`],
@@ -217,6 +252,7 @@ export function reportHtml(record: RunRecord): string {
     ['Console', consoleText(record.console)],
     ['Network', escapeHtml(record.network ? networkLine(record.network) : 'not recorded')],
   ];
+  if (record.holds) facts.push(['Held requests', holdsText(record.holds)]);
   if (record.compareWith) facts.push(['Compared with', `${escapeHtml(record.compareWith)} (<a href="${COMPARE_FILE}">side by side</a>)`]);
   const sources = sourcesOf(record);
   const files = sources.filter((source) => source !== 'command line');

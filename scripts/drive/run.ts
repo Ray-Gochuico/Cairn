@@ -555,6 +555,15 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       say(`${'console'.padEnd(STATUS_WIDTH)} ${summary.text}, saved ${shown(path.join(out, CONSOLE_FILE))}`);
       record.network = session.networkSummary();
       say(`${'network'.padEnd(STATUS_WIDTH)} ${networkLine(record.network)}`);
+      const ended = await session.endHolds().catch(() => null);
+      if (ended !== null) {
+        const texts = ended.texts.map((text) => `"${text}"`).join(' or ');
+        const count = ended.released.length;
+        const what = count > 0 ? `let ${count} held ${count === 1 ? 'request' : 'requests'} go (${ended.released.join(', ')}) and ended it` : 'ended it; nothing was held then';
+        say(`${'hold'.padEnd(STATUS_WIDTH)} the run ended with a hold on ${texts}, so the driver ${what}`);
+      }
+      const holds = session.holdsRecord();
+      if (holds !== null) record.holds = holds;
     }
     const closing = session !== null ? session.close().catch(() => null) : Promise.resolve(null);
     const waited = new AbortController();

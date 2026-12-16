@@ -1,4 +1,4 @@
-import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type ElementHandle, type Locator, type Page } from '@playwright/test';
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type ElementHandle, type Locator, type Page, type Request, type Route } from '@playwright/test';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Profile } from './args';
@@ -64,6 +64,7 @@ import { DEV_STAMP_PATH } from '../dev-servers';
 import { BLOCKED_BY_DRIVER, outsideMatcher, outsideSocket, type NetworkSummary } from './network';
 import { DriveEnvironmentError } from './server';
 import { oneValue, rowsDifference, sameValue, showExpected, showValue, type Row } from './db-checks';
+import type { HeldRequest, HoldsRecord } from './report';
 import { formatRows, queryCopy, readSavedDatabase, type SaveMarks } from './shim-db';
 import { MARKS_KEY, MARKS_VERSION } from './shim-hooks/marks';
 import { collapseChoices, snapshotLinesWith } from './snapshot-text';
@@ -211,6 +212,15 @@ function settled(): boolean {
   const root = document.getElementById('root');
   return !!root && root.childElementCount > 0 && !document.querySelector('[role="status"][aria-label="Loading page"]');
 }
+
+function rootText(): string | null {
+  const root = document.getElementById('root');
+  return root === null ? null : root.innerText;
+}
+
+class PageNotSettled extends Error {}
+
+const OWN_REQUESTS = '/scripts/drive/shim-hooks/';
 
 function appRootState(): 'ready' | 'loading' | 'empty' | 'missing' {
   const root = document.getElementById('root');
@@ -503,7 +513,18 @@ export class Session {
   private page: Page | null = null;
   private loaded = false;
   private readonly consoleEntries: ConsoleEntry[] = [];
-  private readonly inflight = new Set<unknown>();
+  private readonly inflight = new Set<Request>();
+  private restless = '';
+  private holds: string[] = [];
+  private readonly holdTexts: string[] = [];
+  private readonly held = new Map<Request, { route: Route; entry: HeldRequest }>();
+  private readonly heldLog: HeldRequest[] = [];
+  private holdStart = 0;
+  private ownMatched: string[] = [];
+  private holdRoute: { matcher: (url: URL) => boolean; handler: (route: Route) => Promise<void> } | null = null;
+  private endedWithRun = false;
+  private stepIndex = 0;
+  private textBefore: string | null = null;
   private readonly dbResults = new Map<string, { step: number; name: string | undefined; sql: string; rows: Row[] }>();
   private readonly outside = new Map<string, { count: number; sockets: number }>();
   private focus: { locator: Locator; label: string } | null = null;
@@ -544,9 +565,25 @@ export class Session {
     const origin = new URL(this.options.baseUrl).origin;
     page.on('request', (request) => {
       if (new URL(request.url()).origin === origin) this.inflight.add(request);
+      if (request.isNavigationRequest() && this.held.size > 0) {
+        let main = false;
+        try {
+          main = request.frame() === page.mainFrame();
+        } catch {
+          main = false;
+        }
+        if (main) this.leaveHeld(request);
+      }
     });
     page.on('requestfinished', (request) => this.inflight.delete(request));
-    page.on('requestfailed', (request) => this.inflight.delete(request));
+    page.on('requestfailed', (request) => {
+      this.inflight.delete(request);
+      const item = this.held.get(request);
+      if (item === undefined) return;
+      this.held.delete(request);
+      item.entry.end = 'given up';
+      item.entry.endedAt = this.stepIndex;
+    });
     page.on('console', (message) => {
       const type = message.type();
       if (type !== 'error' && type !== 'warning') return;
@@ -664,25 +701,73 @@ export class Session {
   }
 
   private async settle(timeoutMs: number): Promise<boolean> {
+    if (this.holds.length > 0) return this.settleHeld(timeoutMs);
+    this.restless = 'its app root was empty or showed the loading skeleton until the time ran out';
     await this.p.waitForFunction(settled, undefined, { timeout: timeoutMs, polling: POLL_MS });
     return this.quiet(Math.min(timeoutMs, QUIET_CAP_MS));
+  }
+
+  private async settleHeld(timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    this.restless = 'its app root was empty until the time ran out';
+    for (;;) {
+      const root = await this.p.evaluate(appRootState).catch(() => 'missing' as const);
+      if (root === 'ready' || root === 'loading' || (this.held.size > 0 && this.busy() === 0)) break;
+      if (Date.now() >= deadline) throw new PageNotSettled();
+      await this.p.waitForTimeout(POLL_MS);
+    }
+    return this.quiet(Math.max(Math.min(timeoutMs, QUIET_CAP_MS), deadline - Date.now()));
+  }
+
+  private busy(): number {
+    let count = 0;
+    for (const request of this.inflight) if (!this.held.has(request)) count += 1;
+    return count;
+  }
+
+  private waitingOn(): string[] {
+    const open: string[] = [];
+    for (const request of this.inflight) if (!this.held.has(request)) open.push(addressOf(request.url()));
+    return open;
   }
 
   private async quiet(capMs: number): Promise<boolean> {
     const deadline = Date.now() + capMs;
     let seen = -1;
     let quietSince = Date.now();
+    let changedAt = -Infinity;
+    let waitedAt = -Infinity;
+    let waiting: string[] = [];
     while (Date.now() < deadline) {
       const now = await this.p.evaluate(mutationsSoFar, MUTATIONS).catch(() => -1);
-      if (now !== seen || this.inflight.size > 0) {
+      const open = this.waitingOn();
+      const at = Date.now();
+      if (seen !== -1 && now !== seen) changedAt = at;
+      if (open.length > 0) {
+        waitedAt = at;
+        waiting = open;
+      }
+      if (now !== seen || open.length > 0) {
         seen = now;
-        quietSince = Date.now();
-      } else if (Date.now() - quietSince >= QUIET_MS) {
+        quietSince = at;
+      } else if (at - quietSince >= QUIET_MS) {
+        this.restless = '';
         return true;
       }
       await this.p.waitForTimeout(POLL_MS);
     }
+    const end = Date.now();
+    const reasons: string[] = [];
+    if (end - changedAt <= QUIET_MS + POLL_MS) reasons.push('it kept changing');
+    if (end - waitedAt <= QUIET_MS + POLL_MS) reasons.push(`the driver had not seen ${plural(waiting.length, 'request')} to the dev server end: ${waiting.join(', ')}`);
+    this.restless = reasons.length > 0 ? reasons.join(', and ') : `the time ran out before it had been still for ${QUIET_MS} ms`;
     return false;
+  }
+
+  private unsettledWhy(root: 'ready' | 'loading' | 'empty' | 'missing'): string {
+    if (root === 'missing') return 'the page has no app root';
+    if (root === 'loading' && this.holds.length === 0) return 'it still shows the loading skeleton';
+    return this.restless;
   }
 
   private async afterAction(): Promise<After> {
@@ -690,9 +775,145 @@ export class Session {
     const calm = await this.settle(timeoutMs).catch(() => false);
     const root = await this.p.evaluate(appRootState).catch(() => 'missing' as const);
     if (root === 'empty') return { blank: true, note: '' };
-    if (calm) return { blank: false, note: '' };
-    const why = root === 'loading' ? 'it still shows the loading skeleton' : 'it kept changing';
-    return { blank: false, note: `; the page did not settle within ${seconds(timeoutMs)} after this step (${why})` };
+    const hold = await this.holdNote();
+    if (calm) return { blank: false, note: hold };
+    return { blank: false, note: `; the page did not settle within ${seconds(timeoutMs)} after this step (${this.unsettledWhy(root)})${hold}` };
+  }
+
+  heldNow(): string[] {
+    return [...this.held.values()].map((item) => item.entry.address);
+  }
+
+  private async holdNote(): Promise<string> {
+    if (this.holds.length === 0) return '';
+    const now = this.heldNow();
+    const heldText = now.length > 0 ? `held ${plural(now.length, 'request')} (${now.join(', ')})` : this.heldLog.length > this.holdStart ? 'nothing held now' : 'nothing held yet';
+    const root = await this.p.evaluate(appRootState).catch(() => 'missing' as const);
+    if (root === 'loading') return `; ${heldText}; the page shows its loading screen`;
+    if (root === 'missing') return `; ${heldText}; the page has no app root`;
+    if (root === 'empty') return `; ${heldText}; the app root holds nothing`;
+    const same = now.length > 0 && this.textBefore !== null && (await this.p.evaluate(rootText).catch(() => null)) === this.textBefore;
+    return `; ${heldText}; the page shows no loading screen${same ? ' (the app kept the page it had)' : ''}`;
+  }
+
+  private heldSentence(): string {
+    const now = this.heldNow();
+    if (now.length > 0) return ` ${plural(now.length, 'request')} ${now.length === 1 ? 'is' : 'are'} held (${now.join(', ')}).`;
+    return this.heldLog.length > this.holdStart ? ' A hold is on, but nothing is held now.' : ' A hold is on, but nothing is held yet.';
+  }
+
+  private leaveHeld(navigation: Request): void {
+    for (const [request, item] of [...this.held]) {
+      if (request === navigation) continue;
+      this.held.delete(request);
+      item.entry.end = 'left behind';
+      item.entry.endedAt = this.stepIndex;
+    }
+  }
+
+  private async onHoldRoute(route: Route): Promise<void> {
+    const request = route.request();
+    const url = new URL(request.url());
+    const address = `${url.pathname}${url.search}`;
+    if (!this.holds.some((text) => address.includes(text))) {
+      await route.fallback().catch(() => undefined);
+      return;
+    }
+    if (url.pathname === DEV_STAMP_PATH || url.pathname.startsWith(OWN_REQUESTS)) {
+      if (!this.ownMatched.includes(address)) this.ownMatched.push(address);
+      await route.fallback().catch(() => undefined);
+      return;
+    }
+    const entry: HeldRequest = { address, heldAt: this.stepIndex, end: 'held', endedAt: null };
+    this.heldLog.push(entry);
+    this.held.set(request, { route, entry });
+  }
+
+  private async letHeldGo(end: 'released' | 'released when the run ended'): Promise<string[]> {
+    const items = [...this.held.values()];
+    this.held.clear();
+    for (const item of items) {
+      item.entry.end = end;
+      item.entry.endedAt = end === 'released' ? this.stepIndex : null;
+    }
+    await Promise.all(items.map((item) => item.route.fallback().catch(() => undefined)));
+    return items.map((item) => item.entry.address);
+  }
+
+  private async unhold(): Promise<void> {
+    this.holds = [];
+    this.ownMatched = [];
+    const hold = this.holdRoute;
+    this.holdRoute = null;
+    if (hold !== null && this.page !== null) await this.page.context().unroute(hold.matcher, hold.handler).catch(() => undefined);
+  }
+
+  private async holdRequests(text: string): Promise<StepOutcome> {
+    if (this.holds.length === 0) {
+      this.holdStart = this.heldLog.length;
+      this.ownMatched = [];
+    }
+    if (!this.holds.includes(text)) this.holds.push(text);
+    if (!this.holdTexts.includes(text)) this.holdTexts.push(text);
+    if (this.holdRoute === null) {
+      const origin = new URL(this.options.baseUrl).origin;
+      const hold = { matcher: (url: URL) => url.origin === origin, handler: (route: Route) => this.onHoldRoute(route) };
+      this.holdRoute = hold;
+      await this.p.context().route(hold.matcher, hold.handler);
+    }
+    const now = this.heldNow();
+    const already = now.length > 0 ? `; ${plural(now.length, 'request')} ${now.length === 1 ? 'is' : 'are'} held now (${now.join(', ')})` : '';
+    return pass(`holding every request the page makes to the dev server whose address holds ${this.holds.map(quote).join(' or ')}, until release-requests or the end of the run${already}`);
+  }
+
+  private async releaseRequests(): Promise<StepOutcome> {
+    if (this.holds.length === 0) {
+      return fail(
+        'release-requests found no hold to end: no hold-requests step came since the run started or since the last release-requests.',
+        'Put hold-requests <part of address> before the step that makes the request.',
+      );
+    }
+    const texts = this.holds;
+    const own = this.ownMatched;
+    const released = await this.letHeldGo('released');
+    await this.unhold();
+    const period = this.heldLog.slice(this.holdStart);
+    if (period.length === 0) {
+      const ownNote = own.length > 0 ? `, apart from the driver's own (${own.join(', ')}), which it never holds` : '';
+      return fail(
+        `hold-requests held nothing: no request the page made had ${texts.map(quote).join(' or ')} in its address${ownNote}.`,
+        'Hold a request before the step that makes it: a module the page has loaded already is not asked for again. Give part of the address as the dev server has it, such as /src/pages/setup/SetupWizard.tsx.',
+      );
+    }
+    const timeoutMs = this.options.timeoutMs;
+    const calm = await this.settle(timeoutMs).catch(() => false);
+    const root = await this.p.evaluate(appRootState).catch(() => 'missing' as const);
+    if (root === 'empty') return this.blank('the held requests were let go');
+    const gaveUp = period.filter((entry) => entry.end === 'given up').map((entry) => entry.address);
+    const left = period.filter((entry) => entry.end === 'left behind').map((entry) => entry.address);
+    const parts = [released.length > 0 ? `released ${plural(released.length, 'held request')} (${released.join(', ')})` : 'released no request'];
+    if (gaveUp.length > 0) parts.push(`the page gave up on ${plural(gaveUp.length, 'held request')} (${gaveUp.join(', ')})`);
+    if (left.length > 0) parts.push(`${plural(left.length, 'held request')} ${left.length === 1 ? 'was' : 'were'} left behind when the page loaded again (${left.join(', ')})`);
+    parts.push(
+      calm
+        ? `the page settled at ${this.where()}`
+        : `the page did not settle within ${seconds(timeoutMs)} at ${this.where()} (${this.unsettledWhy(root)})`,
+    );
+    return pass(parts.join('; '));
+  }
+
+  async endHolds(): Promise<{ texts: string[]; released: string[] } | null> {
+    if (this.holds.length === 0) return null;
+    const texts = [...this.holds];
+    const released = await this.letHeldGo('released when the run ended');
+    this.endedWithRun = true;
+    await this.unhold();
+    return { texts, released };
+  }
+
+  holdsRecord(): HoldsRecord | null {
+    if (this.holdTexts.length === 0) return null;
+    return { texts: [...this.holdTexts], requests: this.heldLog.map((entry) => ({ ...entry })), endedWithRun: this.endedWithRun };
   }
 
   private blank(what: string): StepOutcome {
@@ -711,10 +932,11 @@ export class Session {
   }
 
   private async navigate(target: string): Promise<string> {
+    const holding = this.holds.length > 0;
     if (!this.loaded) {
       this.inflight.clear();
       await this.p.goto(new URL(target, this.options.baseUrl).toString(), {
-        waitUntil: 'domcontentloaded',
+        waitUntil: holding ? 'commit' : 'domcontentloaded',
         timeout: this.bootMs,
       });
       this.loaded = true;
@@ -723,6 +945,7 @@ export class Session {
       await this.p.evaluate(pushRoute, target);
       await this.settle(this.options.timeoutMs);
     }
+    if (holding && (await this.p.evaluate(appRootState).catch(() => 'missing' as const)) === 'empty') throw new PageNotSettled();
     return this.where();
   }
 
@@ -741,6 +964,8 @@ export class Session {
       this.warnings = [];
       await this.letGo(this.kept);
       this.kept = null;
+      this.stepIndex = index;
+      this.textBefore = this.holds.length > 0 && this.page !== null ? await this.page.evaluate(rootText).catch(() => null) : null;
     }
     this.focus = null;
     this.words = null;
@@ -748,6 +973,7 @@ export class Session {
     let outcome: StepOutcome | null = null;
     try {
       outcome = await this.runOnce(step, index, fileBase);
+      if (top && !outcome.ok && this.holds.length > 0) outcome = { ...outcome, problem: `${outcome.problem}${this.heldSentence()}` };
       return top && this.warnings.length > 0 ? { ...outcome, warnings: [...this.warnings] } : outcome;
     } finally {
       this.depth -= 1;
@@ -796,10 +1022,16 @@ export class Session {
 
   private async runOnce(step: Step, index: number, fileBase: string): Promise<StepOutcome> {
     try {
-      if (step.kind !== 'open') await this.ensureLoaded();
+      if (step.kind !== 'open' && step.kind !== 'hold-requests' && step.kind !== 'release-requests') await this.ensureLoaded();
       return await this.dispatch(step, index, fileBase);
     } catch (error) {
       const message = error instanceof Error ? error.message.split('\n')[0] : String(error);
+      if (error instanceof PageNotSettled) {
+        return fail(
+          `The page did not settle: it still shows the loading skeleton, or the app did not start (at ${this.safeWhere()}).`,
+          'Look at the failure screenshot. If the app is slow to start, raise --timeout; if a held request is code the first screen needs, the app cannot start until release-requests.',
+        );
+      }
       if (/ERR_CONNECTION_REFUSED/.test(message)) {
         return fail(
           `The dev server at ${this.options.baseUrl} refused the connection: it went away during the run.`,
@@ -897,6 +1129,10 @@ export class Session {
         return this.expectNoConsoleWarnings();
       case 'reload':
         return this.reload();
+      case 'hold-requests':
+        return this.holdRequests(step.text);
+      case 'release-requests':
+        return this.releaseRequests();
       case 'delay-writes':
         return this.delayWrites(step.ms);
     }
@@ -912,7 +1148,10 @@ export class Session {
   }
 
   private async open(target: string, index: number): Promise<StepOutcome> {
-    if (target.startsWith('/')) return pass(`at ${await this.navigate(target)}`);
+    if (target.startsWith('/')) {
+      const at = await this.navigate(target);
+      return pass(`at ${at}${await this.holdNote()}`);
+    }
     const lookup = findFeature(target);
     if (!lookup.ok) return fail(lookup.error, 'List the features with: npm run drive -- features');
     const feature = lookup.feature;
@@ -950,8 +1189,9 @@ export class Session {
       }
     }
     const made = feature.files && feature.files.length > 0 ? `; handed it ${feature.files.map((f) => f.name).join(', ')}, built by the driver` : '';
+    const hold = await this.holdNote();
     return pass(
-      `${feature.name} at ${this.where()}${made}; checked ${feature.checks.map((c) => c.replace(/^\S+\s+/, '')).map((c) => (c.includes('"') ? c : quote(c))).join(', ')}`,
+      `${feature.name} at ${this.where()}${made}; checked ${feature.checks.map((c) => c.replace(/^\S+\s+/, '')).map((c) => (c.includes('"') ? c : quote(c))).join(', ')}${hold}`,
       checked,
       feature.files?.map((f) => path.join(this.options.out, 'files', feature.id, f.name)),
     );
@@ -2105,9 +2345,11 @@ export class Session {
           ? `though pending saves did not settle within ${seconds(this.options.timeoutMs)} (the app kept writing), so a save may have been cut off`
           : `though the driver could not tell whether pending saves had landed (${saved.why === 'no marks' ? 'the page has no save marks from the driver' : 'its save marks are broken'}), so a save may have been cut off: ${saved.reason}`;
     this.inflight.clear();
-    await this.p.reload({ waitUntil: 'domcontentloaded', timeout: this.bootMs });
+    const holding = this.holds.length > 0;
+    await this.p.reload({ waitUntil: holding ? 'commit' : 'domcontentloaded', timeout: this.bootMs });
     await this.settle(this.bootMs);
-    return pass(`reloaded at ${this.where()} ${saves}`);
+    if (holding && (await this.p.evaluate(appRootState).catch(() => 'missing' as const)) === 'empty') throw new PageNotSettled();
+    return pass(`reloaded at ${this.where()} ${saves}${await this.holdNote()}`);
   }
 
   private async delayWrites(ms: number): Promise<StepOutcome> {

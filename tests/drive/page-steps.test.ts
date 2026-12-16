@@ -629,7 +629,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       ),
       'a popover open': shell(`<main>${BODY}</main><div role="dialog" aria-label="Pick a payer" style="position:fixed;top:10px;right:10px;background:#fff;padding:8px;border:1px solid #999"><p>Ray</p><label>Search <input value="Ray"></label></div>`),
     };
-    const STEPS: Array<[string, 'pass' | 'fail', string?]> = [
+    const STEPS: Array<[string, 'pass' | 'fail', string?, string[]?]> = [
       ['expect-text "Partner Car"', 'pass'],
       ['expect-text "Zebra crossing"', 'fail'],
       ['expect-text "Partner Car · all payers" in "Gas"', 'pass'],
@@ -648,6 +648,9 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       ['screenshot leave-full.png full', 'pass'],
       ['expect-no-console-warnings', 'pass'],
       ['expect-no-console-warnings', 'fail', "console.warn('The width(0) and height(0) of chart should be greater than 0')"],
+      ['hold-requests /k8-data.json', 'pass'],
+      ['release-requests', 'fail'],
+      ['release-requests', 'pass', "void (window.k8 = fetch('http://localhost/k8-data.json').catch(() => null))", ['hold-requests /k8-data.json']],
     ];
     const html = (): Promise<string> => pageNow().evaluate(() => document.documentElement.outerHTML);
     const changed = (before: string, after: string): string | null => {
@@ -660,12 +663,20 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       await context?.close();
       return open(body);
     };
+    const prepare = async (session: Session, setup: string | undefined, prelude: string[] | undefined): Promise<void> => {
+      if (prelude !== undefined) {
+        await context?.route('http://localhost/**', (route) => route.fulfill({ contentType: 'application/json', body: '{}' }));
+        for (const line of prelude) passed(await step(session, line, 1));
+      }
+      if (setup !== undefined) await pageNow().evaluate(setup);
+      for (let tries = 0; prelude !== undefined && session.heldNow().length === 0 && tries < 40; tries += 1) await pageNow().waitForTimeout(50);
+    };
 
     for (const [state, body] of Object.entries(PAGES)) {
-      for (const [line, result, setup] of STEPS) {
-        it(`${line}, with ${state}: the page after the step${result === 'fail' ? ' and its failure evidence' : ''} is the page before it`, async () => {
+      for (const [line, result, setup, prelude] of STEPS) {
+        it(`${line}, with ${state}${prelude === undefined ? '' : ` after ${prelude.join(', ')}`}: the page after the step${result === 'fail' ? ' and its failure evidence' : ''} is the page before it`, async () => {
           const session = await fresh(body);
-          if (setup !== undefined) await pageNow().evaluate(setup);
+          await prepare(session, setup, prelude);
           const before = await html();
           const outcome = await step(session, line, 2);
           if (result === 'pass') passed(outcome);
@@ -678,7 +689,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         if (result === 'fail') {
           it(`${line}, with ${state}: a failure whose caller takes no evidence leaves nothing either, nor does a passing step after it`, async () => {
             const session = await fresh(body);
-            if (setup !== undefined) await pageNow().evaluate(setup);
+            await prepare(session, setup, prelude);
             const before = await html();
             failed(await step(session, line, 2));
             expect(changed(before, await html())).toBeNull();
@@ -3407,6 +3418,248 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     it('never reads console.info, console.log or console.debug', async () => {
       const session = await served({ '/': shell(`<main>Home</main><script>console.info('[browser-shim/notification] Saved'); console.log('a log line'); console.debug('a debug line')</script>`) }, '/');
       expect(passed(await step(session, 'expect-no-console-warnings'))).toBe('no console warnings so far; 0 console errors and 0 page errors (0 lines of known shim noise left out)');
+    });
+  });
+
+  describe('hold-requests and release-requests', () => {
+    interface HoldServer {
+      base: string;
+      host: string;
+      seen: string[];
+      upgrades: () => number;
+      close: () => Promise<void>;
+    }
+    const LOADER = `<script>
+      document.getElementById('load').addEventListener('click', () => {
+        const status = document.createElement('div');
+        status.setAttribute('role', 'status');
+        status.setAttribute('aria-label', 'Loading page');
+        status.textContent = 'Loading';
+        document.querySelector('main').append(status);
+        import('/late.js').then((m) => { status.remove(); document.getElementById('out').textContent = m.text; });
+      });
+    </script>`;
+    const PAGES: Record<string, string> = {
+      '/': shell(`<main><h1>Home</h1><button id="load">Load</button><p id="out">Nothing loaded</p></main>${LOADER}`),
+      '/boot': shell(`<main><h1>Boot</h1><div role="status" aria-label="Loading page">Loading</div><p id="out"></p></main><script>import('/late.js').then((m) => { document.querySelector('[role=status]').remove(); document.getElementById('out').textContent = m.text; });</script>`),
+      '/crash': shell(`<main><h1>Crash</h1><button id="go">Start</button></main><script>document.getElementById('go').addEventListener('click', () => { document.getElementById('root').replaceChildren(); import('/late.js').then((m) => { document.getElementById('root').textContent = m.text; }); });</script>`),
+      '/own': shell(`<main><h1>Own</h1><button id="go">Hooks</button></main><script>document.getElementById('go').addEventListener('click', () => { import('/scripts/drive/shim-hooks/marks.ts'); });</script>`),
+      '/stall': shell(`<main><h1>Stall</h1><button id="go">Ask</button></main><script>document.getElementById('go').addEventListener('click', () => { fetch('/never-answered.json'); });</script>`),
+      '/workers': shell(`<main><h1>Workers</h1><p id="out"></p></main><script>
+        window.startWorkers = () => {
+          new Worker('/worker.js');
+          const shared = new SharedWorker('/shared.js');
+          shared.port.onmessage = (event) => { document.getElementById('out').textContent = event.data; };
+          shared.port.start();
+          window.socket = new WebSocket('ws://' + location.host + '/data.json?from=socket');
+        };
+      </script>`),
+    };
+    const FILES: Record<string, [string, string]> = {
+      '/late.js': ['text/javascript', "export const text = 'Loaded the late part';"],
+      '/data.json': ['application/json', '{"ok":true}'],
+      '/worker.js': ['text/javascript', "fetch('/data.json?from=worker').then((r) => r.text()).then((t) => postMessage(t));"],
+      '/shared.js': ['text/javascript', "onconnect = (event) => { const port = event.ports[0]; fetch('/data.json?from=shared').then((r) => r.text()).then((t) => port.postMessage('shared worker got ' + t)); };"],
+      '/scripts/drive/shim-hooks/marks.ts': ['text/javascript', 'export const marks = 1;'],
+    };
+    const holdServer = (): Promise<HoldServer> =>
+      new Promise((resolve) => {
+        const seen: string[] = [];
+        let upgrades = 0;
+        const sockets: Duplex[] = [];
+        const server = createHttpServer((request, response) => {
+          const url = request.url ?? '/';
+          seen.push(url);
+          if (url.startsWith('/never-answered')) return;
+          const file = FILES[url.split('?')[0]];
+          if (file !== undefined) {
+            response.writeHead(200, { 'content-type': file[0], 'cache-control': 'no-store' });
+            response.end(file[1]);
+            return;
+          }
+          const html = PAGES[url.split('?')[0]];
+          response.writeHead(html === undefined ? 404 : 200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
+          response.end(html ?? 'none');
+        });
+        server.on('upgrade', (request, socket) => {
+          upgrades += 1;
+          sockets.push(socket);
+          const accept = createHash('sha1').update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+          socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+          socket.on('error', () => undefined);
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const address = server.address();
+          const port = typeof address === 'object' && address !== null ? address.port : 0;
+          resolve({
+            base: `http://127.0.0.1:${port}/`,
+            host: `127.0.0.1:${port}`,
+            seen,
+            upgrades: () => upgrades,
+            close: () =>
+              new Promise<void>((done) => {
+                for (const socket of sockets) socket.destroy();
+                server.closeAllConnections();
+                server.close(() => done());
+              }),
+          });
+        });
+      });
+    let servers: HoldServer[] = [];
+    afterEach(async () => {
+      await context?.close();
+      context = null;
+      for (const server of servers) await server.close();
+      servers = [];
+    });
+    const holding = async (first: string | null, extra: Partial<SessionOptions> = {}): Promise<{ session: Session; server: HoldServer }> => {
+      if (browser === null) throw new Error('no browser');
+      const server = await holdServer();
+      servers.push(server);
+      context = await browser.newContext({ viewport: VIEWPORT });
+      const opened = await context.newPage();
+      globalPage(opened);
+      const session = Session.attach(opened, { baseUrl: server.base, out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000, ...extra });
+      if (first !== null) await opened.goto(`${server.base.slice(0, -1)}${first}`);
+      return { session, server };
+    };
+    const until = async (check: () => boolean | Promise<boolean>) => {
+      for (let tries = 0; !(await check()); tries += 1) {
+        if (tries >= 60) throw new Error('waited 60 times 50 ms');
+        await pageNow().waitForTimeout(50);
+      }
+    };
+
+    it('holds the module a click asks for, so the click and a snapshot show the loading screen, and release-requests lets it load; a module loaded already makes no request', async () => {
+      const { session } = await holding('/');
+      expect(passed(await step(session, 'hold-requests /late.js'))).toBe(
+        'holding every request the page makes to the dev server whose address holds "/late.js", until release-requests or the end of the run',
+      );
+      expect(passed(await step(session, 'click Load'))).toBe('clicked button "Load" in the main area; held 1 request (/late.js); the page shows its loading screen');
+      expect(passed(await step(session, 'snapshot'))).toMatch(/status "Loading page"/);
+      expect(passed(await step(session, 'release-requests'))).toBe('released 1 held request (/late.js); the page settled at /');
+      expect(passed(await step(session, 'expect-text "Loaded the late part"'))).toMatch(/^found "Loaded the late part"/);
+      expect(passed(await step(session, 'hold-requests /late.js'))).toMatch(/^holding every request/);
+      expect(passed(await step(session, 'click Load'))).toBe('clicked button "Load" in the main area; nothing held yet; the page shows no loading screen');
+      expect(failed(await step(session, 'release-requests'))).toBe('hold-requests held nothing: no request the page made had "/late.js" in its address.');
+      expect(session.holdsRecord()).toEqual({
+        texts: ['/late.js'],
+        requests: [{ address: '/late.js', heldAt: 1, end: 'released', endedAt: 1 }],
+        endedWithRun: false,
+      });
+    });
+
+    it('says which request to the dev server it had not seen end when the page did not settle after a step, with no hold on', async () => {
+      const { session } = await holding('/stall');
+      expect(passed(await step(session, 'click Ask'))).toBe(
+        'clicked button "Ask" in the main area; the page did not settle within 2 s after this step (the driver had not seen 1 request to the dev server end: /never-answered.json)',
+      );
+    });
+
+    it('fails release-requests when the hold held nothing, and never holds the driver\'s own requests', async () => {
+      const { session } = await holding('/own');
+      passed(await step(session, 'hold-requests /nothing-asks-for-this.js'));
+      passed(await step(session, 'hold-requests shim-hooks'));
+      expect(passed(await step(session, 'click Hooks'))).toBe('clicked button "Hooks" in the main area; nothing held yet; the page shows no loading screen');
+      const outcome = await step(session, 'release-requests');
+      expect(failed(outcome)).toBe(
+        'hold-requests held nothing: no request the page made had "/nothing-asks-for-this.js" or "shim-hooks" in its address, apart from the driver\'s own (/scripts/drive/shim-hooks/marks.ts), which it never holds.',
+      );
+      expect(!outcome.ok && outcome.next).toBe('Hold a request before the step that makes it: a module the page has loaded already is not asked for again. Give part of the address as the dev server has it, such as /src/pages/setup/SetupWizard.tsx.');
+      expect(failed(await step(session, 'release-requests'))).toBe('release-requests found no hold to end: no hold-requests step came since the run started or since the last release-requests.');
+    });
+
+    it('adds a second hold while a request is held, counts a request the page gives up on, and lets every held request go at once', async () => {
+      const { session } = await holding('/');
+      passed(await step(session, 'hold-requests /late.js'));
+      passed(await step(session, 'click Load'));
+      expect(passed(await step(session, 'hold-requests /data.json'))).toBe(
+        'holding every request the page makes to the dev server whose address holds "/late.js" or "/data.json", until release-requests or the end of the run; 1 request is held now (/late.js)',
+      );
+      await pageNow().evaluate(() => {
+        const w = window as unknown as Record<string, unknown>;
+        const stop = new AbortController();
+        w.stop = stop;
+        w.kept = fetch('/data.json?kept=1').then((r) => r.json());
+        w.dropped = fetch('/data.json?dropped=1', { signal: stop.signal }).catch((e: Error) => e.name);
+      });
+      await until(() => session.heldNow().length === 3);
+      await pageNow().evaluate(() => ((window as unknown as Record<string, AbortController>).stop).abort());
+      await until(() => session.heldNow().length === 2);
+      expect(passed(await step(session, 'release-requests'))).toBe(
+        'released 2 held requests (/late.js, /data.json?kept=1); the page gave up on 1 held request (/data.json?dropped=1); the page settled at /',
+      );
+      expect(await pageNow().evaluate(() => (window as unknown as Record<string, Promise<unknown>>).kept)).toEqual({ ok: true });
+      expect(await pageNow().evaluate(() => (window as unknown as Record<string, Promise<unknown>>).dropped)).toBe('AbortError');
+    });
+
+    it('holds what a dedicated worker asks for, but not what a shared worker asks for, nor a WebSocket', async () => {
+      const { session, server } = await holding('/workers');
+      passed(await step(session, 'hold-requests /data.json'));
+      await pageNow().evaluate(() => (window as unknown as Record<string, () => void>).startWorkers());
+      await until(() => session.heldNow().length === 1 && server.upgrades() === 1 && server.seen.includes('/data.json?from=shared'));
+      expect(session.heldNow()).toEqual(['/data.json?from=worker']);
+      expect(server.seen).not.toContain('/data.json?from=worker');
+      expect(passed(await step(session, 'expect-text "shared worker got"'))).toMatch(/^found/);
+      expect(passed(await step(session, 'release-requests'))).toBe(
+        'released 1 held request (/data.json?from=worker); the page did not settle within 2 s at /workers (the driver had not seen 1 request to the dev server end: /shared.js)',
+      );
+      await until(() => server.seen.includes('/data.json?from=worker'));
+    });
+
+    it('leaves a held request behind when the page loads again, holds the new one, and says the reload shows the loading screen', async () => {
+      const { session, server } = await holding(null);
+      passed(await step(session, 'hold-requests /late.js'));
+      await pageNow().goto(`${server.base}boot`, { waitUntil: 'commit' });
+      await until(() => session.heldNow().length === 1);
+      expect(passed(await step(session, 'reload'))).toMatch(/^reloaded at \/boot .*; held 1 request \(\/late\.js\); the page shows its loading screen$/);
+      expect(passed(await step(session, 'release-requests'))).toBe(
+        'released 1 held request (/late.js); 1 held request was left behind when the page loaded again (/late.js); the page settled at /boot',
+      );
+      expect(passed(await step(session, 'expect-text "Loaded the late part"'))).toMatch(/^found/);
+    });
+
+    it('fails an action that leaves the app root empty while a request is held, as a crash does, and names the held request', async () => {
+      const { session } = await holding('/crash');
+      passed(await step(session, 'hold-requests /late.js'));
+      const outcome = await step(session, 'click Start');
+      expect(failed(outcome)).toBe(
+        'The app went blank after clicking button "Start": its root element holds nothing, which is how a crash looks (at /crash). 1 request is held (/late.js).',
+      );
+    });
+
+    it('keeps blocking another origin while a hold is on, without --allow-network', async () => {
+      if (browser === null) throw new Error('no browser');
+      const other = await holdServer();
+      servers.push(other);
+      const { session, server } = await holding(null);
+      await session.guardNetwork(pageNow().context());
+      await pageNow().goto(server.base);
+      passed(await step(session, 'hold-requests /data.json'));
+      await pageNow().evaluate((otherBase) => {
+        const w = window as unknown as Record<string, unknown>;
+        w.own = fetch('/data.json?own=1').then((r) => r.json());
+        w.away = fetch(`${otherBase}data.json?away=1`).then(() => 'reached', () => 'blocked');
+      }, other.base);
+      await until(() => session.heldNow().length === 1);
+      expect(await pageNow().evaluate(() => (window as unknown as Record<string, Promise<string>>).away)).toBe('blocked');
+      expect(other.seen).toEqual([]);
+      expect(session.networkSummary().outside).toEqual([{ host: other.host, count: 1 }]);
+      expect(passed(await step(session, 'release-requests'))).toBe('released 1 held request (/data.json?own=1); the page settled at /');
+    });
+
+    it('lets every held request go when the run ends with a hold on, and the record lists each held address', async () => {
+      const { session } = await holding('/');
+      passed(await step(session, 'hold-requests /late.js', 2));
+      passed(await step(session, 'click Load', 3));
+      expect(await session.endHolds()).toEqual({ texts: ['/late.js'], released: ['/late.js'] });
+      expect(session.holdsRecord()).toEqual({
+        texts: ['/late.js'],
+        requests: [{ address: '/late.js', heldAt: 3, end: 'released when the run ended', endedAt: null }],
+        endedWithRun: true,
+      });
+      await until(async () => (await pageNow().textContent('#out')) === 'Loaded the late part');
+      expect(await session.endHolds()).toBeNull();
     });
   });
 

@@ -133,6 +133,16 @@ export const STEP_GUIDE = [
   },
   { name: 'reload', usage: 'reload', does: 'Wait until every write the app made has reached its saved copy, then reload the page.' },
   {
+    name: 'hold-requests',
+    usage: 'hold-requests <part of address>',
+    does: 'Hold every request the page makes to the dev server whose address holds the text, so a step can look at the screen shown while that code loads; it lasts until release-requests or the end of the run.',
+  },
+  {
+    name: 'release-requests',
+    usage: 'release-requests',
+    does: 'Let the held requests go on, end every hold and wait for the page to settle; it fails when nothing was held.',
+  },
+  {
     name: 'delay-writes',
     usage: 'delay-writes <ms>',
     does: 'Hold every database write and stubbed file write that long before it runs, so a step can act while a save is in flight; 0 ends it, and so does open of a feature or reload.',
@@ -175,6 +185,8 @@ export type Step =
   | { kind: 'expect-no-console-errors' }
   | { kind: 'expect-no-console-warnings' }
   | { kind: 'reload' }
+  | { kind: 'hold-requests'; text: string }
+  | { kind: 'release-requests' }
   | { kind: 'delay-writes'; ms: number };
 
 export type TextStepName = 'wait-text' | 'expect-text' | 'expect-no-text';
@@ -651,7 +663,10 @@ function dropStep(rest: string, region: string | undefined): ParsedStep {
   };
 }
 
-function noArguments(name: 'console' | 'reload' | 'expect-no-sideways-scroll' | 'expect-no-console-errors' | 'expect-no-console-warnings', rest: string): ParsedStep {
+function noArguments(
+  name: 'console' | 'reload' | 'expect-no-sideways-scroll' | 'expect-no-console-errors' | 'expect-no-console-warnings' | 'release-requests',
+  rest: string,
+): ParsedStep {
   if (rest.trim() !== '') return { ok: false, error: `${name} takes no arguments. Write it as: ${name}` };
   return { ok: true, step: { kind: name } };
 }
@@ -797,7 +812,20 @@ export function parseStep(line: string): ParsedStep {
     case 'expect-no-sideways-scroll':
     case 'expect-no-console-errors':
     case 'expect-no-console-warnings':
+    case 'release-requests':
       return noArguments(name, rest);
+    case 'hold-requests': {
+      const read = restText(rest);
+      if (!read.ok) return read;
+      if (read.text === '') return needs('hold-requests', 'a part of an address, such as /src/pages/setup/SetupWizard.tsx');
+      if (/\s/.test(read.text)) {
+        return {
+          ok: false,
+          error: `hold-requests takes one part of an address with no space in it, such as /src/pages/setup/SetupWizard.tsx (got "${read.text}"); an address holds a space as %20.`,
+        };
+      }
+      return { ok: true, step: { kind: 'hold-requests', text: read.text } };
+    }
     case 'delay-writes': {
       const value = rest.trim();
       if (value === '') return needs('delay-writes', 'a number of milliseconds');
