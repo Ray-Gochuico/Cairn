@@ -373,7 +373,7 @@ export function PdfReviewModal({
                             type="text"
                             value={row.merchant}
                             aria-label={`Merchant name for row ${i + 1}`}
-                            className={`border rounded px-1 py-0.5 text-xs w-36${fade}`}
+                            className={`border rounded px-1 py-0.5 text-xs w-36 grow${fade}`}
                             disabled={saving}
                             onChange={(e) => updateRow(i, { merchant: e.target.value })}
                           />
