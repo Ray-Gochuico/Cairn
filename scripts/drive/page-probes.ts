@@ -1814,7 +1814,12 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       if (first.state !== 'hidden') return first;
       const fifth = (bottom - top) / 5;
       const hides = found.find((cover) => cover.state === 'hidden' && liesOver(cover, x, top + fifth, el, asName) && liesOver(cover, x, bottom - fifth, el, asName));
-      return hides ?? { ...first, state: 'unsure', thin: true };
+      if (hides !== undefined && !(hides.by instanceof SVGElement)) return hides;
+      const heights: number[] = [];
+      for (let h = top + fifth; h < bottom - fifth; h += 0.5) heights.push(h);
+      heights.push(bottom - fifth);
+      const whole = heights.every((h) => coversAt(x, h, el, asName).some((cover) => cover.state === 'hidden'));
+      return whole ? (hides ?? first) : { ...first, state: 'unsure', thin: true };
     };
     const coversOf = (lines: Placed[][]): Array<Cover & { at: Placed }> =>
       withPointers(() => {
