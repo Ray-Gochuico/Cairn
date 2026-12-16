@@ -1441,7 +1441,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       }
     }, 30_000);
 
-    it('cannot be sure of words under a cover drawn through a blend mode, a mask or a filter, or under an image, canvas or frame it cannot read there, and reads the pixels of an image or a canvas where it can', async () => {
+    it('cannot be sure of words under a cover drawn through a blend mode, a mask or a filter, or under an image, a canvas, a frame or an SVG image, whatever it draws there', async () => {
       const row = (words: string, cover: string) => `<div style="position:relative;width:420px;height:40px;margin:8px 0"><p style="margin:0;line-height:40px">${words}</p>${cover}</div>`;
       const see = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
       const at = 'position:absolute;left:0;top:0;width:420px;height:40px';
@@ -1486,33 +1486,30 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         );
       });
       const notSure = (text: string, holder: string, why: string) => `"${text}" is present in the main area, ${holder} "${text}", but the driver cannot be sure a person sees it: ${why}.`;
+      const unread = (what: string) => `${what} is drawn over it, and the driver cannot read what it draws there`;
       for (const [text, why] of [
         ['Words under a multiplied highlight', '<div> is drawn over it through a blend mode, which the driver does not read'],
         ['Words under a blended card', '<div> is drawn over it through a blend mode on <div>, which the driver does not read'],
         ['Words under a masked box', '<div> is drawn over it through a mask, which the driver does not read'],
         ['Words under a faded filter', '<div> is drawn over it through a filter, which the driver does not read'],
-        ['Words under a see-through image', 'something see-through is drawn over it (img)'],
-        ['Words under a contained image', 'img is drawn over it, and the driver cannot read what it draws there'],
-        ['Words under a turned image', 'img is drawn over it, and the driver cannot read what it draws there'],
-        ['Words under a blank canvas', '<canvas> is drawn over it, and the driver cannot read what it draws there'],
-        ['Words under a frame', '<iframe> is drawn over it, and the driver cannot read what it draws there'],
-        ['Words under an SVG image', '<image> is drawn over it, and the driver cannot read what it draws there'],
+        ['Words under a see-through image', unread('img')],
+        ['Words under an opaque image', unread('img')],
+        ['Words under a contained image', unread('img')],
+        ['Words under a turned image', unread('img')],
+        ['Words under a halved image', unread('img')],
+        ['Words under a painted canvas', unread('<canvas>')],
+        ['Words under a blank canvas', unread('<canvas>')],
+        ['Words under a frame', unread('<iframe>')],
+        ['Words under an SVG image', unread('<image>')],
       ]) {
         expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(notSure(text, 'paragraph', why));
         expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${esc(text)}" is still shown in the main area, paragraph "${esc(text)}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(why)}\\.$`));
       }
-      for (const [text, what] of [
-        ['Words under a plain highlight', '<div>'],
-        ['Words under an opaque image', 'img'],
-        ['Words under a halved image', 'img'],
-        ['Words under a painted canvas', '<canvas>'],
-      ]) {
-        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but a person cannot see it: it is covered by ${what}.`);
-        expect(passed(await step(session, `expect-no-text "${text}"`)), text).toBe(`"${text}" is not shown in the whole page; it is present but not visible: it is covered by ${what} (paragraph "${text}")`);
-      }
+      expect(failed(await step(session, 'expect-text "Words under a plain highlight"'))).toBe('"Words under a plain highlight" is present in the main area, paragraph "Words under a plain highlight", but a person cannot see it: it is covered by <div>.');
+      expect(passed(await step(session, 'expect-no-text "Words under a plain highlight"'))).toBe('"Words under a plain highlight" is not shown in the whole page; it is present but not visible: it is covered by <div> (paragraph "Words under a plain highlight")');
     }, 60_000);
 
-    it('cannot be sure of words under a picture mirrored by the scale property, on itself or on a box around it, or turned along an offset path, and still reads one a positive scale makes larger', async () => {
+    it('cannot be sure of words under a picture mirrored by the scale property, on itself or on a box around it, turned along an offset path or made larger, whatever it shows there', async () => {
       const half = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='460' height='40'><rect width='230' height='40' fill='%231d4ed8'/></svg>";
       const at = 'position:absolute;left:0;top:0;width:460px;height:40px';
       const row = (words: string, cover: string, right: boolean) =>
@@ -1532,17 +1529,13 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const session = await open(appShell(`<h1>Mirrors</h1>${rows.map(([words, cover, right]) => row(words, cover, right)).join('')}`), { width: 1024, height: 800 });
       await pageNow().waitForFunction(() => Array.from(document.images).every((img) => img.complete && img.naturalWidth > 0));
       const why = 'img is drawn over it, and the driver cannot read what it draws there';
-      for (const text of ['Delta scale left', 'Sigma scale right', 'Kappa wrapper left', 'Omega wrapper right', 'Chi percent mirror left', 'Pi path left', 'Psi path right']) {
+      for (const [text] of rows) {
         expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but the driver cannot be sure a person sees it: ${why}.`);
         expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, paragraph "${text}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(why)}\\.$`));
       }
-      expect(failed(await step(session, 'expect-text "Lambda larger left"'))).toBe('"Lambda larger left" is present in the main area, paragraph "Lambda larger left", but a person cannot see it: it is covered by img.');
-      expect(passed(await step(session, 'expect-no-text "Lambda larger left"'))).toBe('"Lambda larger left" is not shown in the whole page; it is present but not visible: it is covered by img (paragraph "Lambda larger left")');
-      expect(passed(await step(session, 'expect-text "Rho larger right"'))).toBe('found "Rho larger right" in the main area, paragraph "Rho larger right"');
-      expect(failed(await step(session, 'expect-no-text "Rho larger right"'))).toMatch(/^"Rho larger right" is still shown in the main area, paragraph "Rho larger right" after 1 s \(at [^)]*\)\.$/);
     }, 60_000);
 
-    it('reads the pixel of a picture only where its box draws the picture as its file holds it, and is not sure under one moved by object-position, cut by object-view-box, replaced by content or turned against image-orientation', async () => {
+    it('cannot be sure of words under a picture whatever its box does with it: moved by object-position or placed by a percentage, cut by object-view-box, replaced by content, turned by its file or against it, or a video as it plays', async () => {
       const half = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='460' height='40'><rect width='230' height='40' fill='%231d4ed8'/></svg>";
       const full = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='460' height='40'><rect width='460' height='40' fill='%231d4ed8'/></svg>";
       const clear = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='460' height='40'></svg>";
@@ -1565,15 +1558,13 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         ['Rho canvas view clear', `<canvas class="half" width="460" height="40" style="${at};object-view-box:inset(0 0 0 50%)"></canvas>`, false, '<canvas>'],
         ['Pi canvas moved left', `<canvas class="half" width="460" height="40" style="${at};object-position:-230px 0"></canvas>`, false, '<canvas>'],
         ['Tau video content clear', `<video class="stream" muted style="${at};object-fit:fill;content:url(&quot;${clear}&quot;)"></video>`, false, '<video>'],
-      ];
-      const read: Array<[string, string, boolean, string | null]> = [
         ['Chi placed at 100% left', img('object-position:100% 0'), false, 'img'],
-        ['Psi placed at 100% right', img('object-position:100% 0'), true, null],
-        ['Phi file turned from image left', img('', turned), false, null],
+        ['Psi placed at 100% right', img('object-position:100% 0'), true, 'img'],
+        ['Phi file turned from image left', img('', turned), false, 'img'],
         ['Eta file turned from image right', img('', turned), true, 'img'],
         ['Zeta video plain', `<video class="stream" muted style="${at};object-fit:fill"></video>`, false, '<video>'],
       ];
-      const session = await open(appShell(`<h1>Files</h1>${[...unsure, ...read].map(([words, cover, right]) => row(words, cover, right)).join('')}`), { width: 1024, height: 1000 });
+      const session = await open(appShell(`<h1>Files</h1>${unsure.map(([words, cover, right]) => row(words, cover, right)).join('')}`), { width: 1024, height: 1000 });
       await pageNow().evaluate(async () => {
         for (const canvas of Array.from(document.querySelectorAll('canvas.half')) as HTMLCanvasElement[]) {
           const paint = canvas.getContext('2d') as CanvasRenderingContext2D;
@@ -1599,16 +1590,58 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       for (const [text, , , tag] of unsure) {
         const why = `${tag} is drawn over it, and the driver cannot read what it draws there`;
         expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but the driver cannot be sure a person sees it: ${why}.`);
-        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, paragraph "${text}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(why)}\\.$`));
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${esc(text)}" is still shown in the main area, paragraph "${esc(text)}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(why)}\\.$`));
       }
-      for (const [text, , , by] of read) {
-        if (by === null) {
-          expect(passed(await step(session, `expect-text "${text}"`)), text).toBe(`found "${text}" in the main area, paragraph "${text}"`);
-          expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${esc(text)}" is still shown in the main area, paragraph "${esc(text)}" after 1 s \\(at [^)]*\\)\\.$`));
-        } else {
-          expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but a person cannot see it: it is covered by ${by}.`);
-          expect(passed(await step(session, `expect-no-text "${text}"`)), text).toBe(`"${text}" is not shown in the whole page; it is present but not visible: it is covered by ${by} (paragraph "${text}")`);
-        }
+    }, 90_000);
+
+    it('cannot be sure of words under an image given at another density, a picture that moves or an SVG file in a box of another shape, nor under the bare padding of an image, and reads an image\'s own solid background or border as hiding them', async () => {
+      const gif =
+        'data:image/gif;base64,R0lGODlhzAEoAIEAAP///x1O2AAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQJCgAAACwAAAAAzAEoAAAI/wADCBxIsKDBgwgTKlzIsKHDhxAjSpxIkSKAixgzatzIsaPHjyBDihxJsqTJkyhTpqzIsqXLlzBjypxZUKXNmzhz6tzJs6dGmkCDCh1KlKjPo0iTKl26tKjTp1CjRmVKtarVq1elat3KtetDrGDDih1L0qvZs2inkl3Ltq3VtHDjynXptq7duzjn6t3LFyHev4ADd+xLuLBcwYgT3zXMuDFXxZAji3VMubJRyZgzK7XMuTNMzaBD6/RMunRE0ahTmzTNurVf1bBjc3RNm7bs27dr6zaNu7fq3cA7+x4eOrhxysSTYz7O3LDy54qbS+cLvXrg6dgPW99uN7t3tNzDt3b9Tr6r+PNjy6uXir491vXwnbqfTzW+faH08ye9z3+m/v899SfgSwAWmNOACFZk4IIqJejgaQxGWNKDFDYk4YUiVahhQhh26NGGINbk4YgZhWhiACSmCMCJIapIIosgujgijBvK6CGNGtrYIY4V6oghjxT6eGFAACH5BAlwFwAALOYAAADmACgAgf///x1O2AAAAAAAAAicAAMIHEiwoMGDCBMqXMiwocOHECNKnEixosWLGDNq3Mixo8ePIEOKHEmypMmTKFOqXMmypcuXMGPKnEmzps2bOHPq3Mmzp8+fQIMKHUq0qNGjSJMqXcq0qdOnUKNKnUq1qtWrWLNq3cq1q9evYMOKHUu2rNmzaNOqXcu2rdu3cOPKnUu3rt27ePPq3cu3r9+/gAMLHky4sOHDFAMCADs=';
+      const denseLeft =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAA5gAAABQCAYAAAB8m9r5AAAB+0lEQVR4nO3XsQ1AUAAAUd8eetMY1jR6g7CB6hIi701w7Y1lO64JAHh07ut4uwEAvm5+OwAAAIB/MJgAAAAkDCYAAAAJgwkAAEDCYAIAAJAwmAAAACQMJgAAAAmDCQAAQMJgAgAAkDCYAAAAJAwmAAAACYMJAABAwmACAACQMJgAAAAkDCYAAAAJgwkAAEDCYAIAAJAwmAAAACQMJgAAAAmDCQAAQMJgAgAAkDCYAAAAJAwmAAAACYMJAABAwmACAACQMJgAAAAkDCYAAAAJgwkAAEDCYAIAAJAwmAAAACQMJgAAAAmDCQAAQMJgAgAAkDCYAAAAJAwmAAAACYMJAABAwmACAACQMJgAAAAkDCYAAAAJgwkAAEDCYAIAAJAwmAAAACQMJgAAAAmDCQAAQMJgAgAAkDCYAAAAJAwmAAAACYMJAABAwmACAACQMJgAAAAkDCYAAAAJgwkAAEDCYAIAAJAwmAAAACQMJgAAAAmDCQAAQMJgAgAAkDCYAAAAJAwmAAAACYMJAABAwmACAACQMJgAAAAkDCYAAAAJgwkAAEDCYAIAAJAwmAAAACQMJgAAAAmDCQAAQMJgAgAAkDCYAAAAJAwmAAAACYMJAABAwmACAACQMJgAAAAkDCYAAAAJgwkAAEDCYAIAAJAwmAAAACQMJgAAAFPhBsnnBKCR2lWRAAAAAElFTkSuQmCC';
+      const denseRight =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAA5gAAABQCAYAAAB8m9r5AAAB9UlEQVR4nO3XQQ2AMADAwIGPWZp+3IAEPk1GyJ2CfnsMAODVXNe9uwEAvu7cHQAAAMA/GEwAAAASBhMAAICEwQQAACBhMAEAAEgYTAAAABIGEwAAgITBBAAAIGEwAQAASBhMAAAAEgYTAACAhMEEAAAgYTABAABIGEwAAAASBhMAAICEwQQAACBhMAEAAEgYTAAAABIGEwAAgITBBAAAIGEwAQAASBhMAAAAEgYTAACAhMEEAAAgYTABAABIGEwAAAASBhMAAICEwQQAACBhMAEAAEgYTAAAABIGEwAAgITBBAAAIGEwAQAASBhMAAAAEgYTAACAhMEEAAAgYTABAABIGEwAAAASBhMAAICEwQQAACBhMAEAAEgYTAAAABIGEwAAgITBBAAAIGEwAQAASBhMAAAAEgYTAACAhMEEAAAgYTABAABIGEwAAAASBhMAAICEwQQAACBhMAEAAEgYTAAAABIGEwAAgITBBAAAIGEwAQAASBhMAAAAEgYTAACAhMEEAAAgYTABAABIGEwAAAASBhMAAICEwQQAACBhMAEAAEgYTAAAABIGEwAAgITBBAAAIGEwAQAASBhMAAAAEgYTAACAhMEEAAAgYTABAABIGEwAAAASBhMAAICEwQQAACBhMAEAAEgYTAAAABIGEwAAgFF4AJLiAuIP9KYMAAAAAElFTkSuQmCC';
+      const svg = (attrs: string, inner: string) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='460' height='40' viewBox='0 0 460 40' ${attrs}>${inner}</svg>`)}`;
+      const slice = svg("preserveAspectRatio='xMidYMid slice'", "<rect x='115' width='230' height='40' fill='#1d4ed8'/>");
+      const meet = svg('', "<rect width='460' height='40' fill='#1d4ed8'/>");
+      const clear = svg('', '');
+      const full = svg('', "<rect width='460' height='40' fill='#1d4ed8'/>");
+      const at = 'position:absolute;left:0;top:0';
+      const sized = (h: number) => `${at};width:460px;height:${h}px`;
+      const row = (words: string, cover: string, right: boolean, h = 40, line = 40) =>
+        `<div style="position:relative;width:460px;height:${h}px;margin:4px 0"><p style="margin:0;line-height:${line}px;white-space:nowrap${right ? ';text-align:right' : ''}">${words}</p>${cover}</div>`;
+      const unsure: Array<[string, string, boolean, number?, number?]> = [
+        ['Alpha dense left', `<img alt="" srcset="${denseLeft} 2x" style="${at}">`, false],
+        ['Bravo dense right', `<img alt="" srcset="${denseLeft} 2x" style="${at}">`, true],
+        ['Delta dense solid right', `<img alt="" srcset="${denseRight} 2x" style="${at}">`, true],
+        ['Gamma dense clear left', `<img alt="" srcset="${denseRight} 2x" style="${at}">`, false],
+        ['Alpha gif left', `<img alt="" src="${gif}" style="${sized(40)}">`, false],
+        ['Bravo gif right', `<img alt="" src="${gif}" style="${sized(40)}">`, true],
+        ['Delta slice right', `<img alt="" src="${slice}" style="${sized(80)}">`, true, 80, 80],
+        ['Gamma slice left', `<img alt="" src="${slice}" style="${sized(80)}">`, false, 80, 80],
+        ['Kappa meet top', `<img alt="" src="${meet}" style="${sized(120)}">`, false, 120, 30],
+        ['Kappa picture dense right', `<picture><source srcset="${denseRight} 2x"><img alt="" src="${clear}" style="${sized(40)}"></picture>`, true],
+        ['Sigma width descriptor right', `<img alt="" srcset="${denseRight} 920w" sizes="460px" style="${sized(40)}">`, true],
+        ['Rho padding left', `<img alt="" src="${full}" style="${at};width:230px;height:40px;padding-left:230px">`, false],
+      ];
+      const covered: Array<[string, string, boolean, number?, number?]> = [
+        ['Lambda own background left', `<img alt="" src="${clear}" style="${sized(40)};background:#1d4ed8">`, false],
+        ['Mu own border right', `<img alt="" src="${clear}" style="${at};width:460px;height:0;border-top:40px solid #1d4ed8">`, true],
+      ];
+      const session = await open(
+        appShell(`<h1>Pictures</h1>${[...unsure, ...covered].map(([words, cover, right, h, line]) => row(words, cover, right, h, line)).join('')}`),
+        { width: 1024, height: 1100 },
+      );
+      await pageNow().waitForFunction(() => Array.from(document.images).every((img) => img.complete && img.naturalWidth > 0));
+      await pageNow().waitForTimeout(300);
+      const why = 'img is drawn over it, and the driver cannot read what it draws there';
+      for (const [text] of unsure) {
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but the driver cannot be sure a person sees it: ${why}.`);
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${esc(text)}" is still shown in the main area, paragraph "${esc(text)}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(why)}\\.$`));
+      }
+      for (const [text] of covered) {
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but a person cannot see it: it is covered by img.`);
+        expect(passed(await step(session, `expect-no-text "${text}"`)), text).toBe(`"${text}" is not shown in the whole page; it is present but not visible: it is covered by img (paragraph "${text}")`);
       }
     }, 90_000);
 

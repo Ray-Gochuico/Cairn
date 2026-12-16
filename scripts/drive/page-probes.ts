@@ -1504,76 +1504,14 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   };
   const MEDIA = new Set(['img', 'video', 'canvas']);
   const FRAMES = new Set(['iframe', 'frame', 'embed', 'object']);
-  const upright = (el: Element): boolean => {
-    for (let a: Element | null = el; a !== null; a = a.parentElement) {
-      const style = styleOf(a);
-      if (style.rotate !== '' && style.rotate !== 'none') return false;
-      if (style.scale !== '' && style.scale !== 'none' && style.scale.trim().split(/\s+/).some((n) => !(Number(n) > 0))) return false;
-      const path = style.getPropertyValue('offset-path');
-      if (path !== '' && path !== 'none') return false;
-      if (style.transform === '' || style.transform === 'none') continue;
-      const matrix = /^matrix\(([^)]*)\)$/.exec(style.transform);
-      if (matrix === null) return false;
-      const [a1, b, c, d] = matrix[1].split(',').map(Number);
-      if (!(a1 > 0) || b !== 0 || c !== 0 || !(d > 0)) return false;
-    }
-    return true;
-  };
-  const UNMOVED = /^(-?\d*\.?\d+%|0px)$/;
-  const drawnAsFile = (el: Element, style: CSSStyleDeclaration): boolean => {
-    if (style.objectFit !== 'fill' || style.getPropertyValue('object-view-box') !== 'none') return false;
-    if (!style.objectPosition.trim().split(/\s+/).every((part) => UNMOVED.test(part))) return false;
-    if (el instanceof HTMLImageElement && style.imageOrientation !== 'from-image') return false;
-    if ((el instanceof HTMLImageElement || el instanceof HTMLVideoElement) && style.content !== 'normal') return false;
-    return upright(el);
-  };
-  const pixelAt = (el: Element, x: number, y: number): number | null | 'outside' => {
-    const style = styleOf(el);
-    const r = el.getBoundingClientRect();
-    const full = el as HTMLElement;
-    if (full.offsetWidth === 0 || full.offsetHeight === 0) return 'outside';
-    const across = r.width / full.offsetWidth;
-    const down = r.height / full.offsetHeight;
-    const left = r.left + (el.clientLeft + parseFloat(style.paddingLeft)) * across;
-    const top = r.top + (el.clientTop + parseFloat(style.paddingTop)) * down;
-    const width = (el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) * across;
-    const height = (el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) * down;
-    if (width <= 0 || height <= 0 || x < left || y < top || x >= left + width || y >= top + height) return 'outside';
-    if (!drawnAsFile(el, style)) return null;
-    const size =
-      el instanceof HTMLImageElement
-        ? el.complete ? [el.naturalWidth, el.naturalHeight] : [0, 0]
-        : el instanceof HTMLVideoElement
-          ? el.readyState >= 2 ? [el.videoWidth, el.videoHeight] : [0, 0]
-          : [(el as HTMLCanvasElement).width, (el as HTMLCanvasElement).height];
-    if (size[0] === 0 || size[1] === 0) return null;
-    const sx = Math.min(size[0] - 1, Math.floor(((x - left) / width) * size[0]));
-    const sy = Math.min(size[1] - 1, Math.floor(((y - top) / height) * size[1]));
-    try {
-      const probe = document.createElement('canvas');
-      probe.width = 1;
-      probe.height = 1;
-      const read = probe.getContext('2d', { willReadFrequently: true });
-      if (read === null) return null;
-      read.drawImage(el as HTMLImageElement | HTMLVideoElement | HTMLCanvasElement, sx, sy, 1, 1, 0, 0, 1, 1);
-      return read.getImageData(0, 0, 1, 1).data[3];
-    } catch {
-      return null;
-    }
-  };
   const paintAt = (el: Element, x: number, y: number): Paint => {
     const tag = el.tagName.toLowerCase();
     const style = styleOf(el);
     if (el instanceof SVGElement && tag !== 'svg' && tag !== 'foreignobject') return shapePaint(el, style);
     const box = boxPaint(el, style, x, y);
     if (box === 'opaque') return box;
-    if (FRAMES.has(tag)) return 'unread';
-    if (!MEDIA.has(tag)) return box;
-    const alpha = pixelAt(el, x, y);
-    if (alpha === 'outside') return box;
-    if (alpha === 255) return 'opaque';
-    if (alpha === null || (alpha === 0 && tag !== 'img')) return 'unread';
-    return alpha > 0 ? 'partial' : box;
+    if (FRAMES.has(tag) || MEDIA.has(tag)) return 'unread';
+    return box;
   };
   const clipOf = (style: CSSStyleDeclaration): string => {
     const s = style as CSSStyleDeclaration & { webkitBackgroundClip?: string };
