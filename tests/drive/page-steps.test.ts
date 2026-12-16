@@ -628,6 +628,22 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(passed(await step(session, 'expect-text Settings'))).toMatch(/found "Settings" in the main area, heading "Settings"/);
     });
 
+    it('searches a navigation that is not the sidebar beside the main area, as on a page with no main area, and names it by its own name', async () => {
+      const session = await open(shell('<div><nav aria-label="Setup progress"><span>About you</span> <span>Work &amp; pay</span> <span>Accounts</span></nav><h1>Tell us about you</h1><p>Your first name.</p></div>'));
+      const found = await step(session, 'expect-text "Work & pay"');
+      expect(passed(found)).toBe('found "Work & pay" in navigation "Setup progress", <span> "Work & pay"');
+      const gone = await step(session, 'expect-no-text "Work & pay"');
+      expect(failed(gone)).toMatch(/^"Work & pay" is still shown in navigation "Setup progress", <span> "Work & pay" after 1 s /);
+      expect(passed(await step(session, 'expect-text "Work & pay" full'))).toBe('found "Work & pay" in navigation "Setup progress", <span> "Work & pay"');
+      expect([passed(found), failed(gone)].join('\n')).not.toContain('sidebar');
+    });
+
+    it('searches a navigation in the header beside the sidebar, and still leaves the sidebar out', async () => {
+      const session = await open(appShell('<h1>Settings</h1>', SIDEBAR).replace('<header style="height:40px">Header</header>', '<header style="height:40px"><nav aria-label="Account"><a href="#">Sign out</a></nav></header>'));
+      expect(passed(await step(session, 'expect-text "Sign out"'))).toBe('found "Sign out" in navigation "Account", link "Sign out"');
+      expect(failed(await step(session, 'expect-text "Net Worth"'))).toMatch(/^"Net Worth" is not shown outside the sidebar; it is shown in the sidebar \(navigation "Primary"\), link "Net Worth"/);
+    });
+
     it('counts text a person reaches by scrolling the main area as shown, and scrolls it into view to check what covers it', async () => {
       const session = await open(appShell('<div style="height:2000px">Top</div><p>Far down the list</p>'));
       expect(passed(await step(session, 'expect-text "Far down the list"'))).toMatch(/found "Far down the list" in the main area, paragraph "Far down the list"$/);
@@ -835,6 +851,323 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(failed(await step(session, 'expect-no-text "Delete row"'))).toMatch(/still shown[\s\S]*accessible name/);
       expect(failed(await step(session, 'expect-no-text "Veiled words"'))).toMatch(/a person may still see it/);
     });
+  });
+
+  describe('the driver brings the letters of the words to the middle, not the box that holds them', () => {
+    it('passes words at the end of one paragraph taller than the main area, and fails expect-no-text on them', async () => {
+      const filler = Array.from({ length: 70 }, (_, i) => `Filler sentence number ${i + 1} goes here.`).join(' ');
+      const session = await open(appShell(`<p style="margin:0;line-height:24px;width:300px">Opening words of the long note. ${filler} Closing words of the long note.</p>`));
+      expect(passed(await step(session, 'expect-text "Closing words of the long note"'))).toMatch(/^found "Closing words of the long note" in the main area, inside paragraph "Opening words of the long note\./);
+      expect(failed(await step(session, 'expect-no-text "Closing words of the long note"'))).toMatch(/^"Closing words of the long note" is still shown in the main area, inside paragraph "Opening words [^"]*" after 1 s \(at [^)]*\)\.$/);
+      expect(passed(await step(session, 'expect-text "Opening words of the long note"'))).toMatch(/^found "Opening words of the long note" in the main area/);
+      expect(await pageNow().evaluate(() => (document.querySelector('main') as HTMLElement).scrollTop)).toBe(0);
+    });
+
+    it('passes words at the far end of a line wider than the box that scrolls it sideways, and words placed straight in a box that scrolls', async () => {
+      const lines = Array.from({ length: 30 }, (_, i) => `Line ${i + 1} of the box`).join('<br>');
+      const session = await open(
+        appShell(
+          `<div id="across" style="overflow-x:auto;width:300px"><p style="white-space:nowrap;margin:0">Start of the long line ${'and more words '.repeat(40)}End of the long line</p></div><div id="direct" style="height:100px;overflow-y:auto;line-height:20px">${lines}<br>Last words straight in the box</div>`,
+        ),
+      );
+      expect(passed(await step(session, 'expect-text "End of the long line"'))).toMatch(/^found "End of the long line" in the main area, inside paragraph "Start of the long line/);
+      expect(failed(await step(session, 'expect-no-text "End of the long line"'))).toMatch(/^"End of the long line" is still shown in the main area, inside paragraph "Start of the long line [^"]*" after 1 s \(at [^)]*\)\.$/);
+      expect(passed(await step(session, 'expect-text "Last words straight in the box"'))).toMatch(/^found "Last words straight in the box" in the main area/);
+      expect(await pageNow().evaluate(() => [(document.getElementById('across') as HTMLElement).scrollLeft, (document.getElementById('direct') as HTMLElement).scrollTop])).toEqual([0, 0]);
+    });
+  });
+
+  describe('words under a box that sticks beside them are brought out from under it, sideways too', () => {
+    const cells = ['Alpha cell', 'Bravo cell', 'Charlie cell', 'Delta cell', 'Echo cell', 'Foxtrot cell', 'Golf cell'].map((text) => `<td style="width:150px;min-width:150px">${text}</td>`).join('');
+    const wide = `<h1>Positions</h1><div id="wide" style="overflow-x:auto;width:400px"><table style="border-collapse:collapse"><tr><td style="position:sticky;left:0;background:#fff;width:150px;min-width:150px">Account name</td>${cells}</tr></table></div>`;
+    const sideways = () => pageNow().evaluate(() => (document.getElementById('wide') as HTMLElement).scrollLeft);
+
+    it('passes words scrolled sideways under a column that sticks at the left, fails expect-no-text on them, and puts the scroll back', async () => {
+      const session = await open(appShell(wide));
+      await pageNow().evaluate(() => {
+        (document.getElementById('wide') as HTMLElement).scrollLeft = 130;
+      });
+      expect(passed(await step(session, 'expect-text "Alpha cell"'))).toBe('found "Alpha cell" in the main area, cell "Alpha cell"');
+      expect(failed(await step(session, 'expect-no-text "Alpha cell"'))).toMatch(/^"Alpha cell" is still shown in the main area, cell "Alpha cell" after 1 s /);
+      expect(await sideways()).toBe(130);
+    });
+
+    it('passes words under a bar fixed at the foot of the window once the page is scrolled to them, and fails expect-no-text on them', async () => {
+      const session = await open(
+        shell(
+          '<main><h1>Report</h1><div style="height:560px">Top</div><p style="margin:0;line-height:30px">Words under the fixed bar</p><div style="height:900px"></div></main><div style="position:fixed;left:0;right:0;bottom:0;height:160px;background:#fff;border-top:1px solid #333">Fixed bar</div>',
+        ),
+      );
+      expect(passed(await step(session, 'expect-text "Words under the fixed bar"'))).toBe('found "Words under the fixed bar" in the main area, paragraph "Words under the fixed bar"');
+      expect(failed(await step(session, 'expect-no-text "Words under the fixed bar"'))).toMatch(/^"Words under the fixed bar" is still shown in the main area, paragraph "Words under the fixed bar" after 1 s /);
+      expect(await pageNow().evaluate(() => document.scrollingElement?.scrollTop)).toBe(0);
+    });
+
+    it('still reads words under a box fixed over the whole window as covered', async () => {
+      const session = await open(shell('<main><h1>Report</h1><p>Words under a full cover</p><div style="height:1400px"></div></main><div style="position:fixed;inset:0;background:#fff"></div>'));
+      expect(failed(await step(session, 'expect-text "Words under a full cover"'))).toMatch(/but a person cannot see it: it is covered by <div>\.$/);
+      expect(passed(await step(session, 'expect-no-text "Words under a full cover"'))).toMatch(/it is present but not visible: it is covered by <div>/);
+    });
+  });
+
+  describe('a list that draws its rows again as the driver scrolls', () => {
+    const all = (outcome: StepOutcome): string => [outcome.ok ? outcome.summary : outcome.problem, ...(outcome.details ?? [])].join('\n');
+    const virtual = (labels: string[], row = 'text') => `<div id="virtual" style="height:300px;overflow:auto;position:relative"><div id="rows" style="height:4000px;position:relative"></div></div>
+      <script>(function(){var labels=${JSON.stringify(labels)};var box=document.getElementById('virtual');var holder=document.getElementById('rows');
+      function draw(){var from=box.scrollTop-60,to=box.scrollTop+900;var html='';for(var i=0;i<100;i++){var top=i*40;if(top>=from&&top<to){var text=labels[i]||('Row '+(i+1));html+='<div style="position:absolute;top:'+top+'px;height:40px">'+(${JSON.stringify(row)}==='field'?'<input aria-label="Merchant '+(i+1)+'" value="Shop '+(i+1)+'"> <button aria-label="Edit row '+(i+1)+'">e</button>':text)+'</div>'}}holder.innerHTML=html}
+      box.addEventListener('scroll',draw);draw()})()</script>`;
+    const below = (label: (i: number, draws: number) => string) => `<div style="position:relative;height:60px"><p style="margin:0;line-height:60px">Coffee Stand</p><div style="position:absolute;inset:0;background:#fff"></div></div><div style="height:1500px">Filler above the list</div>
+      <div id="rows" style="position:relative;height:4000px"></div>
+      <script>(function(){var main=document.querySelector('main');var holder=document.getElementById('rows');var draws=0;var label=${label.toString()};
+      function draw(){var start=holder.offsetTop-main.offsetTop;var from=main.scrollTop-100,to=main.scrollTop+900;var html='';for(var i=0;i<100;i++){var top=start+i*40;if(top>=from&&top<to){html+='<div style="position:absolute;top:'+(i*40)+'px;height:40px">'+label(i,draws)+'</div>'}}holder.innerHTML=html;if(window.counting)draws+=1}
+      main.addEventListener('scroll',draw);draw()})()</script>`;
+    const scrolledDown = async (): Promise<void> => {
+      await pageNow().evaluate(() => {
+        (document.querySelector('main') as HTMLElement).scrollTop = 1500;
+      });
+      await pageNow().waitForTimeout(100);
+      await pageNow().evaluate(() => {
+        (window as unknown as { counting: boolean }).counting = true;
+      });
+    };
+
+    it('looks a copy up again when an earlier scroll took its row off the page, before it reads it, so it is never read as drawn at 0% opacity', async () => {
+      const labels: string[] = [];
+      labels[12] = 'Coffee Stand refund<span style="position:absolute;left:0;top:0;width:400px;height:40px;background:#fff"></span>';
+      labels[13] = 'Coffee Stand';
+      const session = await open(appShell(virtual(labels)));
+      const shown = await step(session, 'expect-text "Coffee Stand"');
+      expect(passed(shown)).toBe('found "Coffee Stand" in the main area, <div> "Coffee Stand"');
+      const gone = await step(session, 'expect-no-text "Coffee Stand"');
+      expect(failed(gone)).toMatch(/^"Coffee Stand" is still shown in the main area, <div> "Coffee Stand" after 1 s /);
+      expect(all(shown) + all(gone)).not.toContain('0% opacity');
+    });
+
+    it('judges the copy a list draws in place of words that a scroll for other words took off the page, and names their place where they were', async () => {
+      const session = await open(appShell(below((i) => (i === 3 ? 'Coffee Stand' : `Row ${i + 1}`))));
+      await scrolledDown();
+      const gone = await step(session, 'expect-no-text "Coffee Stand"');
+      expect(failed(gone)).toMatch(/^"Coffee Stand" is still shown in the main area, <div> "Coffee Stand" after 1 s /);
+      const shown = await step(session, 'expect-text "Coffee Stand"');
+      expect(passed(shown)).toBe('found "Coffee Stand" in the main area, <div> "Coffee Stand"');
+      expect(all(shown) + all(gone)).not.toMatch(/0% opacity|outside the main area/);
+    });
+
+    it('of several copies judges the one drawn where the words were', async () => {
+      const session = await open(appShell(below((i) => (i === 3 || i === 8 ? 'Coffee Stand' : `Row ${i + 1}`))));
+      await scrolledDown();
+      const gone = await step(session, 'expect-no-text "Coffee Stand"');
+      expect(failed(gone)).toMatch(/^"Coffee Stand" is still shown in the main area, <div> "Coffee Stand" after 1 s /);
+      expect(passed(await step(session, 'expect-text "Coffee Stand"'))).toBe('found "Coffee Stand" in the main area, <div> "Coffee Stand"');
+      expect(all(gone)).not.toMatch(/0% opacity|outside the main area|drew it again/);
+    });
+
+    it('looks up a field value and an accessible name in a row the list drew again, as it does text', async () => {
+      const session = await open(appShell(virtual([], 'field')));
+      const value = await step(session, 'expect-text "Shop 14"');
+      expect(passed(value)).toBe('found "Shop 14" in the main area, inside textbox');
+      expect(failed(await step(session, 'expect-no-text "Shop 14"'))).toMatch(/^"Shop 14" is still shown in the main area, inside textbox after 1 s \(at [^)]*\)\.$/);
+      expect(passed(await step(session, 'expect-text "Edit row 14"'))).toBe('found "Edit row 14" in the main area, button "Edit row 14"; it is the accessible name of button "Edit row 14", not text drawn on screen');
+      expect(failed(await step(session, 'expect-no-text "Edit row 14"'))).toMatch(/^"Edit row 14" is still shown in the main area, button "Edit row 14" after 1 s \(at [^)]*\); it is the accessible name of button "Edit row 14", not text drawn on screen\.$/);
+      expect(all(value)).not.toMatch(/drew it again|outside the main area/);
+    });
+
+    it('cannot be sure when no copy lies where the words were, names their place where they were, and does not let expect-no-text pass', async () => {
+      const session = await open(appShell(below((i, draws) => ((i - (draws % 3) + 3) % 3 === 0 && i < 12 ? 'Coffee Stand' : `Row ${i + 1}`))));
+      await scrolledDown();
+      const gone = await step(session, 'expect-no-text "Coffee Stand"');
+      expect(failed(gone)).toMatch(
+        /^"Coffee Stand" is still shown in the main area, <div> "Coffee Stand" after 1 s \(at [^)]*\); a person may still see it: the page drew it again while the driver scrolled, and the driver could not tell which copy, if any, now stands for it, so what a person sees there could not be checked\.$/,
+      );
+      const shown = await step(session, 'expect-text "Coffee Stand"');
+      expect(failed(shown)).toMatch(/^"Coffee Stand" is present in the main area, <div> "Coffee Stand", but the driver cannot be sure a person sees it: the page drew it again while the driver scrolled, /);
+      expect(all(shown) + all(gone)).not.toMatch(/0% opacity|outside the main area/);
+    });
+  });
+
+  describe('a box shown inline clips nothing, whatever its overflow', () => {
+    it('reads words in an inline box with overflow hidden as a browser draws them, and still clips an inline-block', async () => {
+      const session = await open(
+        appShell(`<h1>Accounts</h1><p>Before <span style="overflow:hidden">Inline words</span> after</p>
+          <p>Name: <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:160px">Truncate class on an inline span</span></p>
+          <p>Bold: <span style="overflow:hidden"><b>Words in a child of the inline box</b></span></p>
+          <p>Control: <span style="display:inline-block;overflow:hidden;width:0">Inline block cut words</span></p>`),
+      );
+      expect(passed(await step(session, 'expect-text "Inline words"'))).toBe('found "Inline words" in the main area, <span> "Inline words"');
+      expect(passed(await step(session, 'expect-text "Before Inline words after"'))).toBe('found "Before Inline words after" in the main area, paragraph "Before Inline words after"');
+      expect(passed(await step(session, 'expect-text "Truncate class on an inline span"'))).toBe('found "Truncate class on an inline span" in the main area, <span> "Truncate class on an inline span"');
+      expect(passed(await step(session, 'expect-text "Words in a child of the inline box"'))).toBe('found "Words in a child of the inline box" in the main area, <b> "Words in a child of the inline box"');
+      for (const text of ['Inline words', 'Truncate class on an inline span', 'Words in a child of the inline box']) {
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, `));
+      }
+      expect(passed(await step(session, 'expect-text "Inline block cut words"'))).toMatch(/; it is screen-reader-only text, clipped to a box too small to draw it$/);
+    });
+  });
+
+  describe('an SVG shape, a border and a layer drawn with ::before or ::after cover words', () => {
+    const LAYERS =
+      '<style>.veil{position:relative;width:320px}.veil::after{content:"";position:absolute;inset:0;background:#1d4ed8}.lid{position:absolute;inset:0}.lid::before{content:"";position:absolute;inset:0;background:#1d4ed8}.own{position:relative;width:320px;margin:0;line-height:40px}.own::after{content:"";position:absolute;inset:0;background:#1d4ed8}.tint::after{content:"";position:absolute;inset:0;background:rgba(29,78,216,.5)}.stretch{position:relative;width:320px}.stretch a::after{content:"";position:absolute;inset:0}.under::before{content:"";position:absolute;inset:0;background:#fde68a;z-index:-1}</style>';
+    const covered = appShell(`${LAYERS}<h1>Covers</h1>
+      <div style="position:relative;width:320px"><p style="margin:0;line-height:40px">Harbor words here</p><svg style="position:absolute;left:0;top:0" width="320" height="40"><rect width="320" height="40" fill="#1d4ed8"/></svg></div>
+      <div class="veil"><p style="margin:0;line-height:40px">Veiled by its card</p></div>
+      <div style="position:relative;width:320px"><p style="margin:0;line-height:40px">Under a neighbour layer</p><div class="lid"></div></div>
+      <div style="position:relative;width:320px;margin-top:20px"><p style="margin:0;line-height:40px">Under a thick border</p><div style="position:absolute;left:0;top:0;width:0;height:0;border:20px solid #1d4ed8;border-width:20px 160px"></div></div>
+      <p class="own">Under its own layer</p>
+      <div class="tint" style="position:relative;width:320px"><p style="margin:0;line-height:40px">Tinted by its card</p></div>`);
+    const clear = appShell(`${LAYERS}<h1>Not covers</h1>
+      <div class="stretch"><p style="margin:0;line-height:40px">Card with a stretched link</p><a href="#">Open</a></div>
+      <div style="position:relative;width:320px"><p style="margin:0;line-height:40px;padding:0 8px">Framed by a thin border</p><div style="position:absolute;inset:0;border:1px solid #1d4ed8"></div></div>
+      <div style="position:relative;width:320px"><p style="margin:0;line-height:40px;padding:0 8px">Framed by an SVG outline</p><svg style="position:absolute;left:0;top:0" width="320" height="40"><rect x="1" y="1" width="318" height="38" fill="none" stroke="#1d4ed8"/></svg></div>
+      <p class="under" style="position:relative;width:320px;margin:0;line-height:40px">Over its own layer below</p>`);
+
+    it('fails expect-text on words under an SVG shape, a border or a layer that paints, and says what covers them', async () => {
+      const session = await open(covered);
+      expect(failed(await step(session, 'expect-text "Harbor words here"'))).toMatch(/^"Harbor words here" is present in the main area, paragraph "Harbor words here", but a person cannot see it: it is covered by <rect>\.$/);
+      expect(failed(await step(session, 'expect-text "Veiled by its card"'))).toMatch(/but a person cannot see it: it is covered by a layer that <div> "Veiled by its card" draws with ::after\.$/);
+      expect(failed(await step(session, 'expect-text "Under a neighbour layer"'))).toMatch(/but a person cannot see it: it is covered by a layer that <div> draws with ::before\.$/);
+      expect(failed(await step(session, 'expect-text "Under a thick border"'))).toMatch(/but a person cannot see it: it is covered by <div>\.$/);
+      expect(failed(await step(session, 'expect-text "Under its own layer"'))).toMatch(/but a person cannot see it: it is covered by a layer that paragraph "Under its own layer" draws with ::after\.$/);
+      expect(failed(await step(session, 'expect-text "Tinted by its card"'))).toMatch(/but the driver cannot be sure a person sees it: something see-through is drawn over it \(a layer that <div> "Tinted by its card" draws with ::after\)\.$/);
+    });
+
+    it('passes expect-no-text on words such a cover hides, and fails it on words a see-through layer leaves in sight', async () => {
+      const session = await open(covered);
+      for (const text of ['Harbor words here', 'Veiled by its card', 'Under a neighbour layer', 'Under a thick border', 'Under its own layer']) {
+        expect(passed(await step(session, `expect-no-text "${text}"`)), text).toMatch(/is not shown in the whole page; it is present but not visible: it is covered by /);
+      }
+      expect(failed(await step(session, 'expect-no-text "Tinted by its card"'))).toMatch(/a person may still see it: something see-through is drawn over it/);
+    });
+
+    it('cannot be sure of words drawn through a clip-path, a mask or a filter on their element or a box around it, and passes words under a shadow filter', async () => {
+      const session = await open(
+        appShell(`<h1>Clipping</h1><p style="clip-path:circle(0)">Clipped words</p><p style="filter:opacity(0)">Filtered words</p>
+          <p style="-webkit-mask-image:linear-gradient(transparent,transparent);mask-image:linear-gradient(transparent,transparent)">Masked words</p>
+          <div style="filter:brightness(0)"><p>Words in a darkened card</p></div><div style="filter:drop-shadow(0 1px 2px rgba(0,0,0,.4))"><p>Words in a shadowed card</p></div>
+          <span style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">Read aloud only</span>`),
+      );
+      const notSure = (what: string) => new RegExp(`but the driver cannot be sure a person sees it: it is drawn through ${what}, which the driver does not read\\.$`);
+      expect(failed(await step(session, 'expect-text "Clipped words"'))).toMatch(notSure('a clip-path on paragraph "Clipped words"'));
+      expect(failed(await step(session, 'expect-text "Filtered words"'))).toMatch(notSure('a filter on paragraph "Filtered words"'));
+      expect(failed(await step(session, 'expect-text "Masked words"'))).toMatch(notSure('a mask on paragraph "Masked words"'));
+      expect(failed(await step(session, 'expect-text "Words in a darkened card"'))).toMatch(notSure('a filter on <div> "Words in a darkened card"'));
+      for (const text of ['Clipped words', 'Filtered words', 'Masked words', 'Words in a darkened card']) {
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(/a person may still see it: it is drawn through a /);
+      }
+      expect(passed(await step(session, 'expect-text "Words in a shadowed card"'))).toBe('found "Words in a shadowed card" in the main area, paragraph "Words in a shadowed card"');
+      expect(passed(await step(session, 'expect-text "Read aloud only"'))).toMatch(/; it is screen-reader-only text, clipped to a box too small to draw it$/);
+    });
+
+    it('passes expect-text on words under a layer, a frame or an outline that draws nothing over them, and on words over a layer drawn below them', async () => {
+      const session = await open(clear);
+      for (const text of ['Card with a stretched link', 'Framed by a thin border', 'Framed by an SVG outline', 'Over its own layer below']) {
+        expect(passed(await step(session, `expect-text "${text}"`)), text).toMatch(new RegExp(`^found "${text}" in the main area, paragraph "${text}"$`));
+      }
+    });
+
+    const esc = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const THIN = (what: string) => `a line or edge of ${what} is drawn through it, and the driver cannot tell what of it a person still reads`;
+
+    it('cannot be sure of words with a thin line or edge drawn through their middle, never says a person cannot see them, and fails expect-no-text on them', async () => {
+      const line = (words: string, cover: string) => `<div style="position:relative;width:320px;height:40px"><p style="margin:0;line-height:40px">${words}</p>${cover}</div>`;
+      const svg = (inner: string) => `<svg style="position:absolute;left:0;top:0" width="320" height="40">${inner}</svg>`;
+      const session = await open(
+        appShell(`<h1>Lines</h1>
+          ${line('Struck by a 1 px SVG line', svg('<line x1="0" y1="20" x2="320" y2="20" stroke="#c00" stroke-width="1"/>'))}
+          ${line('Struck by a 3 px SVG line', svg('<line x1="0" y1="20" x2="320" y2="20" stroke="#c00" stroke-width="3"/>'))}
+          ${line('Struck by a 2 px SVG rect', svg('<rect x="0" y="19" width="320" height="2" fill="#c00"/>'))}
+          ${line('Struck by a 1 px border edge', '<div style="position:absolute;left:0;top:-20.5px;width:318px;height:40px;border-bottom:1px solid #333"></div>')}
+          ${line('Struck by a 1 px HTML box', '<div style="position:absolute;left:0;top:19.5px;width:320px;height:1px;background:#c00"></div>')}
+          <svg width="400" height="60" style="display:block"><text x="10" y="30" dominant-baseline="central" font-size="12">$2,250 mirrored tick</text><line x1="0" y1="30" x2="400" y2="30" stroke="#bbb" stroke-width="1"/></svg>
+          <svg width="400" height="80" style="display:block"><text id="slab" x="20" y="45" font-size="14">Slanted line label</text><path id="slant" d="M0 70 L 400 8" fill="none" stroke="#1d4ed8" stroke-width="2"/></svg>`),
+      );
+      await pageNow().evaluate(() => {
+        const label = (document.getElementById('slab') as Element).getBoundingClientRect();
+        const frame = ((document.getElementById('slab') as Element).closest('svg') as SVGSVGElement).getBoundingClientRect();
+        const x = (label.left + label.right) / 2 - frame.left;
+        const y = (label.top + label.bottom) / 2 - frame.top;
+        (document.getElementById('slant') as Element).setAttribute('d', `M${x - 120} ${y + 18} L ${x + 120} ${y - 18}`);
+      });
+      for (const [text, holder, what] of [
+        ['Struck by a 1 px SVG line', 'paragraph', '<line>'],
+        ['Struck by a 3 px SVG line', 'paragraph', '<line>'],
+        ['Struck by a 2 px SVG rect', 'paragraph', '<rect>'],
+        ['Struck by a 1 px border edge', 'paragraph', '<div>'],
+        ['Struck by a 1 px HTML box', 'paragraph', '<div>'],
+        ['$2,250 mirrored tick', '<text>', '<line>'],
+        ['Slanted line label', '<text>', '<path>'],
+      ]) {
+        const shown = failed(await step(session, `expect-text "${text}"`));
+        expect(shown, text).toBe(`"${text}" is present in the main area, ${holder} "${text}", but the driver cannot be sure a person sees it: ${THIN(what)}.`);
+        expect(shown, text).not.toContain('a person cannot see it');
+        const gone = failed(await step(session, `expect-no-text "${text}"`));
+        expect(gone, text).toMatch(new RegExp(`^"${esc(text)}" is still shown in the main area, ${esc(holder)} "${esc(text)}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(THIN(what))}\\.$`));
+      }
+    }, 30_000);
+
+    it('names the letters under a thin line as under a line or edge, beside letters a solid box hides, when words are only partly on show', async () => {
+      const session = await open(
+        appShell(`<h1>Partly</h1><div style="position:relative;width:max-content"><p style="margin:0;line-height:40px">Harborview Grocer and Bakery</p>
+          <svg style="position:absolute;left:0;top:0" width="60" height="40"><line x1="0" y1="20" x2="60" y2="20" stroke="#c00" stroke-width="1"/></svg>
+          <div style="position:absolute;top:0;bottom:0;right:0;width:30%;background:#fff"></div></div>`),
+      );
+      const rest = `, and the rest is under a line or edge of <line> and covered by <div>.`;
+      const shown = failed(await step(session, 'expect-text "Harborview Grocer and Bakery"'));
+      expect(shown).toMatch(new RegExp(`^"Harborview Grocer and Bakery" is only partly on show in the main area, paragraph "Harborview Grocer and Bakery": a person sees "[^"]+"${esc(rest)}$`));
+      expect(shown).not.toContain('covered by <line>');
+      const gone = failed(await step(session, 'expect-no-text "Harborview Grocer and Bakery"'));
+      expect(gone).toMatch(new RegExp(`^"Harborview Grocer and Bakery" is still partly shown in the main area, paragraph "Harborview Grocer and Bakery" after 1 s \\(at [^)]*\\): a person sees "[^"]+"${esc(rest)}$`));
+    });
+
+    it('reads words as covered where covers in solid colours leave no gap over them between the fifths of the line, as a popover with a line across them and two boxes that meet across them do, and not sure where they leave one', async () => {
+      const box = (words: string, cover: string) => `<div style="position:relative;width:420px;height:40px;margin:12px 0"><p style="margin:0;line-height:40px">${words}</p>${cover}</div>`;
+      const session = await open(
+        appShell(`<h1>Under lines</h1>
+          ${box('Under a popover with a divider', '<div role="dialog" aria-label="Glossary" style="position:absolute;left:0;top:-10px;width:420px;height:60px;background:#fff;border:1px solid #333"><div id="divider" style="position:absolute;left:0;right:0;top:29.5px;height:1px;background:#ddd"></div></div>')}
+          ${box('Under a card with a seam', '<div style="position:absolute;inset:0;background:#fff"><div style="height:24px;background:#fff"></div><div style="height:16px;background:#f1f1f1"></div></div>')}
+          ${box('Under two halves', '<div style="position:absolute;inset:0"><div style="height:24px;background:#fff"></div><div style="height:16px;background:#f1f1f1"></div></div>')}
+          ${box('Under halves with a gap between them', '<div style="position:absolute;inset:0"><div style="height:22px;background:#fff"></div><div style="height:2px"></div><div style="height:16px;background:#f1f1f1"></div></div>')}
+          <div style="position:relative;width:420px;margin:12px 0"><p id="striped" style="margin:0;line-height:40px">Under three thin lines</p><svg id="stripes" style="position:absolute;left:0;top:0" width="420" height="40"></svg></div>
+          <div style="position:relative;width:420px;margin:12px 0"><p id="banded" style="margin:0;line-height:40px">Under one striped path</p><svg id="bands" style="position:absolute;left:0;top:0" width="420" height="40"></svg></div>`),
+      );
+      await pageNow().evaluate(() => {
+        const range = document.createRange();
+        range.selectNodeContents(document.getElementById('striped') as Element);
+        const words = range.getClientRects()[0];
+        const frame = (document.getElementById('stripes') as Element).getBoundingClientRect();
+        const top = words.top - frame.top;
+        const height = words.bottom - words.top;
+        (document.getElementById('stripes') as Element).innerHTML = [top + height / 5, top + height / 2, top + height - height / 5]
+          .map((y) => `<line x1="0" y1="${y}" x2="420" y2="${y}" stroke="#c00" stroke-width="1"/>`)
+          .join('');
+        const banded = document.createRange();
+        banded.selectNodeContents(document.getElementById('banded') as Element);
+        const lettered = banded.getClientRects()[0];
+        const bandTop = lettered.top - (document.getElementById('bands') as Element).getBoundingClientRect().top;
+        const bandHeight = lettered.bottom - lettered.top;
+        const bands = [bandTop + bandHeight / 5, bandTop + bandHeight / 2, bandTop + bandHeight - bandHeight / 5].map((y) => `M0 ${y - 0.5} H420 V${y + 0.5} H0 Z`).join(' ');
+        (document.getElementById('bands') as Element).innerHTML = `<path d="${bands}" fill="#c00"/>`;
+        const divider = document.getElementById('divider') as HTMLElement;
+        const under = document.createRange();
+        under.selectNodeContents((divider.closest('div[style*="relative"]') as Element).querySelector('p') as Element);
+        const line = under.getClientRects()[0];
+        const popover = (divider.parentElement as Element).getBoundingClientRect();
+        divider.style.top = `${(line.top + line.bottom) / 2 - 0.5 - popover.top - 1}px`;
+      });
+      expect(failed(await step(session, 'expect-text "Under a popover with a divider"'))).toBe('"Under a popover with a divider" is present in the main area, paragraph "Under a popover with a divider", but a person cannot see it: it is covered by dialog "Glossary".');
+      expect(passed(await step(session, 'expect-no-text "Under a popover with a divider"'))).toBe('"Under a popover with a divider" is not shown in the whole page; it is present but not visible: it is covered by dialog "Glossary" (paragraph "Under a popover with a divider")');
+      expect(failed(await step(session, 'expect-text "Under a card with a seam"'))).toBe('"Under a card with a seam" is present in the main area, paragraph "Under a card with a seam", but a person cannot see it: it is covered by <div>.');
+      expect(passed(await step(session, 'expect-no-text "Under a card with a seam"'))).toMatch(/^"Under a card with a seam" is not shown in the whole page; it is present but not visible: it is covered by <div> /);
+      expect(failed(await step(session, 'expect-text "Under two halves"'))).toBe('"Under two halves" is present in the main area, paragraph "Under two halves", but a person cannot see it: it is covered by <div>.');
+      expect(passed(await step(session, 'expect-no-text "Under two halves"'))).toMatch(/^"Under two halves" is not shown in the whole page; it is present but not visible: it is covered by <div> /);
+      for (const [text, what] of [
+        ['Under halves with a gap between them', '<div>'],
+        ['Under three thin lines', '<line>'],
+        ['Under one striped path', '<path>'],
+      ]) {
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but the driver cannot be sure a person sees it: ${THIN(what)}.`);
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, paragraph "${text}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(THIN(what))}\\.$`));
+      }
+    }, 30_000);
   });
 
   describe('words a person sees only in part', () => {
