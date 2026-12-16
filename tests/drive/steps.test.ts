@@ -285,6 +285,14 @@ describe('parseStep refuses quoting slips instead of guessing', () => {
     expect(error('expect-no-text Could not save full')).toMatch(/quote the text/i);
     expect(error('expect-text "Net Worth" full in "Primary"')).toMatch(/full or in/);
   });
+
+  it('reads full after quoted text on wait-text too, and names it in the usage and in what the step does', () => {
+    expect(step('wait-text "Saved" full')).toEqual({ kind: 'wait-text', text: 'Saved', full: true });
+    const guide = STEP_GUIDE.find((g) => g.name === 'wait-text');
+    expect(guide?.usage).toBe('wait-text <text> [full]');
+    expect(guide?.does).toBe('Wait until the text is shown, up to --timeout; full after quoted text searches the sidebar and the page behind a modal dialog too.');
+    expect(error('wait-text ""')).toBe('wait-text needs some text. Write it as: wait-text <text> [full]');
+  });
 });
 
 describe('parseStep keeps screenshots inside the evidence folder', () => {

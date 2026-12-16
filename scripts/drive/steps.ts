@@ -32,8 +32,8 @@ export const STEP_GUIDE = [
   },
   {
     name: 'wait-text',
-    usage: 'wait-text <text>',
-    does: 'Wait until the text is shown, up to --timeout.',
+    usage: 'wait-text <text> [full]',
+    does: 'Wait until the text is shown, up to --timeout; full after quoted text searches the sidebar and the page behind a modal dialog too.',
   },
   {
     name: 'expect-text',

@@ -1249,12 +1249,67 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   type Box = { left: number; top: number; right: number; bottom: number };
   const intersect = (a: Box, b: Box): Box => ({ left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) });
   const empty = (b: Box) => b.right - b.left < 1 || b.bottom - b.top < 1;
-  const tiny = (el: Element) => {
+  const outOfFlow = (el: Element) => ['absolute', 'fixed'].includes(styleOf(el).position);
+  const paddingBoxOf = (el: Element): Box => {
     const r = el.getBoundingClientRect();
-    return r.width <= 2 || r.height <= 2;
+    return { left: r.left + el.clientLeft, top: r.top + el.clientTop, right: r.left + el.clientLeft + el.clientWidth, bottom: r.top + el.clientTop + el.clientHeight };
   };
-  type Clipped = { box: Box | null; by: Element | 'page' | null; byEllipsis: boolean; reader: boolean; part: Box; cutBy: Element | 'page' | null; cutByEllipsis: boolean };
-  type Clip = { box: Box | null; by: Element | null; reader: boolean; area: Box | null; scroller: boolean; ellipsis: boolean };
+  const contentBoxOf = (el: Element): Box => {
+    const style = styleOf(el);
+    const p = paddingBoxOf(el);
+    return { left: p.left + parseFloat(style.paddingLeft), top: p.top + parseFloat(style.paddingTop), right: p.right - parseFloat(style.paddingRight), bottom: p.bottom - parseFloat(style.paddingBottom) };
+  };
+  const CLIP_MARGIN = /^(?:(content-box|padding-box|border-box)\s*)?(?:(\d*\.?\d+(?:e[+-]?\d+)?)px)?$/;
+  const atLayoutSize = (el: Element): boolean => {
+    for (let a: Element | null = el; a !== null; a = a.parentElement) {
+      if (a instanceof SVGElement) return false;
+      const style = styleOf(a);
+      if (style.transform !== '' && style.transform !== 'none' && !/^matrix\(1, 0, 0, 1, [^,]+, [^,]+\)$/.test(style.transform)) return false;
+      if (style.translate !== '' && style.translate !== 'none' && parseFloat(style.translate.split(/\s+/)[2] ?? '0') !== 0) return false;
+      if (style.scale !== '' && style.scale !== 'none' && !style.scale.split(/\s+/).every((n) => Number(n) === 1)) return false;
+      if (style.rotate !== '' && style.rotate !== 'none' && parseFloat(style.rotate.split(/\s+/).pop() ?? '') !== 0) return false;
+      const path = style.getPropertyValue('offset-path');
+      if (path !== '' && path !== 'none') return false;
+      const zoom = style.getPropertyValue('zoom');
+      if (zoom !== '' && Number(zoom) !== 1) return false;
+    }
+    return true;
+  };
+  const clipEdge = (el: Element): Box | 'unread' | 'scaled' | null => {
+    const style = styleOf(el);
+    if (style.overflowX !== 'clip' || style.overflowY !== 'clip') return null;
+    const value = style.getPropertyValue('overflow-clip-margin').trim();
+    const match = CLIP_MARGIN.exec(value);
+    if (value === '' || match === null) return 'unread';
+    const named = match[1] ?? 'padding-box';
+    const by = parseFloat(match[2] ?? '0');
+    if (named === 'padding-box' && by === 0) return null;
+    if (!atLayoutSize(el)) return 'scaled';
+    const r = el.getBoundingClientRect();
+    const from = named === 'border-box' ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : named === 'content-box' ? contentBoxOf(el) : paddingBoxOf(el);
+    return { left: from.left - by, top: from.top - by, right: from.right + by, bottom: from.bottom + by };
+  };
+  const measureOf = (el: Element): { width: number; height: number } => {
+    const edge = clipEdge(el);
+    return edge === null || typeof edge === 'string' ? el.getBoundingClientRect() : { width: edge.right - edge.left, height: edge.bottom - edge.top };
+  };
+  const readerBox = (el: Element) => {
+    const r = measureOf(el);
+    return outOfFlow(el) && r.width <= 2 && r.height <= 2;
+  };
+  const squeezeOf = (el: Element): string | null => {
+    const r = measureOf(el);
+    const style = styleOf(el);
+    const px = (n: number) => `${Math.round(n * 10) / 10} px`;
+    const narrow = style.overflowX !== 'visible' && r.width <= 2;
+    const flat = style.overflowY !== 'visible' && r.height <= 2;
+    if (narrow && flat) return `squeezed to ${px(r.width)} wide and ${px(r.height)} high`;
+    if (narrow) return `squeezed to ${px(r.width)} wide`;
+    if (flat) return `squeezed to ${px(r.height)} high`;
+    return null;
+  };
+  type Clipped = { box: Box | null; by: Element | 'page' | null; byEllipsis: boolean; reader: boolean; part: Box; cutBy: Element | 'page' | null; cutByEllipsis: boolean; unread: Element | null };
+  type Clip = { box: Box | null; by: Element | null; reader: boolean; area: Box | null; scroller: boolean; ellipsis: boolean; unread: boolean };
   const OWN_BOX = /^(block|flex|grid|list-item|flow-root|table|table-.*)$/;
   const ownLineText = (el: Element): Node[] => {
     const nodes: Node[] = [];
@@ -1341,16 +1396,18 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   };
   const clipBy = (box: Box, el: Element, mode: 'reach' | 'now', glyph: Box): Clip => {
     const style = styleOf(el);
-    if (style.clip !== 'auto' && style.clip !== '' && /rect\(\s*0(px)?[,\s]+0(px)?[,\s]+0(px)?[,\s]+0(px)?\s*\)/.test(style.clip)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false };
-    if (/inset\(\s*50%/.test(style.clipPath)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false };
-    if (style.display === 'inline') return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false };
+    if (outOfFlow(el) && style.clip !== 'auto' && style.clip !== '' && /rect\(\s*0(px)?[,\s]+0(px)?[,\s]+0(px)?[,\s]+0(px)?\s*\)/.test(style.clip)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false, unread: false };
+    if (/inset\(\s*50%/.test(style.clipPath)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false, unread: false };
+    if (style.display === 'inline' || style.display === 'contents') return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false, unread: false };
     const clipsX = style.overflowX !== 'visible';
     const clipsY = style.overflowY !== 'visible';
-    if (!clipsX && !clipsY) return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false };
+    if (!clipsX && !clipsY) return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false, unread: false };
     const r = el.getBoundingClientRect();
-    const inner: Box = { left: r.left + el.clientLeft, top: r.top + el.clientTop, right: r.left + el.clientLeft + el.clientWidth, bottom: r.top + el.clientTop + el.clientHeight };
-    const scrollsX = style.overflowX === 'auto' || style.overflowX === 'scroll';
-    const scrollsY = style.overflowY === 'auto' || style.overflowY === 'scroll';
+    const edge = clipEdge(el);
+    const inner: Box = typeof edge === 'string' ? contentBoxOf(el) : (edge ?? paddingBoxOf(el));
+    const unread = typeof edge === 'string' && narrowed(box, intersect(box, inner));
+    const scrollsX = (style.overflowX === 'auto' || style.overflowX === 'scroll') && r.width > 2;
+    const scrollsY = (style.overflowY === 'auto' || style.overflowY === 'scroll') && r.height > 2;
     const reach = mode === 'reach';
     const rtl = style.direction === 'rtl';
     const ellipsis = clipsX && !scrollsX && ((style.textOverflow === 'ellipsis' && textRunsPast(el, style, rtl)) || clampsAt(el, style, glyph)) && !leadsItsLine(glyph, el, rtl);
@@ -1365,11 +1422,11 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     };
     const next = intersect(box, area);
     const scroller = reach && (scrollsX || scrollsY);
-    if (empty(next)) return { box: null, by: el, reader: tiny(el), area, scroller, ellipsis };
+    if (empty(next)) return { box: null, by: el, reader: readerBox(el), area, scroller, ellipsis, unread };
     if (scroller) {
-      return { box: { left: scrollsX ? inner.left : next.left, right: scrollsX ? inner.right : next.right, top: scrollsY ? inner.top : next.top, bottom: scrollsY ? inner.bottom : next.bottom }, by: null, reader: false, area, scroller, ellipsis };
+      return { box: { left: scrollsX ? inner.left : next.left, right: scrollsX ? inner.right : next.right, top: scrollsY ? inner.top : next.top, bottom: scrollsY ? inner.bottom : next.bottom }, by: null, reader: false, area, scroller, ellipsis, unread };
     }
-    return { box: next, by: null, reader: false, area, scroller, ellipsis };
+    return { box: next, by: null, reader: false, area, scroller, ellipsis, unread };
   };
   const narrowed = (before: Box, after: Box) => after.left - before.left > 0.5 || before.right - after.right > 0.5 || after.top - before.top > 0.5 || before.bottom - after.bottom > 0.5;
   const clipThrough = (rect: Box, start: Element, ownContent: boolean, mode: 'reach' | 'now'): Clipped => {
@@ -1378,6 +1435,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     let open = true;
     let cutBy: Element | 'page' | null = null;
     let cutByEllipsis = false;
+    let unread: Element | null = null;
     const narrow = (area: Box | null, by: Element | 'page', scroller: boolean, ellipsis: boolean) => {
       if (!open || area === null) return;
       const next = intersect(part, area);
@@ -1391,8 +1449,9 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     let el: Element = start;
     if (ownContent) {
       const own = clipBy(box, el, mode, rect);
+      if (own.unread) unread = el;
       narrow(own.area, el, own.scroller, own.ellipsis);
-      if (own.box === null) return { box: null, by: own.by, byEllipsis: own.ellipsis, reader: own.reader, part, cutBy, cutByEllipsis };
+      if (own.box === null) return { box: null, by: own.by, byEllipsis: own.ellipsis, reader: own.reader, part, cutBy, cutByEllipsis, unread };
       box = own.box;
     }
     let fixed = false;
@@ -1404,8 +1463,9 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       }
       if (next === null || next === document.documentElement || next === document.body.parentElement) break;
       const clipped = clipBy(box, next, mode, rect);
+      if (clipped.unread && unread === null) unread = next;
       narrow(clipped.area, next, clipped.scroller, clipped.ellipsis);
-      if (clipped.box === null) return { box: null, by: clipped.by, byEllipsis: clipped.ellipsis, reader: clipped.reader, part, cutBy, cutByEllipsis };
+      if (clipped.box === null) return { box: null, by: clipped.by, byEllipsis: clipped.ellipsis, reader: clipped.reader, part, cutBy, cutByEllipsis, unread };
       box = clipped.box;
       el = next;
     }
@@ -1414,10 +1474,10 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       fixed || mode === 'now' ? viewportRect() : { left: -scroller.scrollLeft, top: -scroller.scrollTop, right: scroller.scrollWidth - scroller.scrollLeft, bottom: scroller.scrollHeight - scroller.scrollTop };
     narrow(page, 'page', false, false);
     box = intersect(box, page);
-    if (empty(box)) return { box: null, by: 'page', byEllipsis: false, reader: false, part, cutBy, cutByEllipsis };
-    return { box, by: null, byEllipsis: false, reader: false, part, cutBy, cutByEllipsis };
+    if (empty(box)) return { box: null, by: 'page', byEllipsis: false, reader: false, part, cutBy, cutByEllipsis, unread };
+    return { box, by: null, byEllipsis: false, reader: false, part, cutBy, cutByEllipsis, unread };
   };
-  type Paint = 'opaque' | 'partial' | 'none';
+  type Paint = 'opaque' | 'partial' | 'unread' | 'none';
   type Layer = '::before' | '::after';
   const SIDES = ['top', 'right', 'bottom', 'left'] as const;
   const borderShows = (style: CSSStyleDeclaration, side: (typeof SIDES)[number]): boolean =>
@@ -1437,24 +1497,49 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   const shapePaint = (el: Element, style: CSSStyleDeclaration): Paint => {
     const tag = el.tagName.toLowerCase();
     if (!SHAPES.has(tag)) return 'none';
-    if (tag === 'image') return 'opaque';
+    if (tag === 'image') return 'unread';
     const parts = [fillOf(style.fill, style.fillOpacity), fillOf(style.stroke, style.strokeOpacity)].filter((part) => part !== 'none');
     if (parts.length === 0) return 'none';
     return SHAPE_TEXT.has(tag) || parts.includes('partial') ? 'partial' : 'opaque';
   };
+  const MEDIA = new Set(['img', 'video', 'canvas']);
+  const FRAMES = new Set(['iframe', 'frame', 'embed', 'object']);
   const paintAt = (el: Element, x: number, y: number): Paint => {
     const tag = el.tagName.toLowerCase();
-    if (['img', 'video', 'canvas', 'iframe', 'picture'].includes(tag)) return 'opaque';
     const style = styleOf(el);
     if (el instanceof SVGElement && tag !== 'svg' && tag !== 'foreignobject') return shapePaint(el, style);
+    const box = boxPaint(el, style, x, y);
+    if (box === 'opaque') return box;
+    if (FRAMES.has(tag) || MEDIA.has(tag)) return 'unread';
+    return box;
+  };
+  const clipOf = (style: CSSStyleDeclaration): string => {
+    const s = style as CSSStyleDeclaration & { webkitBackgroundClip?: string };
+    const last = (list: string | undefined) => (list ?? '').split(',').pop()?.trim() ?? '';
+    return last(s.webkitBackgroundClip) === 'text' ? 'text' : last(s.backgroundClip) || 'border-box';
+  };
+  const unpadded = (style: CSSStyleDeclaration): boolean => SIDES.every((side) => parseFloat(style.getPropertyValue(`padding-${side}`)) === 0);
+  const fillsPadding = (style: CSSStyleDeclaration): boolean => {
+    const clip = clipOf(style);
+    return clip === 'border-box' || clip === 'padding-box' || (clip === 'content-box' && unpadded(style));
+  };
+  const paintsWhole = (style: CSSStyleDeclaration): boolean =>
+    clipOf(style) === 'border-box' || (fillsPadding(style) && SIDES.every((side) => parseFloat(style.getPropertyValue(`border-${side}-width`)) === 0 || borderShows(style, side)));
+  const boxPaint = (el: Element, style: CSSStyleDeclaration, x: number, y: number): Paint => {
     const r = el.getBoundingClientRect();
-    const band = { top: y - r.top < parseFloat(style.borderTopWidth), right: r.right - x < parseFloat(style.borderRightWidth), bottom: r.bottom - y < parseFloat(style.borderBottomWidth), left: x - r.left < parseFloat(style.borderLeftWidth) };
-    const inBand = SIDES.filter((side) => band[side]);
+    const width = (side: (typeof SIDES)[number]) => parseFloat(style.getPropertyValue(`border-${side}-width`));
+    const inset = (side: (typeof SIDES)[number]) => width(side) + parseFloat(style.getPropertyValue(`padding-${side}`));
+    const from = { top: y - r.top, right: r.right - x, bottom: r.bottom - y, left: x - r.left };
+    const inBand = SIDES.filter((side) => from[side] < width(side));
     const edges = inBand.filter((side) => borderShows(style, side));
     if (edges.length > 0) return edges.every((side) => borderSolid(style, side)) ? 'opaque' : 'partial';
-    const alpha = inBand.length > 0 && style.backgroundClip !== 'border-box' ? 0 : alphaOf(style.backgroundColor);
-    const image = !(inBand.length > 0 && style.backgroundClip !== 'border-box') && style.backgroundImage !== 'none';
-    if (alpha === 255 && !image) return 'opaque';
+    const clip = clipOf(style);
+    const known = ['border-box', 'padding-box', 'content-box', 'text'].includes(clip);
+    const painted =
+      clip === 'border-box' || (clip === 'padding-box' && inBand.length === 0) || (clip === 'content-box' && SIDES.every((side) => from[side] >= inset(side))) || !known;
+    const alpha = painted ? alphaOf(style.backgroundColor) : 0;
+    const image = painted && style.backgroundImage !== 'none';
+    if (alpha === 255 && !image && known) return 'opaque';
     if (image || alpha > 0 || (style.backdropFilter ?? 'none') !== 'none') return 'partial';
     return 'none';
   };
@@ -1480,12 +1565,14 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   const layerPaint = (el: Element, which: Layer): Paint => {
     if (!hasLayer(el, which)) return 'none';
     const style = layerStyle(el, which);
-    if (style.visibility !== 'visible') return 'none';
+    if (style.visibility !== 'visible' || parseFloat(style.opacity) === 0) return 'none';
     const text = !/^"\s*"$/.test(style.content);
     const edges = SIDES.filter((side) => borderShows(style, side));
-    const alpha = alphaOf(style.backgroundColor);
-    if (style.backgroundImage === 'none' && alpha === 0 && edges.length === 0 && !text && style.boxShadow === 'none' && (style.backdropFilter ?? 'none') === 'none') return 'none';
-    const solid = style.backgroundImage === 'none' && alpha === 255 && !text && !(parseFloat(style.opacity) < 1) && edges.every((side) => borderSolid(style, side));
+    const ground = clipOf(style) !== 'text';
+    const alpha = ground ? alphaOf(style.backgroundColor) : 0;
+    const image = ground && style.backgroundImage !== 'none';
+    if (!image && alpha === 0 && edges.length === 0 && !text && style.boxShadow === 'none' && (style.backdropFilter ?? 'none') === 'none') return 'none';
+    const solid = !image && alpha === 255 && paintsWhole(style) && !text && !(parseFloat(style.opacity) < 1) && edges.every((side) => borderSolid(style, side));
     return solid ? 'opaque' : 'partial';
   };
   const PART_ATTR = `data-${args.styleId}-part`;
@@ -1506,11 +1593,36 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     }
     return null;
   };
-  type Cover = { state: 'clear' | 'hidden' | 'unsure'; by: Element | null; layer?: Layer; over?: boolean; thin?: boolean };
+  const fadedOut = (el: Element, stopAt: Element): boolean => {
+    for (let a: Element | null = el; a !== null && !a.contains(stopAt); a = a.parentElement) {
+      if (parseFloat(styleOf(a).opacity) === 0) return true;
+    }
+    return false;
+  };
+  const SHADOWS_ONLY = /^(drop-shadow\((?:[^()]|\([^()]*\))*\)\s*)+$/;
+  const effectOf = (style: CSSStyleDeclaration): string | null => {
+    const s = style as CSSStyleDeclaration & { webkitMaskImage?: string };
+    if (s.mixBlendMode !== '' && s.mixBlendMode !== 'normal') return 'a blend mode';
+    const masks = [s.maskImage, s.webkitMaskImage, s.getPropertyValue('-webkit-mask-box-image-source')];
+    if (masks.some((mask) => mask !== undefined && mask !== '' && mask !== 'none')) return 'a mask';
+    if (s.filter !== '' && s.filter !== 'none' && !SHADOWS_ONLY.test(s.filter.trim())) return 'a filter';
+    return null;
+  };
+  const effectBetween = (el: Element, stopAt: Element): string | null => {
+    for (let a: Element | null = el; a !== null && !a.contains(stopAt); a = a.parentElement) {
+      const effect = effectOf(styleOf(a));
+      if (effect !== null) return a === el ? effect : `${effect} on ${describe(a)}`;
+    }
+    return null;
+  };
+  type Cover = { state: 'clear' | 'hidden' | 'unsure'; by: Element | null; layer?: Layer; over?: boolean; thin?: boolean; effect?: string; unread?: boolean };
   const CLEAR: Cover = { state: 'clear', by: null };
   const coveredBy = (paint: Paint, el: Element, target: Element, layer?: Layer): Cover => {
-    const state = paint === 'opaque' && fadedBetween(el, target) === null ? 'hidden' : 'unsure';
-    return layer === undefined ? { state, by: el } : { state, by: el, layer };
+    const at: Cover = layer === undefined ? { state: 'unsure', by: el } : { state: 'unsure', by: el, layer };
+    const effect = (layer === undefined ? null : effectOf(layerStyle(el, layer))) ?? effectBetween(el, target);
+    if (effect !== null) return { ...at, effect };
+    if (paint === 'unread') return { ...at, unread: true };
+    return paint === 'opaque' && fadedBetween(el, target) === null ? { ...at, state: 'hidden' } : at;
   };
   const ownLayerAt = (target: Element, x: number, y: number): Cover => {
     for (const which of ['::after', '::before'] as const) {
@@ -1518,7 +1630,10 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       if (paint === 'none') continue;
       const style = layerStyle(target, which);
       if (style.position === 'static' || parseInt(style.zIndex, 10) < 0) continue;
-      if (partAt(target, which === '::after' ? 'after' : 'before', x, y, null)) return { state: paint === 'opaque' ? 'hidden' : 'unsure', by: target, layer: which };
+      if (!partAt(target, which === '::after' ? 'after' : 'before', x, y, null)) continue;
+      const effect = effectOf(style);
+      if (effect !== null) return { state: 'unsure', by: target, layer: which, effect };
+      return { state: paint === 'opaque' ? 'hidden' : 'unsure', by: target, layer: which };
     }
     return CLEAR;
   };
@@ -1535,6 +1650,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       }
       const around = el.contains(target);
       if (around && !hit) return found;
+      if (!around && fadedOut(el, target)) continue;
       const over = hit ? target : null;
       let layered = false;
       for (const which of ['::after', '::before'] as const) {
@@ -1616,7 +1732,6 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     }
     return false;
   };
-  const SHADOWS_ONLY = /^(drop-shadow\((?:[^()]|\([^()]*\))*\)\s*)+$/;
   const drawnThrough = (el: Element): string | null => {
     for (let a: Element | null = el; a !== null; a = a.parentElement) {
       const style = styleOf(a) as CSSStyleDeclaration & { webkitMaskImage?: string };
@@ -1662,7 +1777,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   const cutText = (by: Element | 'page' | null, ellipsis: boolean): string => {
     if (by === 'page') return 'placed partly outside the page';
     if (by === null) return 'cut off';
-    return `cut off${ellipsis ? ' with an ellipsis' : ''} by ${describe(by)}`;
+    const squeeze = squeezeOf(by);
+    return `cut off${ellipsis ? ' with an ellipsis' : ''} by ${describe(by)}${squeeze === null ? '' : `, ${squeeze}`}`;
   };
   const REDRAWN = 'the page drew it again while the driver scrolled, and the driver could not tell which copy, if any, now stands for it, so what a person sees there could not be checked';
   type Twin = { el: Element; measure: () => Glyph[] };
@@ -1741,7 +1857,11 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
         const p = reach.part;
         const slack = Math.max(1, 0.2 * (g.bottom - g.top));
         const cut = g.right - g.left - (p.right - p.left) >= CUT_WIDTH_PX || p.top - g.top > slack || g.bottom - p.bottom > slack;
-        if (cut && reach.cutBy instanceof Element && tiny(reach.cutBy)) return { glyph, reach: { ...reach, reader: true }, kind: 'gone', why: 'screen-reader-only text', now: null };
+        if (cut && reach.cutBy instanceof Element && squeezeOf(reach.cutBy) !== null) {
+          const reader = readerBox(reach.cutBy);
+          const gone = { ...reach, box: null, by: reach.cutBy, byEllipsis: reach.cutByEllipsis, reader };
+          return { glyph, reach: gone, kind: 'gone', why: reader ? 'screen-reader-only text' : cutText(reach.cutBy, reach.cutByEllipsis), now: null };
+        }
         const now = clipThrough(glyph.box, el, ownContent, 'now');
         const seenNow = now.box === null || empty(now.part) ? null : now.part;
         const inWindow = seenNow !== null && !(p.right - p.left - (seenNow.right - seenNow.left) >= 1 || seenNow.top - p.top > slack || p.bottom - seenNow.bottom > slack);
@@ -1751,11 +1871,17 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     const sized = sizedOf();
     if (sized.length === 0) return whole({ state: 'hidden', reason: 'it takes up no space' }, keys);
     let placed = place(sized);
+    const unreadBy = placed.find((p) => p.reach.unread !== null)?.reach.unread ?? null;
+    if (unreadBy !== null) {
+      const unmeasured = clipEdge(unreadBy) === 'scaled' ? 'does not measure under a transform, a zoom or an SVG drawing' : 'cannot read';
+      return whole({ state: 'unsure', reason: `it is past the content edge of ${describe(unreadBy)}, whose overflow-clip-margin the driver ${unmeasured}` }, keys);
+    }
     if (placed.every((p) => p.kind === 'gone')) {
       const first = placed[0].reach;
       if (first.reader) return whole({ state: 'reader', reason: 'it is screen-reader-only text, clipped to a box too small to draw it' }, keys);
       if (first.by === 'page') return whole({ state: 'hidden', reason: 'it is placed outside the page' }, keys);
-      return whole({ state: 'hidden', reason: `it is clipped away by ${first.by instanceof Element ? describe(first.by) : 'a box around it'}` }, keys);
+      const squeeze = first.by instanceof Element ? squeezeOf(first.by) : null;
+      return whole({ state: 'hidden', reason: `it is clipped away by ${first.by instanceof Element ? describe(first.by) : 'a box around it'}${squeeze === null ? '' : `, ${squeeze}`}` }, keys);
     }
     const effect = drawnThrough(el);
     if (effect !== null) return whole({ state: 'unsure', reason: `it is drawn through ${effect}, which the driver does not read` }, keys);
@@ -1808,18 +1934,41 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       }
       return lines;
     };
-    const sureOf = (x: number, y: number, top: number, bottom: number): Cover => {
+    const hiddenAt = (x: number, y: number): boolean => coversAt(x, y, el, asName).some((cover) => cover.state === 'hidden');
+    const fills = (cover: Cover): boolean => {
+      const by = cover.by;
+      if (!(by instanceof HTMLElement) || MEDIA.has(by.tagName.toLowerCase())) return false;
+      const style = cover.layer === undefined ? styleOf(by) : layerStyle(by, cover.layer);
+      if (style.display === 'inline' || style.backgroundImage !== 'none' || alphaOf(style.backgroundColor) !== 255 || !fillsPadding(style)) return false;
+      if (cover.layer !== undefined && style.clipPath !== '' && style.clipPath !== 'none') return false;
+      for (let a: Element | null = by; a !== null && !a.contains(el); a = a.parentElement) {
+        const shape = styleOf(a).clipPath;
+        if (shape !== '' && shape !== 'none') return false;
+      }
+      return true;
+    };
+    const asWide = (x: number, y: number, left: number, right: number): boolean => {
+      const width = right - left;
+      let run = 1;
+      for (let at = x + 0.5; run < width && hiddenAt(at, y); at += 0.5) run += 0.5;
+      for (let at = x - 0.5; run < width && hiddenAt(at, y); at -= 0.5) run += 0.5;
+      return run >= width;
+    };
+    const sureOf = (x: number, y: number, top: number, bottom: number, left: number, right: number): Cover => {
       const found = coversAt(x, y, el, asName);
       const first = found[0] ?? CLEAR;
       if (first.state !== 'hidden') return first;
       const fifth = (bottom - top) / 5;
       const hides = found.find((cover) => cover.state === 'hidden' && liesOver(cover, x, top + fifth, el, asName) && liesOver(cover, x, bottom - fifth, el, asName));
-      if (hides !== undefined && !(hides.by instanceof SVGElement)) return hides;
-      const heights: number[] = [];
-      for (let h = top + fifth; h < bottom - fifth; h += 0.5) heights.push(h);
-      heights.push(bottom - fifth);
-      const whole = heights.every((h) => coversAt(x, h, el, asName).some((cover) => cover.state === 'hidden'));
-      return whole ? (hides ?? first) : { ...first, state: 'unsure', thin: true };
+      let sure = hides !== undefined && fills(hides) ? hides : null;
+      if (sure === null) {
+        const heights: number[] = [];
+        for (let h = top + fifth; h < bottom - fifth; h += 0.5) heights.push(h);
+        heights.push(bottom - fifth);
+        if (!heights.every((h) => hiddenAt(x, h))) return { ...first, state: 'unsure', thin: true };
+        sure = hides ?? first;
+      }
+      return asWide(x, y, left, right) ? sure : { ...sure, state: 'unsure', thin: true };
     };
     const coversOf = (lines: Placed[][]): Array<Cover & { at: Placed }> =>
       withPointers(() => {
@@ -1834,7 +1983,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
           const inset = Math.min(2, (right - left) / 4);
           for (const x of [left + inset, (left + right) / 2, right - inset]) {
             const at = line.find((p) => x <= (p.now as Box).right) ?? line[line.length - 1];
-            covers.push({ ...sureOf(x, y, top, bottom), at });
+            const letter = at.now as Box;
+            covers.push({ ...sureOf(x, y, top, bottom, letter.left, letter.right), at });
           }
         }
         return covers;
@@ -1873,7 +2023,11 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
             ? `covered by ${coverName(cover)}`
             : cover.over === true
               ? `under ${coverName(cover)}`
-              : `under something see-through (${coverName(cover)})`;
+              : cover.effect !== undefined
+                ? `under ${coverName(cover)}, drawn through ${cover.effect}`
+                : cover.unread === true
+                  ? `under ${coverName(cover)}, which the driver cannot read there`
+                  : `under something see-through (${coverName(cover)})`;
       for (const cover of covers) if (cover.state !== 'clear') glyphs.set(cover.at.glyph.key, { seen: false, why: coverWhy(cover) });
       const shown = covers.some((c) => c.state === 'clear');
       const hiddenAt = covers.find((c) => c.state === 'hidden');
@@ -1888,7 +2042,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
             if (mark === undefined || !mark.seen) continue;
             const box = p.now as Box;
             const x = (box.left + box.right) / 2;
-            const cover = sureOf(x, (box.top + box.bottom) / 2, box.top, box.bottom);
+            const cover = sureOf(x, (box.top + box.bottom) / 2, box.top, box.bottom, box.left, box.right);
             if (cover.state !== 'clear') glyphs.set(p.glyph.key, { seen: false, why: coverWhy(cover) });
           }
         });
@@ -1904,7 +2058,11 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
             ? `a line or edge of ${coverName(seeThrough)} is drawn through it, and the driver cannot tell what of it a person still reads`
             : seeThrough.over === true
               ? `${coverName(seeThrough)} is drawn over it, and the driver cannot tell what of it a person sees through that`
-              : `something see-through is drawn over it (${coverName(seeThrough)})`;
+              : seeThrough.effect !== undefined
+                ? `${coverName(seeThrough)} is drawn over it through ${seeThrough.effect}, which the driver does not read`
+                : seeThrough.unread === true
+                  ? `${coverName(seeThrough)} is drawn over it, and the driver cannot read what it draws there`
+                  : `something see-through is drawn over it (${coverName(seeThrough)})`;
         return { state: 'unsure', reason, partly: false, glyphs };
       }
       if (!shown) return { state: 'unsure', reason: 'it could not be brought into the window to check what is drawn over it', partly: false, glyphs };
