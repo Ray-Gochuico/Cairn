@@ -1249,9 +1249,18 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   type Box = { left: number; top: number; right: number; bottom: number };
   const intersect = (a: Box, b: Box): Box => ({ left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) });
   const empty = (b: Box) => b.right - b.left < 1 || b.bottom - b.top < 1;
-  const tiny = (el: Element) => {
+  const outOfFlow = (el: Element) => ['absolute', 'fixed'].includes(styleOf(el).position);
+  const readerBox = (el: Element) => {
     const r = el.getBoundingClientRect();
-    return r.width <= 2 || r.height <= 2;
+    return outOfFlow(el) && r.width <= 2 && r.height <= 2;
+  };
+  const squeezeOf = (el: Element): string | null => {
+    const r = el.getBoundingClientRect();
+    const px = (n: number) => `${Math.round(n * 10) / 10} px`;
+    if (r.width <= 2 && r.height <= 2) return `squeezed to ${px(r.width)} wide and ${px(r.height)} high`;
+    if (r.width <= 2) return `squeezed to ${px(r.width)} wide`;
+    if (r.height <= 2) return `squeezed to ${px(r.height)} high`;
+    return null;
   };
   type Clipped = { box: Box | null; by: Element | 'page' | null; byEllipsis: boolean; reader: boolean; part: Box; cutBy: Element | 'page' | null; cutByEllipsis: boolean };
   type Clip = { box: Box | null; by: Element | null; reader: boolean; area: Box | null; scroller: boolean; ellipsis: boolean };
@@ -1341,9 +1350,9 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   };
   const clipBy = (box: Box, el: Element, mode: 'reach' | 'now', glyph: Box): Clip => {
     const style = styleOf(el);
-    if (style.clip !== 'auto' && style.clip !== '' && /rect\(\s*0(px)?[,\s]+0(px)?[,\s]+0(px)?[,\s]+0(px)?\s*\)/.test(style.clip)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false };
+    if (outOfFlow(el) && style.clip !== 'auto' && style.clip !== '' && /rect\(\s*0(px)?[,\s]+0(px)?[,\s]+0(px)?[,\s]+0(px)?\s*\)/.test(style.clip)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false };
     if (/inset\(\s*50%/.test(style.clipPath)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false };
-    if (style.display === 'inline') return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false };
+    if (style.display === 'inline' || style.display === 'contents') return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false };
     const clipsX = style.overflowX !== 'visible';
     const clipsY = style.overflowY !== 'visible';
     if (!clipsX && !clipsY) return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false };
@@ -1365,7 +1374,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     };
     const next = intersect(box, area);
     const scroller = reach && (scrollsX || scrollsY);
-    if (empty(next)) return { box: null, by: el, reader: tiny(el), area, scroller, ellipsis };
+    if (empty(next)) return { box: null, by: el, reader: readerBox(el), area, scroller, ellipsis };
     if (scroller) {
       return { box: { left: scrollsX ? inner.left : next.left, right: scrollsX ? inner.right : next.right, top: scrollsY ? inner.top : next.top, bottom: scrollsY ? inner.bottom : next.bottom }, by: null, reader: false, area, scroller, ellipsis };
     }
@@ -1662,7 +1671,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   const cutText = (by: Element | 'page' | null, ellipsis: boolean): string => {
     if (by === 'page') return 'placed partly outside the page';
     if (by === null) return 'cut off';
-    return `cut off${ellipsis ? ' with an ellipsis' : ''} by ${describe(by)}`;
+    const squeeze = squeezeOf(by);
+    return `cut off${ellipsis ? ' with an ellipsis' : ''} by ${describe(by)}${squeeze === null ? '' : `, ${squeeze}`}`;
   };
   const REDRAWN = 'the page drew it again while the driver scrolled, and the driver could not tell which copy, if any, now stands for it, so what a person sees there could not be checked';
   type Twin = { el: Element; measure: () => Glyph[] };
@@ -1741,7 +1751,11 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
         const p = reach.part;
         const slack = Math.max(1, 0.2 * (g.bottom - g.top));
         const cut = g.right - g.left - (p.right - p.left) >= CUT_WIDTH_PX || p.top - g.top > slack || g.bottom - p.bottom > slack;
-        if (cut && reach.cutBy instanceof Element && tiny(reach.cutBy)) return { glyph, reach: { ...reach, reader: true }, kind: 'gone', why: 'screen-reader-only text', now: null };
+        if (cut && reach.cutBy instanceof Element && squeezeOf(reach.cutBy) !== null) {
+          const reader = readerBox(reach.cutBy);
+          const gone = { ...reach, box: null, by: reach.cutBy, byEllipsis: reach.cutByEllipsis, reader };
+          return { glyph, reach: gone, kind: 'gone', why: reader ? 'screen-reader-only text' : cutText(reach.cutBy, reach.cutByEllipsis), now: null };
+        }
         const now = clipThrough(glyph.box, el, ownContent, 'now');
         const seenNow = now.box === null || empty(now.part) ? null : now.part;
         const inWindow = seenNow !== null && !(p.right - p.left - (seenNow.right - seenNow.left) >= 1 || seenNow.top - p.top > slack || p.bottom - seenNow.bottom > slack);
@@ -1755,7 +1769,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       const first = placed[0].reach;
       if (first.reader) return whole({ state: 'reader', reason: 'it is screen-reader-only text, clipped to a box too small to draw it' }, keys);
       if (first.by === 'page') return whole({ state: 'hidden', reason: 'it is placed outside the page' }, keys);
-      return whole({ state: 'hidden', reason: `it is clipped away by ${first.by instanceof Element ? describe(first.by) : 'a box around it'}` }, keys);
+      const squeeze = first.by instanceof Element ? squeezeOf(first.by) : null;
+      return whole({ state: 'hidden', reason: `it is clipped away by ${first.by instanceof Element ? describe(first.by) : 'a box around it'}${squeeze === null ? '' : `, ${squeeze}`}` }, keys);
     }
     const effect = drawnThrough(el);
     if (effect !== null) return whole({ state: 'unsure', reason: `it is drawn through ${effect}, which the driver does not read` }, keys);

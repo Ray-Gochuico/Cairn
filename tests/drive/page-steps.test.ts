@@ -853,6 +853,81 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+  describe('a box its layout squeezes to a sliver hides its words; only a box written as screen-reader-only text is one', () => {
+    const CARD = 'border:1px solid #e2e8f0;border-radius:8px;background:#fff;color:#0f172a';
+    const HEADER = 'display:flex;flex-direction:column;padding:24px 24px 12px';
+    const TITLE = 'font-size:16px;line-height:1;font-weight:600;letter-spacing:-0.025em';
+    const SUBTITLE = 'font-size:12px;line-height:16px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    const property = appShell(`<h1>Property</h1><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;width:680px">
+        <div style="${CARD}"><div style="${HEADER}"><div style="${TITLE}">Sample Home</div></div><div style="padding:0 24px 24px">Current value $850,000</div></div>
+        <div style="${CARD}"><div style="${HEADER}"><div style="${TITLE}">Expenses</div><div style="${SUBTITLE};margin-top:6px">Sample Home · all payers</div></div><div style="padding:0 24px 24px">12-mo rolling $0</div></div>
+        <div style="${CARD}"><div style="${HEADER}"><div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px"><div style="min-width:0"><div style="${TITLE}">Utilities</div><div style="${SUBTITLE}">Sample Home · all payers</div></div><div style="position:relative;display:inline-block"><button type="button" style="display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;border-radius:6px;font-size:12px;font-weight:500;height:32px;padding:0 12px;border:1px solid #e2e8f0;background:#fff">Edit utilities categories (3/5)</button></div></div></div><div style="padding:0 24px 24px"><div>Average monthly</div><div>$0.00</div></div></div>
+      </div>`);
+
+    it('fails expect-text and passes expect-no-text on the Utilities subtitle its button squeezes to nothing, naming the squeeze', async () => {
+      const session = await open(property);
+      const width = await pageNow().evaluate(() => {
+        const subtitle = Array.from(document.querySelectorAll('div')).filter((el) => el.textContent === 'Sample Home · all payers')[1];
+        return subtitle.getBoundingClientRect().width;
+      });
+      expect(width).toBe(0);
+      expect(failed(await step(session, 'expect-text "Sample Home · all payers" in "Utilities"'))).toBe(
+        '"Sample Home · all payers" is present in card "Utilities", <div> "Sample Home · all payers", but a person cannot see it: it is clipped away by <div> "Sample Home · all payers", squeezed to 0 px wide.',
+      );
+      expect(passed(await step(session, 'expect-no-text "Sample Home · all payers" in "Utilities"'))).toBe(
+        '"Sample Home · all payers" is not shown in card "Utilities"; it is present but not visible: it is clipped away by <div> "Sample Home · all payers", squeezed to 0 px wide (<div> "Sample Home · all payers")',
+      );
+    });
+
+    it('still passes Tailwind sr-only, Radix VisuallyHidden, Tailwind 4 sr-only and a box of 2 px or less placed out of the flow as screen-reader-only text', async () => {
+      const session = await open(
+        appShell(`<h1>Totals</h1>
+          <span style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border-width:0">Tailwind screen reader words</span>
+          <span style="position:absolute;border:0;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;word-wrap:normal">Radix hidden words</span>
+          <span style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border-width:0">Tailwind four words</span>
+          <div style="position:absolute;width:1px;height:1px;overflow:hidden">One pixel box words</div>
+          <div style="position:fixed;top:0;left:0;width:2px;height:2px;overflow:hidden">Fixed two pixel words</div>`),
+      );
+      for (const text of ['Tailwind screen reader words', 'Radix hidden words', 'Tailwind four words', 'One pixel box words', 'Fixed two pixel words']) {
+        expect(passed(await step(session, `expect-text "${text}"`)), text).toMatch(/; it is screen-reader-only text, clipped to a box too small to draw it$/);
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(/still shown[\s\S]*; it is screen-reader-only text, clipped to a box too small to draw it\.$/);
+      }
+    });
+
+    it('reads a box squeezed in the flow, or placed out of it but squeezed one way only, as hiding its words, and a clip on a box in the flow as clipping nothing', async () => {
+      const session = await open(
+        appShell(`<h1>Rows</h1>
+          <div style="display:flex;width:300px"><div style="flex:0 0 1px;overflow:hidden;white-space:nowrap">Flex item words</div><div style="flex:1">Rest of the row</div></div>
+          <div style="width:1px;height:1px;overflow:hidden">In flow pixel words</div>
+          <div style="height:2px;overflow:hidden">Short strip words</div>
+          <div style="position:absolute;top:320px;left:400px;width:1px;height:20px;overflow:hidden;white-space:nowrap">Tall sliver words</div>
+          <p style="clip:rect(0,0,0,0)">Clip without position</p>
+          <div style="display:contents;overflow:hidden"><section aria-label="Wrapped notes"><p>Words in a section whose wrapper draws no box</p></section></div>`),
+      );
+      for (const [text, squeeze] of [
+        ['Flex item words', '1 px wide'],
+        ['In flow pixel words', '1 px wide and 1 px high'],
+        ['Short strip words', '2 px high'],
+        ['Tall sliver words', '1 px wide'],
+      ]) {
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, <div> "${text}", but a person cannot see it: it is clipped away by <div> "${text}", squeezed to ${squeeze}.`);
+        expect(passed(await step(session, `expect-no-text "${text}"`)), text).toBe(`"${text}" is not shown in the whole page; it is present but not visible: it is clipped away by <div> "${text}", squeezed to ${squeeze} (<div> "${text}")`);
+      }
+      expect(passed(await step(session, 'expect-text "Clip without position"'))).toBe('found "Clip without position" in the main area, paragraph "Clip without position"');
+      expect(failed(await step(session, 'expect-no-text "Clip without position"'))).toMatch(/^"Clip without position" is still shown in the main area, paragraph "Clip without position" after 1 s \(at [^)]*\)\.$/);
+      expect(passed(await step(session, 'expect-text "Words in a section whose wrapper draws no box" in "Wrapped notes"'))).toBe(
+        'found "Words in a section whose wrapper draws no box" in section "Wrapped notes", paragraph "Words in a section whose wrapper draws no box"',
+      );
+    });
+
+    it('does not read words in a box shown with display contents unless the step names a region inside it, as Limits says', async () => {
+      const session = await open(appShell('<h1>Notes</h1><div style="display:contents"><section aria-label="Inner notes"><p>Words a contents box holds</p></section></div>'));
+      expect(failed(await step(session, 'expect-text "Words a contents box holds"'))).toMatch(/^"Words a contents box holds" is not shown in the page outside the sidebar after 1 s \(at [^)]*\)\.$/);
+      expect(passed(await step(session, 'expect-no-text "Words a contents box holds"'))).toBe('"Words a contents box holds" is not shown in the whole page');
+      expect(passed(await step(session, 'expect-text "Words a contents box holds" in "Inner notes"'))).toBe('found "Words a contents box holds" in section "Inner notes", paragraph "Words a contents box holds"');
+    });
+  });
+
   describe('the driver brings the letters of the words to the middle, not the box that holds them', () => {
     it('passes words at the end of one paragraph taller than the main area, and fails expect-no-text on them', async () => {
       const filler = Array.from({ length: 70 }, (_, i) => `Filler sentence number ${i + 1} goes here.`).join(' ');
@@ -1000,7 +1075,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       for (const text of ['Inline words', 'Truncate class on an inline span', 'Words in a child of the inline box']) {
         expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, `));
       }
-      expect(passed(await step(session, 'expect-text "Inline block cut words"'))).toMatch(/; it is screen-reader-only text, clipped to a box too small to draw it$/);
+      expect(failed(await step(session, 'expect-text "Inline block cut words"'))).toMatch(/, but a person cannot see it: it is clipped away by <span> "Inline block cut words", squeezed to 0 px wide\.$/);
     });
   });
 
