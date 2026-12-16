@@ -962,6 +962,68 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(passed(await step(session, 'expect-text "Iota words in a placed pixel that scrolls"'))).toBe('found "Iota words in a placed pixel that scrolls" in the main area, <div> "Iota words in a placed pixel that scrolls"; it is screen-reader-only text, clipped to a box too small to draw it');
     }, 60_000);
 
+    it('measures a box whose overflow is clip both ways out to its overflow-clip-margin, from the box that margin names, and is not sure of words past it where the margin cannot be read', async () => {
+      const session = await open(
+        appShell(`<h1>Margins</h1>
+          <div style="height:60px"><div style="height:0;overflow:clip;overflow-clip-margin:40px"><span>Alpha flat clip with a margin</span></div></div>
+          <div style="height:60px"><div style="height:2px;overflow:clip;overflow-clip-margin:content-box 40px"><span>Bravo two high clip with a content-box margin</span></div></div>
+          <div style="height:60px"><div style="height:0;overflow:clip"><span>Delta flat clip no margin</span></div></div>
+          <div style="height:60px"><div style="height:0;overflow-y:clip;overflow-clip-margin:40px"><span>Gamma flat clip one way with a margin</span></div></div>
+          <div style="height:60px"><div style="height:0;overflow:hidden;overflow-clip-margin:40px"><span>Kappa flat hidden with a margin</span></div></div>
+          <div style="height:60px"><div style="height:0;overflow:clip;overflow-clip-margin:1px"><span>Sigma flat clip with a one pixel margin</span></div></div>
+          <div style="height:60px"><div style="height:20px;overflow:clip;overflow-clip-margin:16px"><span style="position:relative;top:12px">Theta words below a clip with a margin</span></div></div>
+          <div style="height:60px"><div style="height:20px;overflow:clip"><span style="position:relative;top:12px">Omega words below a clip with no margin</span></div></div>
+          <div style="height:80px"><div style="height:30px;width:300px;padding:20px 0;overflow:clip;overflow-clip-margin:content-box"><span style="position:relative;top:-20px">Lambda words in the padding</span></div></div>
+          <div style="height:80px"><div style="height:30px;width:300px;padding:20px 0;overflow:clip"><span style="position:relative;top:-20px">Mu words in the padding</span></div></div>
+          <div style="height:60px"><div style="height:20px;width:300px;border-top:20px solid #cde;overflow:clip;overflow-clip-margin:border-box"><span style="position:relative;top:-20px">Rho words over the border</span></div></div>
+          <div style="height:60px"><div style="height:20px;width:300px;border-top:20px solid #cde;overflow:clip"><span style="position:relative;top:-20px">Tau words over the border</span></div></div>
+          <div style="height:60px"><div style="height:0;overflow:clip;overflow-clip-margin:30px"><span>Chi words past a margin not read</span></div></div>
+          <div style="height:60px"><div style="height:40px;overflow:clip;overflow-clip-margin:30px"><span>Psi words inside a margin not read</span></div></div>
+          <div style="height:60px"><div style="height:0;padding:20px 0;overflow:clip;overflow-clip-margin:content-box"><span>Nu content box with no room</span></div></div>
+          <div style="position:absolute;top:40px;left:700px;width:1px;height:1px;overflow:clip;overflow-clip-margin:400px;white-space:nowrap">Pi words in a placed pixel with a margin</div>`),
+        { width: 1024, height: 1000 },
+      );
+      await pageNow().evaluate(() => {
+        const read = CSSStyleDeclaration.prototype.getPropertyValue;
+        CSSStyleDeclaration.prototype.getPropertyValue = function (this: CSSStyleDeclaration, name: string) {
+          const value = read.call(this, name);
+          return name === 'overflow-clip-margin' && value === '30px' ? 'margin-box 30px' : value;
+        };
+      });
+      for (const [text, holder] of [
+        ['Alpha flat clip with a margin', '<span>'],
+        ['Bravo two high clip with a content-box margin', '<span>'],
+        ['Theta words below a clip with a margin', '<span>'],
+        ['Mu words in the padding', '<span>'],
+        ['Rho words over the border', '<span>'],
+        ['Psi words inside a margin not read', '<span>'],
+        ['Pi words in a placed pixel with a margin', '<div>'],
+      ]) {
+        expect(passed(await step(session, `expect-text "${text}"`)), text).toBe(`found "${text}" in the main area, ${holder} "${text}"`);
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, ${holder} "${text}" after 1 s \\(at [^)]*\\)\\.$`));
+      }
+      for (const [text, squeeze] of [
+        ['Delta flat clip no margin', ', squeezed to 0 px high'],
+        ['Gamma flat clip one way with a margin', ', squeezed to 0 px high'],
+        ['Kappa flat hidden with a margin', ', squeezed to 0 px high'],
+        ['Sigma flat clip with a one pixel margin', ', squeezed to 2 px high'],
+        ['Lambda words in the padding', ''],
+        ['Tau words over the border', ''],
+        ['Nu content box with no room', ', squeezed to 0 px high'],
+      ]) {
+        const where = `it is clipped away by <div> "${text}"${squeeze}`;
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, <span> "${text}", but a person cannot see it: ${where}.`);
+        expect(passed(await step(session, `expect-no-text "${text}"`)), text).toBe(`"${text}" is not shown in the whole page; it is present but not visible: ${where} (<span> "${text}")`);
+      }
+      const below = '"Omega words below a clip with no margin"';
+      expect(failed(await step(session, `expect-text ${below}`))).toMatch(new RegExp(`^${below} is only partly on show in the main area, <span> ${below}: a person sees none of it whole: part of it is cut off by <div> ${below}\\.$`));
+      expect(failed(await step(session, `expect-no-text ${below}`))).toMatch(new RegExp(`^${below} is still partly shown in the main area, <span> ${below} after 1 s \\(at [^)]*\\): a person sees none of it whole: part of it is cut off by <div> ${below}\\.$`));
+      const past = 'Chi words past a margin not read';
+      const why = `it is past the content edge of <div> "${past}", whose overflow-clip-margin the driver cannot read`;
+      expect(failed(await step(session, `expect-text "${past}"`))).toBe(`"${past}" is present in the main area, <span> "${past}", but the driver cannot be sure a person sees it: ${why}.`);
+      expect(failed(await step(session, `expect-no-text "${past}"`))).toMatch(new RegExp(`^"${past}" is still shown in the main area, <span> "${past}" after 1 s \\(at [^)]*\\); a person may still see it: ${why}\\.$`));
+    }, 90_000);
+
     it('does not read words in a box shown with display contents unless the step names a region inside it, as Limits says', async () => {
       const session = await open(appShell('<h1>Notes</h1><div style="display:contents"><section aria-label="Inner notes"><p>Words a contents box holds</p></section></div>'));
       expect(failed(await step(session, 'expect-text "Words a contents box holds"'))).toMatch(/^"Words a contents box holds" is not shown in the page outside the sidebar after 1 s \(at [^)]*\)\.$/);

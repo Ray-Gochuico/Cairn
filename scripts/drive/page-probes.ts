@@ -1250,12 +1250,39 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   const intersect = (a: Box, b: Box): Box => ({ left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) });
   const empty = (b: Box) => b.right - b.left < 1 || b.bottom - b.top < 1;
   const outOfFlow = (el: Element) => ['absolute', 'fixed'].includes(styleOf(el).position);
-  const readerBox = (el: Element) => {
+  const paddingBoxOf = (el: Element): Box => {
     const r = el.getBoundingClientRect();
+    return { left: r.left + el.clientLeft, top: r.top + el.clientTop, right: r.left + el.clientLeft + el.clientWidth, bottom: r.top + el.clientTop + el.clientHeight };
+  };
+  const contentBoxOf = (el: Element): Box => {
+    const style = styleOf(el);
+    const p = paddingBoxOf(el);
+    return { left: p.left + parseFloat(style.paddingLeft), top: p.top + parseFloat(style.paddingTop), right: p.right - parseFloat(style.paddingRight), bottom: p.bottom - parseFloat(style.paddingBottom) };
+  };
+  const CLIP_MARGIN = /^(?:(content-box|padding-box|border-box)\s*)?(?:(\d*\.?\d+(?:e[+-]?\d+)?)px)?$/;
+  const clipEdge = (el: Element): Box | 'unread' | null => {
+    const style = styleOf(el);
+    if (style.overflowX !== 'clip' || style.overflowY !== 'clip') return null;
+    const value = style.getPropertyValue('overflow-clip-margin').trim();
+    const match = CLIP_MARGIN.exec(value);
+    if (value === '' || match === null) return 'unread';
+    const named = match[1] ?? 'padding-box';
+    const by = parseFloat(match[2] ?? '0');
+    if (named === 'padding-box' && by === 0) return null;
+    const r = el.getBoundingClientRect();
+    const from = named === 'border-box' ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : named === 'content-box' ? contentBoxOf(el) : paddingBoxOf(el);
+    return { left: from.left - by, top: from.top - by, right: from.right + by, bottom: from.bottom + by };
+  };
+  const measureOf = (el: Element): { width: number; height: number } => {
+    const edge = clipEdge(el);
+    return edge === null || edge === 'unread' ? el.getBoundingClientRect() : { width: edge.right - edge.left, height: edge.bottom - edge.top };
+  };
+  const readerBox = (el: Element) => {
+    const r = measureOf(el);
     return outOfFlow(el) && r.width <= 2 && r.height <= 2;
   };
   const squeezeOf = (el: Element): string | null => {
-    const r = el.getBoundingClientRect();
+    const r = measureOf(el);
     const style = styleOf(el);
     const px = (n: number) => `${Math.round(n * 10) / 10} px`;
     const narrow = style.overflowX !== 'visible' && r.width <= 2;
@@ -1265,8 +1292,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (flat) return `squeezed to ${px(r.height)} high`;
     return null;
   };
-  type Clipped = { box: Box | null; by: Element | 'page' | null; byEllipsis: boolean; reader: boolean; part: Box; cutBy: Element | 'page' | null; cutByEllipsis: boolean };
-  type Clip = { box: Box | null; by: Element | null; reader: boolean; area: Box | null; scroller: boolean; ellipsis: boolean };
+  type Clipped = { box: Box | null; by: Element | 'page' | null; byEllipsis: boolean; reader: boolean; part: Box; cutBy: Element | 'page' | null; cutByEllipsis: boolean; unread: Element | null };
+  type Clip = { box: Box | null; by: Element | null; reader: boolean; area: Box | null; scroller: boolean; ellipsis: boolean; unread: boolean };
   const OWN_BOX = /^(block|flex|grid|list-item|flow-root|table|table-.*)$/;
   const ownLineText = (el: Element): Node[] => {
     const nodes: Node[] = [];
@@ -1353,14 +1380,16 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   };
   const clipBy = (box: Box, el: Element, mode: 'reach' | 'now', glyph: Box): Clip => {
     const style = styleOf(el);
-    if (outOfFlow(el) && style.clip !== 'auto' && style.clip !== '' && /rect\(\s*0(px)?[,\s]+0(px)?[,\s]+0(px)?[,\s]+0(px)?\s*\)/.test(style.clip)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false };
-    if (/inset\(\s*50%/.test(style.clipPath)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false };
-    if (style.display === 'inline' || style.display === 'contents') return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false };
+    if (outOfFlow(el) && style.clip !== 'auto' && style.clip !== '' && /rect\(\s*0(px)?[,\s]+0(px)?[,\s]+0(px)?[,\s]+0(px)?\s*\)/.test(style.clip)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false, unread: false };
+    if (/inset\(\s*50%/.test(style.clipPath)) return { box: null, by: el, reader: true, area: null, scroller: false, ellipsis: false, unread: false };
+    if (style.display === 'inline' || style.display === 'contents') return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false, unread: false };
     const clipsX = style.overflowX !== 'visible';
     const clipsY = style.overflowY !== 'visible';
-    if (!clipsX && !clipsY) return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false };
+    if (!clipsX && !clipsY) return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false, unread: false };
     const r = el.getBoundingClientRect();
-    const inner: Box = { left: r.left + el.clientLeft, top: r.top + el.clientTop, right: r.left + el.clientLeft + el.clientWidth, bottom: r.top + el.clientTop + el.clientHeight };
+    const edge = clipEdge(el);
+    const inner: Box = edge === 'unread' ? contentBoxOf(el) : (edge ?? paddingBoxOf(el));
+    const unread = edge === 'unread' && narrowed(box, intersect(box, inner));
     const scrollsX = (style.overflowX === 'auto' || style.overflowX === 'scroll') && r.width > 2;
     const scrollsY = (style.overflowY === 'auto' || style.overflowY === 'scroll') && r.height > 2;
     const reach = mode === 'reach';
@@ -1377,11 +1406,11 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     };
     const next = intersect(box, area);
     const scroller = reach && (scrollsX || scrollsY);
-    if (empty(next)) return { box: null, by: el, reader: readerBox(el), area, scroller, ellipsis };
+    if (empty(next)) return { box: null, by: el, reader: readerBox(el), area, scroller, ellipsis, unread };
     if (scroller) {
-      return { box: { left: scrollsX ? inner.left : next.left, right: scrollsX ? inner.right : next.right, top: scrollsY ? inner.top : next.top, bottom: scrollsY ? inner.bottom : next.bottom }, by: null, reader: false, area, scroller, ellipsis };
+      return { box: { left: scrollsX ? inner.left : next.left, right: scrollsX ? inner.right : next.right, top: scrollsY ? inner.top : next.top, bottom: scrollsY ? inner.bottom : next.bottom }, by: null, reader: false, area, scroller, ellipsis, unread };
     }
-    return { box: next, by: null, reader: false, area, scroller, ellipsis };
+    return { box: next, by: null, reader: false, area, scroller, ellipsis, unread };
   };
   const narrowed = (before: Box, after: Box) => after.left - before.left > 0.5 || before.right - after.right > 0.5 || after.top - before.top > 0.5 || before.bottom - after.bottom > 0.5;
   const clipThrough = (rect: Box, start: Element, ownContent: boolean, mode: 'reach' | 'now'): Clipped => {
@@ -1390,6 +1419,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     let open = true;
     let cutBy: Element | 'page' | null = null;
     let cutByEllipsis = false;
+    let unread: Element | null = null;
     const narrow = (area: Box | null, by: Element | 'page', scroller: boolean, ellipsis: boolean) => {
       if (!open || area === null) return;
       const next = intersect(part, area);
@@ -1403,8 +1433,9 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     let el: Element = start;
     if (ownContent) {
       const own = clipBy(box, el, mode, rect);
+      if (own.unread) unread = el;
       narrow(own.area, el, own.scroller, own.ellipsis);
-      if (own.box === null) return { box: null, by: own.by, byEllipsis: own.ellipsis, reader: own.reader, part, cutBy, cutByEllipsis };
+      if (own.box === null) return { box: null, by: own.by, byEllipsis: own.ellipsis, reader: own.reader, part, cutBy, cutByEllipsis, unread };
       box = own.box;
     }
     let fixed = false;
@@ -1416,8 +1447,9 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       }
       if (next === null || next === document.documentElement || next === document.body.parentElement) break;
       const clipped = clipBy(box, next, mode, rect);
+      if (clipped.unread && unread === null) unread = next;
       narrow(clipped.area, next, clipped.scroller, clipped.ellipsis);
-      if (clipped.box === null) return { box: null, by: clipped.by, byEllipsis: clipped.ellipsis, reader: clipped.reader, part, cutBy, cutByEllipsis };
+      if (clipped.box === null) return { box: null, by: clipped.by, byEllipsis: clipped.ellipsis, reader: clipped.reader, part, cutBy, cutByEllipsis, unread };
       box = clipped.box;
       el = next;
     }
@@ -1426,8 +1458,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       fixed || mode === 'now' ? viewportRect() : { left: -scroller.scrollLeft, top: -scroller.scrollTop, right: scroller.scrollWidth - scroller.scrollLeft, bottom: scroller.scrollHeight - scroller.scrollTop };
     narrow(page, 'page', false, false);
     box = intersect(box, page);
-    if (empty(box)) return { box: null, by: 'page', byEllipsis: false, reader: false, part, cutBy, cutByEllipsis };
-    return { box, by: null, byEllipsis: false, reader: false, part, cutBy, cutByEllipsis };
+    if (empty(box)) return { box: null, by: 'page', byEllipsis: false, reader: false, part, cutBy, cutByEllipsis, unread };
+    return { box, by: null, byEllipsis: false, reader: false, part, cutBy, cutByEllipsis, unread };
   };
   type Paint = 'opaque' | 'partial' | 'unread' | 'none';
   type Layer = '::before' | '::after';
@@ -1885,6 +1917,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     const sized = sizedOf();
     if (sized.length === 0) return whole({ state: 'hidden', reason: 'it takes up no space' }, keys);
     let placed = place(sized);
+    const unreadBy = placed.find((p) => p.reach.unread !== null)?.reach.unread ?? null;
+    if (unreadBy !== null) return whole({ state: 'unsure', reason: `it is past the content edge of ${describe(unreadBy)}, whose overflow-clip-margin the driver cannot read` }, keys);
     if (placed.every((p) => p.kind === 'gone')) {
       const first = placed[0].reach;
       if (first.reader) return whole({ state: 'reader', reason: 'it is screen-reader-only text, clipped to a box too small to draw it' }, keys);
