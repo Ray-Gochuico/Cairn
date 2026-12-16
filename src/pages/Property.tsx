@@ -293,7 +293,7 @@ function PropertyUtilitiesCard({
     <Card>
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="min-w-0 grow">
+          <div className="min-w-0 grow basis-44">
             <CardTitle className="text-base">Utilities</CardTitle>
             {/* Wave A C19: linked spending sums every payer, in every view. */}
             <CardDescription className="text-xs break-words w-0 min-w-full">{propertyName} · all payers</CardDescription>
