@@ -76,4 +76,25 @@ describe('src/lib/browser-shims/README.md — the Coverage table agrees with the
       expect(aliases.find((a) => a.find === row.module)?.replacement, row.module).toBe(row.shim);
     }
   });
+
+  it('each @tauri-apps module that browser mode aliases has a row, and one without a row is named (v1.8.0 app lane r13, G2)', async () => {
+    const rowed = readFileSync(resolve(ROOT, 'src/lib/browser-shims/README.md'), 'utf8')
+      .split('\n')
+      .map((line) => /^\| `(@tauri-apps\/[^`]+)` \| `[^`]+` \|/.exec(line)?.[1])
+      .filter((module): module is string => module !== undefined);
+    const saved = process.env.VITE_BROWSER_SHIM;
+    process.env.VITE_BROWSER_SHIM = '1';
+    let aliased: string[];
+    try {
+      const loaded = await loadConfigFromFile({ command: 'serve', mode: 'development' }, resolve(ROOT, 'vite.config.ts'), ROOT);
+      aliased = ((loaded?.config.resolve?.alias ?? []) as Array<{ find: unknown }>)
+        .map((a) => a.find)
+        .filter((find): find is string => typeof find === 'string' && find.startsWith('@tauri-apps/'));
+    } finally {
+      if (saved === undefined) delete process.env.VITE_BROWSER_SHIM;
+      else process.env.VITE_BROWSER_SHIM = saved;
+    }
+    expect(aliased.length).toBeGreaterThan(0);
+    expect(aliased.filter((module) => !rowed.includes(module)), 'aliased in browser mode, with no row in the Coverage table').toEqual([]);
+  });
 });

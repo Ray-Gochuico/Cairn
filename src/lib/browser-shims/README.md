@@ -20,6 +20,7 @@ sets no env var and is untouched.
 | `@tauri-apps/plugin-notification` | `plugin-notification.ts` | Web Notifications API. |
 | `@tauri-apps/plugin-http` | `plugin-http.ts` | Pass-through to native `fetch` (subject to CORS — Yahoo calls will fail). |
 | `@tauri-apps/plugin-opener` | `plugin-opener.ts` | `openUrl` → `window.open`. |
+| `@tauri-apps/plugin-updater` | `plugin-updater.ts` | `check()` resolves `null`, the real API's "no update available"; `Update`'s `download`/`install`/`downloadAndInstall` reject. |
 
 ## Limitations vs. real Tauri
 
