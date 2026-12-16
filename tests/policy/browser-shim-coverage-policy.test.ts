@@ -21,6 +21,7 @@ interface TauriImport {
   module: string;
   names: string[];
   file: string;
+  hides?: string;
 }
 
 async function tauriAliases(env: Record<string, string>): Promise<Alias[]> {
@@ -46,10 +47,15 @@ function tauriImportsOf(file: string, source: string): TauriImport[] {
   const found: TauriImport[] = [];
   const isTauri = (node: TS.Node | undefined): node is TS.StringLiteral =>
     node !== undefined && ts.isStringLiteral(node) && node.text.startsWith('@tauri-apps/');
-  const bound = (name: TS.BindingName | undefined): string[] =>
-    name !== undefined && ts.isObjectBindingPattern(name)
-      ? name.elements.map((e) => e.propertyName ?? e.name).filter(ts.isIdentifier).map((n) => n.text)
-      : [];
+  const bound = (name: TS.BindingName | undefined): string[] | null => {
+    if (name === undefined) return [];
+    if (!ts.isObjectBindingPattern(name) || name.elements.some((e) => e.dotDotDotToken)) return null;
+    const keys = name.elements.map((e) => e.propertyName ?? e.name);
+    return keys.every(ts.isIdentifier) ? keys.map((k) => k.text) : null;
+  };
+  const add = (module: string, names: string[], hides: string | undefined): void => {
+    found.push(hides === undefined ? { module, names, file: rel } : { module, names, file: rel, hides });
+  };
   const visit = (node: TS.Node): void => {
     if (ts.isImportDeclaration(node) && isTauri(node.moduleSpecifier) && !node.importClause?.isTypeOnly) {
       const clause = node.importClause;
@@ -57,16 +63,22 @@ function tauriImportsOf(file: string, source: string): TauriImport[] {
       if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
         for (const el of clause.namedBindings.elements) if (!el.isTypeOnly) names.push((el.propertyName ?? el.name).text);
       }
-      found.push({ module: node.moduleSpecifier.text, names, file: rel });
+      const whole = clause?.namedBindings && ts.isNamespaceImport(clause.namedBindings)
+        ? `a namespace import (import * as ${clause.namedBindings.name.text})`
+        : undefined;
+      add(node.moduleSpecifier.text, names, whole);
     } else if (ts.isExportDeclaration(node) && isTauri(node.moduleSpecifier) && !node.isTypeOnly) {
       const clause = node.exportClause;
       const names = clause && ts.isNamedExports(clause)
         ? clause.elements.filter((el) => !el.isTypeOnly).map((el) => (el.propertyName ?? el.name).text)
         : [];
-      found.push({ module: node.moduleSpecifier.text, names, file: rel });
+      const whole = clause === undefined
+        ? 'a star re-export (export *)'
+        : ts.isNamespaceExport(clause) ? `a namespace re-export (export * as ${clause.name.text})` : undefined;
+      add(node.moduleSpecifier.text, names, whole);
     } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && isTauri(node.arguments[0])) {
       const parent = node.parent;
-      let names: string[] = [];
+      let names: string[] | null = null;
       if (ts.isAwaitExpression(parent) && ts.isVariableDeclaration(parent.parent)) {
         names = bound(parent.parent.name);
       } else if (ts.isPropertyAccessExpression(parent) && parent.name.text === 'then' && ts.isCallExpression(parent.parent)) {
@@ -74,8 +86,10 @@ function tauriImportsOf(file: string, source: string): TauriImport[] {
         if (callback !== undefined && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))) {
           names = bound(callback.parameters[0]?.name);
         }
+      } else if (ts.isExpressionStatement(ts.isAwaitExpression(parent) || ts.isVoidExpression(parent) ? parent.parent : parent)) {
+        names = [];
       }
-      found.push({ module: node.arguments[0].text, names, file: rel });
+      add(node.arguments[0].text, names ?? [], names === null ? 'a dynamic import kept whole (not destructured)' : undefined);
     }
     ts.forEachChild(node, visit);
   };
@@ -134,6 +148,7 @@ function judge(imports: readonly TauriImport[], aliases: readonly Alias[]): { un
   });
   const missing: string[] = [];
   for (const i of imports) {
+    if (i.hides !== undefined) missing.push(`${i.module}: ${i.hides} hides which names it takes (imported by ${i.file})`);
     const shim = shimFileFor(i.module, aliases);
     const exported = shim !== null && existsSync(shim) ? valueExportsOf(shim) : new Set<string>();
     for (const name of i.names) {
@@ -187,6 +202,51 @@ describe('browser mode puts a shim in place of every Tauri module src imports (v
         '@tauri-apps/api/core notThere, which src/lib/browser-shims/api-core.ts does not export (imported by src/made-up.ts)',
         '@tauri-apps/api/event nor, which has no shim (imported by src/made-up.ts)',
       ],
+    });
+  });
+
+  it.each([
+    ['a namespace import', "import * as P from '@tauri-apps/api/path';\nexport const f = (p: string) => P.basename(p);", '@tauri-apps/api/path: a namespace import (import * as P)'],
+    ['a dynamic import kept whole by await', "export async function f() { const m = await import('@tauri-apps/api/app'); return m.getName(); }", '@tauri-apps/api/app: a dynamic import kept whole (not destructured)'],
+    ['a dynamic import kept whole by then', "export const f = () => import('@tauri-apps/api/app').then((m) => m.getName());", '@tauri-apps/api/app: a dynamic import kept whole (not destructured)'],
+    ['a dynamic import destructured by a computed key', "export async function f() { const { ['getName']: g } = await import('@tauri-apps/api/app'); return g(); }", '@tauri-apps/api/app: a dynamic import kept whole (not destructured)'],
+    ['a dynamic import destructured with a rest element', "export async function f() { const { join, ...rest } = await import('@tauri-apps/api/path'); return [join, rest]; }", '@tauri-apps/api/path: a dynamic import kept whole (not destructured)'],
+    ['a star re-export', "export * from '@tauri-apps/api/path';", '@tauri-apps/api/path: a star re-export (export *)'],
+    ['a namespace re-export', "export * as P from '@tauri-apps/api/path';", '@tauri-apps/api/path: a namespace re-export (export * as P)'],
+  ])('refuses %s of a @tauri-apps module outright, naming the file and the form (v1.8.0 app lane r13, G3)', (_form, source, refused) => {
+    expect(judge(tauriImportsOf(path.join(SRC, 'made-up.ts'), source), shimAliases)).toEqual({
+      unaliased: [],
+      missing: [`${refused} hides which names it takes (imported by src/made-up.ts)`],
+    });
+  });
+
+  it('a destructured dynamic import, a destructured then and every other form allowed before stay allowed and checked (v1.8.0 app lane r13, G3)', () => {
+    const made = tauriImportsOf(
+      path.join(SRC, 'made-up.ts'),
+      [
+        "import type * as T from '@tauri-apps/api/path';",
+        "import '@tauri-apps/api/app';",
+        "import { appDataDir as dir } from '@tauri-apps/api/path';",
+        "export { getVersion } from '@tauri-apps/api/app';",
+        "export type { Update } from '@tauri-apps/plugin-updater';",
+        "export type U = typeof T;",
+        "export async function f() { const { join } = await import('@tauri-apps/api/path'); await import('@tauri-apps/api/app'); return [dir, join]; }",
+        "export const g = () => import('@tauri-apps/api/app').then(({ getVersion, getName }) => [getVersion, getName]);",
+        "export const h = () => import('@tauri-apps/api/path').then(() => null);",
+      ].join('\n'),
+    );
+    expect(made).toEqual([
+      { module: '@tauri-apps/api/app', names: [], file: 'src/made-up.ts' },
+      { module: '@tauri-apps/api/path', names: ['appDataDir'], file: 'src/made-up.ts' },
+      { module: '@tauri-apps/api/app', names: ['getVersion'], file: 'src/made-up.ts' },
+      { module: '@tauri-apps/api/path', names: ['join'], file: 'src/made-up.ts' },
+      { module: '@tauri-apps/api/app', names: [], file: 'src/made-up.ts' },
+      { module: '@tauri-apps/api/app', names: ['getVersion', 'getName'], file: 'src/made-up.ts' },
+      { module: '@tauri-apps/api/path', names: [], file: 'src/made-up.ts' },
+    ]);
+    expect(judge(made, shimAliases)).toEqual({
+      unaliased: [],
+      missing: ['@tauri-apps/api/app getName, which src/lib/browser-shims/api-app.ts does not export (imported by src/made-up.ts)'],
     });
   });
 
