@@ -353,10 +353,10 @@ describe('buildNetWorthChartData — as-of semantics (spec §5.1)', () => {
 
   it('loan back-walk receives the injected today (anchor placed by injected clock, not the real one)', () => {
     // today is injected as 2025-01-15 — far in the real clock's past. If the
-    // builder threads it, the loan anchor is the last bucket ≤ 2025-01-15
-    // (2024-12-31 = currentBalance) and earlier buckets walk HIGHER; if the
-    // builder leaks the real clock, 2024-12-31 back-walks above currentBalance
-    // and this test fails.
+    // builder threads it, 2025-01-31 (on or after today) holds currentBalance,
+    // 2024-12-31 (before the Jan 1 payment) is one month back and earlier
+    // buckets walk HIGHER; if the builder leaks the real clock, 2025-01-31
+    // back-walks above currentBalance and this test fails.
     const rows = buildNetWorthChartData({
       ...base,
       today: '2025-01-15',
@@ -367,8 +367,30 @@ describe('buildNetWorthChartData — as-of semantics (spec §5.1)', () => {
       cutoff: '2024-07-01',
     });
     const byEnd = Object.fromEntries(rows.map((r) => [r.bucketEnd, r['loan:9']]));
-    expect(byEnd['2024-12-31']).toBe(-350000);            // anchor bucket: currentBalance verbatim
-    expect(byEnd['2024-11-30'] as number).toBeLessThan(-350000); // one month back-walked → higher balance → more negative
+    expect(byEnd['2025-01-31']).toBe(-350000);            // today's bucket: currentBalance verbatim
+    expect(byEnd['2024-12-31'] as number).toBeCloseTo(-350742.99, 2); // one month back-walked → higher balance → more negative
+    expect(byEnd['2024-11-30'] as number).toBeLessThan(byEnd['2024-12-31'] as number);
+  });
+
+  it('with the seed\'s two loans and today on 2026-12-11, the November point carries the balances before the December 1 payments', () => {
+    const rows = buildNetWorthChartData({
+      ...base,
+      today: '2026-12-11',
+      accounts: [mkAccount(1, 'A')],
+      snapshots: [mkSnapshot(1, 1, '2026-11-30', 1799700), mkSnapshot(2, 1, '2026-12-11', 1821000)],
+      loans: [
+        mkLoan(1, 'Mortgage', { originalAmount: 650000, currentBalance: 540000, interestRate: 0.0625, monthlyPayment: 4001 }),
+        mkLoan(2, 'Car Loan', { type: LoanType.AUTO, originalAmount: 42000, currentBalance: 22000, interestRate: 0.049, termMonths: 60, monthlyPayment: 791 }),
+      ],
+      selectedKeys: new Set([entityKey('account', 1), entityKey('loan', 1), entityKey('loan', 2)]),
+      cutoff: null,
+    });
+    expect(rows.map((r) => r.bucketEnd)).toEqual(['2026-11-30', '2026-12-31']);
+    expect(rows[0]['loan:1'] as number).toBeCloseTo(-541188.5, 2);
+    expect(rows[0]['loan:2'] as number).toBeCloseTo(-22701.17, 2);
+    expect(rows[1]['loan:1']).toBe(-540000);
+    expect(rows[1]['loan:2']).toBe(-22000);
+    expect(rows[1].netWorth - rows[0].netWorth).toBeCloseTo(23189.67, 2);
   });
 });
 
