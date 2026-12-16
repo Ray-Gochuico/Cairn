@@ -1361,6 +1361,22 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         expect(passed(await step(session, `expect-no-text "${text}"`)), text).toBe(`"${text}" is not shown in the whole page; it is present but not visible: it is covered by ${what} (paragraph "${text}")`);
       }
     }, 60_000);
+
+    it('reads a box, an SVG shape or a layer at 0% opacity, its own or that of a box around it, as no cover at all', async () => {
+      const row = (words: string, cover: string) => `<div style="position:relative;width:420px;height:40px;margin:8px 0"><p style="margin:0;line-height:40px">${words}</p>${cover}</div>`;
+      const at = 'position:absolute;left:0;top:0;width:420px;height:40px';
+      const session = await open(
+        appShell(`<style>.ghost::after{content:"";position:absolute;inset:0;background:#1d4ed8;opacity:0}</style><h1>Ghosts</h1>
+          ${row('Under a shape at zero opacity', '<svg style="position:absolute;left:0;top:0" width="420" height="40"><rect width="420" height="40" fill="#1d4ed8" opacity="0"/></svg>')}
+          ${row('Under a box at zero opacity', `<div style="${at};background:#1d4ed8;opacity:0"></div>`)}
+          ${row('Under a box in a wrapper at zero opacity', `<div style="${at};opacity:0"><div style="height:40px;background:#1d4ed8"></div></div>`)}
+          ${row('Under a layer at zero opacity', `<div class="ghost" style="${at}"></div>`)}`),
+      );
+      for (const text of ['Under a shape at zero opacity', 'Under a box at zero opacity', 'Under a box in a wrapper at zero opacity', 'Under a layer at zero opacity']) {
+        expect(passed(await step(session, `expect-text "${text}"`)), text).toBe(`found "${text}" in the main area, paragraph "${text}"`);
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, paragraph "${text}" after 1 s \\(at [^)]*\\)\\.$`));
+      }
+    });
   });
 
   describe('words a person sees only in part', () => {

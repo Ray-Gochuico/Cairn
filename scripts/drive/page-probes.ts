@@ -1547,7 +1547,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   const layerPaint = (el: Element, which: Layer): Paint => {
     if (!hasLayer(el, which)) return 'none';
     const style = layerStyle(el, which);
-    if (style.visibility !== 'visible') return 'none';
+    if (style.visibility !== 'visible' || parseFloat(style.opacity) === 0) return 'none';
     const text = !/^"\s*"$/.test(style.content);
     const edges = SIDES.filter((side) => borderShows(style, side));
     const alpha = alphaOf(style.backgroundColor);
@@ -1572,6 +1572,12 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       if (parseFloat(styleOf(a).opacity) < 1) return a;
     }
     return null;
+  };
+  const fadedOut = (el: Element, stopAt: Element): boolean => {
+    for (let a: Element | null = el; a !== null && !a.contains(stopAt); a = a.parentElement) {
+      if (parseFloat(styleOf(a).opacity) === 0) return true;
+    }
+    return false;
   };
   const SHADOWS_ONLY = /^(drop-shadow\((?:[^()]|\([^()]*\))*\)\s*)+$/;
   const effectOf = (style: CSSStyleDeclaration): string | null => {
@@ -1624,6 +1630,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       }
       const around = el.contains(target);
       if (around && !hit) return found;
+      if (!around && fadedOut(el, target)) continue;
       const over = hit ? target : null;
       let layered = false;
       for (const which of ['::after', '::before'] as const) {
