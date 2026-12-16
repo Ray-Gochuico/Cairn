@@ -1457,6 +1457,9 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     for (let a: Element | null = el; a !== null; a = a.parentElement) {
       const style = styleOf(a);
       if (style.rotate !== '' && style.rotate !== 'none') return false;
+      if (style.scale !== '' && style.scale !== 'none' && style.scale.trim().split(/\s+/).some((n) => !(Number(n) > 0))) return false;
+      const path = style.getPropertyValue('offset-path');
+      if (path !== '' && path !== 'none') return false;
       if (style.transform === '' || style.transform === 'none') continue;
       const matrix = /^matrix\(([^)]*)\)$/.exec(style.transform);
       if (matrix === null) return false;

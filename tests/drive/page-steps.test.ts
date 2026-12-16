@@ -1362,6 +1362,36 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       }
     }, 60_000);
 
+    it('cannot be sure of words under a picture mirrored by the scale property, on itself or on a box around it, or turned along an offset path, and still reads one a positive scale makes larger', async () => {
+      const half = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='460' height='40'><rect width='230' height='40' fill='%231d4ed8'/></svg>";
+      const at = 'position:absolute;left:0;top:0;width:460px;height:40px';
+      const row = (words: string, cover: string, right: boolean) =>
+        `<div style="position:relative;width:460px;height:40px;margin:4px 0"><p style="margin:0;line-height:40px;white-space:nowrap${right ? ';text-align:right' : ''}">${words}</p>${cover}</div>`;
+      const wrapped = `<div style="${at};scale:-1 1"><img alt="" src="${half}" style="width:460px;height:40px;display:block"></div>`;
+      const rows: Array<[string, string, boolean]> = [
+        ['Delta scale left', `<img alt="" src="${half}" style="${at};scale:-1 1">`, false],
+        ['Sigma scale right', `<img alt="" src="${half}" style="${at};scale:-1 1">`, true],
+        ['Kappa wrapper left', wrapped, false],
+        ['Omega wrapper right', wrapped, true],
+        ['Chi percent mirror left', `<img alt="" src="${half}" style="${at};scale:-100% 100%">`, false],
+        ['Pi path left', `<img alt="" src="${half}" style="${at};offset-path:path('M 230 20 H 229')">`, false],
+        ['Psi path right', `<img alt="" src="${half}" style="${at};offset-path:path('M 230 20 H 229')">`, true],
+        ['Lambda larger left', `<img alt="" src="${half}" style="${at};scale:1.02">`, false],
+        ['Rho larger right', `<img alt="" src="${half}" style="${at};scale:1.02">`, true],
+      ];
+      const session = await open(appShell(`<h1>Mirrors</h1>${rows.map(([words, cover, right]) => row(words, cover, right)).join('')}`), { width: 1024, height: 800 });
+      await pageNow().waitForFunction(() => Array.from(document.images).every((img) => img.complete && img.naturalWidth > 0));
+      const why = 'img is drawn over it, and the driver cannot read what it draws there';
+      for (const text of ['Delta scale left', 'Sigma scale right', 'Kappa wrapper left', 'Omega wrapper right', 'Chi percent mirror left', 'Pi path left', 'Psi path right']) {
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but the driver cannot be sure a person sees it: ${why}.`);
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, paragraph "${text}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(why)}\\.$`));
+      }
+      expect(failed(await step(session, 'expect-text "Lambda larger left"'))).toBe('"Lambda larger left" is present in the main area, paragraph "Lambda larger left", but a person cannot see it: it is covered by img.');
+      expect(passed(await step(session, 'expect-no-text "Lambda larger left"'))).toBe('"Lambda larger left" is not shown in the whole page; it is present but not visible: it is covered by img (paragraph "Lambda larger left")');
+      expect(passed(await step(session, 'expect-text "Rho larger right"'))).toBe('found "Rho larger right" in the main area, paragraph "Rho larger right"');
+      expect(failed(await step(session, 'expect-no-text "Rho larger right"'))).toMatch(/^"Rho larger right" is still shown in the main area, paragraph "Rho larger right" after 1 s \(at [^)]*\)\.$/);
+    }, 60_000);
+
     it('reads a box, an SVG shape or a layer at 0% opacity, its own or that of a box around it, as no cover at all', async () => {
       const row = (words: string, cover: string) => `<div style="position:relative;width:420px;height:40px;margin:8px 0"><p style="margin:0;line-height:40px">${words}</p>${cover}</div>`;
       const at = 'position:absolute;left:0;top:0;width:420px;height:40px';
