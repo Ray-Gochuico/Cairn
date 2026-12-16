@@ -1434,6 +1434,76 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(failed(await step(session, 'expect-no-text "Rho larger right"'))).toMatch(/^"Rho larger right" is still shown in the main area, paragraph "Rho larger right" after 1 s \(at [^)]*\)\.$/);
     }, 60_000);
 
+    it('reads the pixel of a picture only where its box draws the picture as its file holds it, and is not sure under one moved by object-position, cut by object-view-box, replaced by content or turned against image-orientation', async () => {
+      const half = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='460' height='40'><rect width='230' height='40' fill='%231d4ed8'/></svg>";
+      const full = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='460' height='40'><rect width='460' height='40' fill='%231d4ed8'/></svg>";
+      const clear = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='460' height='40'></svg>";
+      const turned =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAC4AAAAECAYAAADxjg1nAAAAGmVYSWZNTQAqAAAACAABARIAAwAAAAEAAgAAAAAAACIob3oAAAAfSURBVHjaY5T1u/GfgUbg8SYNRlqZzcQwRMGow+kNAPTCBAikIrLzAAAAAElFTkSuQmCC';
+      const at = 'position:absolute;left:0;top:0;width:460px;height:40px';
+      const row = (words: string, cover: string, right: boolean) =>
+        `<div style="position:relative;width:460px;height:40px;margin:4px 0"><p style="margin:0;line-height:40px;white-space:nowrap${right ? ';text-align:right' : ''}">${words}</p>${cover}</div>`;
+      const img = (style: string, src = half) => `<img alt="" src="${src}" style="${at};${style}">`;
+      const unsure: Array<[string, string, boolean, string]> = [
+        ['Alpha view solid left', img('object-view-box:inset(0 50% 0 0)'), false, 'img'],
+        ['Bravo view solid right', img('object-view-box:inset(0 50% 0 0)'), true, 'img'],
+        ['Delta view clear left', img('object-view-box:inset(0 0 0 50%)'), false, 'img'],
+        ['Gamma content solid right', img(`content:url(&quot;${full}&quot;)`), true, 'img'],
+        ['Kappa content clear left', img(`content:url(&quot;${clear}&quot;)`), false, 'img'],
+        ['Sigma moved right', img('object-position:230px 0'), true, 'img'],
+        ['Theta moved left', img('object-position:-230px 0'), false, 'img'],
+        ['Omega moved by calc', img('object-position:calc(50% + 230px) 50%'), true, 'img'],
+        ['Lambda file turned none', img('image-orientation:none', turned), false, 'img'],
+        ['Rho canvas view clear', `<canvas class="half" width="460" height="40" style="${at};object-view-box:inset(0 0 0 50%)"></canvas>`, false, '<canvas>'],
+        ['Pi canvas moved left', `<canvas class="half" width="460" height="40" style="${at};object-position:-230px 0"></canvas>`, false, '<canvas>'],
+        ['Tau video content clear', `<video class="stream" muted style="${at};object-fit:fill;content:url(&quot;${clear}&quot;)"></video>`, false, '<video>'],
+      ];
+      const read: Array<[string, string, boolean, string | null]> = [
+        ['Chi placed at 100% left', img('object-position:100% 0'), false, 'img'],
+        ['Psi placed at 100% right', img('object-position:100% 0'), true, null],
+        ['Phi file turned from image left', img('', turned), false, null],
+        ['Eta file turned from image right', img('', turned), true, 'img'],
+        ['Zeta video plain', `<video class="stream" muted style="${at};object-fit:fill"></video>`, false, '<video>'],
+      ];
+      const session = await open(appShell(`<h1>Files</h1>${[...unsure, ...read].map(([words, cover, right]) => row(words, cover, right)).join('')}`), { width: 1024, height: 1000 });
+      await pageNow().evaluate(async () => {
+        for (const canvas of Array.from(document.querySelectorAll('canvas.half')) as HTMLCanvasElement[]) {
+          const paint = canvas.getContext('2d') as CanvasRenderingContext2D;
+          paint.fillStyle = '#1d4ed8';
+          paint.fillRect(0, 0, 230, 40);
+        }
+        for (const video of Array.from(document.querySelectorAll('video.stream')) as HTMLVideoElement[]) {
+          const source = document.createElement('canvas');
+          source.width = 460;
+          source.height = 40;
+          const paint = source.getContext('2d') as CanvasRenderingContext2D;
+          const fill = () => {
+            paint.fillStyle = '#1d4ed8';
+            paint.fillRect(0, 0, 460, 40);
+          };
+          fill();
+          video.srcObject = source.captureStream(30);
+          setInterval(fill, 50);
+          await video.play().catch(() => undefined);
+        }
+      });
+      await pageNow().waitForFunction(() => Array.from(document.images).every((img) => img.complete && img.naturalWidth > 0) && Array.from(document.querySelectorAll('video')).every((video) => video.readyState >= 2));
+      for (const [text, , , tag] of unsure) {
+        const why = `${tag} is drawn over it, and the driver cannot read what it draws there`;
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but the driver cannot be sure a person sees it: ${why}.`);
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, paragraph "${text}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(why)}\\.$`));
+      }
+      for (const [text, , , by] of read) {
+        if (by === null) {
+          expect(passed(await step(session, `expect-text "${text}"`)), text).toBe(`found "${text}" in the main area, paragraph "${text}"`);
+          expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${esc(text)}" is still shown in the main area, paragraph "${esc(text)}" after 1 s \\(at [^)]*\\)\\.$`));
+        } else {
+          expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but a person cannot see it: it is covered by ${by}.`);
+          expect(passed(await step(session, `expect-no-text "${text}"`)), text).toBe(`"${text}" is not shown in the whole page; it is present but not visible: it is covered by ${by} (paragraph "${text}")`);
+        }
+      }
+    }, 90_000);
+
     it('reads a box, an SVG shape or a layer at 0% opacity, its own or that of a box around it, as no cover at all', async () => {
       const row = (words: string, cover: string) => `<div style="position:relative;width:420px;height:40px;margin:8px 0"><p style="margin:0;line-height:40px">${words}</p>${cover}</div>`;
       const at = 'position:absolute;left:0;top:0;width:420px;height:40px';

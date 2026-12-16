@@ -1471,6 +1471,14 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     }
     return true;
   };
+  const UNMOVED = /^(-?\d*\.?\d+%|0px)$/;
+  const drawnAsFile = (el: Element, style: CSSStyleDeclaration): boolean => {
+    if (style.objectFit !== 'fill' || style.getPropertyValue('object-view-box') !== 'none') return false;
+    if (!style.objectPosition.trim().split(/\s+/).every((part) => UNMOVED.test(part))) return false;
+    if (el instanceof HTMLImageElement && style.imageOrientation !== 'from-image') return false;
+    if ((el instanceof HTMLImageElement || el instanceof HTMLVideoElement) && style.content !== 'normal') return false;
+    return upright(el);
+  };
   const pixelAt = (el: Element, x: number, y: number): number | null | 'outside' => {
     const style = styleOf(el);
     const r = el.getBoundingClientRect();
@@ -1483,7 +1491,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     const width = (el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) * across;
     const height = (el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) * down;
     if (width <= 0 || height <= 0 || x < left || y < top || x >= left + width || y >= top + height) return 'outside';
-    if (style.objectFit !== 'fill' || !upright(el)) return null;
+    if (!drawnAsFile(el, style)) return null;
     const size =
       el instanceof HTMLImageElement
         ? el.complete ? [el.naturalWidth, el.naturalHeight] : [0, 0]
