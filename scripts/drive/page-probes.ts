@@ -1426,7 +1426,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (empty(box)) return { box: null, by: 'page', byEllipsis: false, reader: false, part, cutBy, cutByEllipsis };
     return { box, by: null, byEllipsis: false, reader: false, part, cutBy, cutByEllipsis };
   };
-  type Paint = 'opaque' | 'partial' | 'none';
+  type Paint = 'opaque' | 'partial' | 'unread' | 'none';
   type Layer = '::before' | '::after';
   const SIDES = ['top', 'right', 'bottom', 'left'] as const;
   const borderShows = (style: CSSStyleDeclaration, side: (typeof SIDES)[number]): boolean =>
@@ -1446,16 +1446,74 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   const shapePaint = (el: Element, style: CSSStyleDeclaration): Paint => {
     const tag = el.tagName.toLowerCase();
     if (!SHAPES.has(tag)) return 'none';
-    if (tag === 'image') return 'opaque';
+    if (tag === 'image') return 'unread';
     const parts = [fillOf(style.fill, style.fillOpacity), fillOf(style.stroke, style.strokeOpacity)].filter((part) => part !== 'none');
     if (parts.length === 0) return 'none';
     return SHAPE_TEXT.has(tag) || parts.includes('partial') ? 'partial' : 'opaque';
   };
+  const MEDIA = new Set(['img', 'video', 'canvas']);
+  const FRAMES = new Set(['iframe', 'frame', 'embed', 'object']);
+  const upright = (el: Element): boolean => {
+    for (let a: Element | null = el; a !== null; a = a.parentElement) {
+      const style = styleOf(a);
+      if (style.rotate !== '' && style.rotate !== 'none') return false;
+      if (style.transform === '' || style.transform === 'none') continue;
+      const matrix = /^matrix\(([^)]*)\)$/.exec(style.transform);
+      if (matrix === null) return false;
+      const [a1, b, c, d] = matrix[1].split(',').map(Number);
+      if (!(a1 > 0) || b !== 0 || c !== 0 || !(d > 0)) return false;
+    }
+    return true;
+  };
+  const pixelAt = (el: Element, x: number, y: number): number | null | 'outside' => {
+    const style = styleOf(el);
+    const r = el.getBoundingClientRect();
+    const full = el as HTMLElement;
+    if (full.offsetWidth === 0 || full.offsetHeight === 0) return 'outside';
+    const across = r.width / full.offsetWidth;
+    const down = r.height / full.offsetHeight;
+    const left = r.left + (el.clientLeft + parseFloat(style.paddingLeft)) * across;
+    const top = r.top + (el.clientTop + parseFloat(style.paddingTop)) * down;
+    const width = (el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) * across;
+    const height = (el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) * down;
+    if (width <= 0 || height <= 0 || x < left || y < top || x >= left + width || y >= top + height) return 'outside';
+    if (style.objectFit !== 'fill' || !upright(el)) return null;
+    const size =
+      el instanceof HTMLImageElement
+        ? el.complete ? [el.naturalWidth, el.naturalHeight] : [0, 0]
+        : el instanceof HTMLVideoElement
+          ? el.readyState >= 2 ? [el.videoWidth, el.videoHeight] : [0, 0]
+          : [(el as HTMLCanvasElement).width, (el as HTMLCanvasElement).height];
+    if (size[0] === 0 || size[1] === 0) return null;
+    const sx = Math.min(size[0] - 1, Math.floor(((x - left) / width) * size[0]));
+    const sy = Math.min(size[1] - 1, Math.floor(((y - top) / height) * size[1]));
+    try {
+      const probe = document.createElement('canvas');
+      probe.width = 1;
+      probe.height = 1;
+      const read = probe.getContext('2d', { willReadFrequently: true });
+      if (read === null) return null;
+      read.drawImage(el as HTMLImageElement | HTMLVideoElement | HTMLCanvasElement, sx, sy, 1, 1, 0, 0, 1, 1);
+      return read.getImageData(0, 0, 1, 1).data[3];
+    } catch {
+      return null;
+    }
+  };
   const paintAt = (el: Element, x: number, y: number): Paint => {
     const tag = el.tagName.toLowerCase();
-    if (['img', 'video', 'canvas', 'iframe', 'picture'].includes(tag)) return 'opaque';
     const style = styleOf(el);
     if (el instanceof SVGElement && tag !== 'svg' && tag !== 'foreignobject') return shapePaint(el, style);
+    const box = boxPaint(el, style, x, y);
+    if (box === 'opaque') return box;
+    if (FRAMES.has(tag)) return 'unread';
+    if (!MEDIA.has(tag)) return box;
+    const alpha = pixelAt(el, x, y);
+    if (alpha === 'outside') return box;
+    if (alpha === 255) return 'opaque';
+    if (alpha === null || (alpha === 0 && tag !== 'img')) return 'unread';
+    return alpha > 0 ? 'partial' : box;
+  };
+  const boxPaint = (el: Element, style: CSSStyleDeclaration, x: number, y: number): Paint => {
     const r = el.getBoundingClientRect();
     const band = { top: y - r.top < parseFloat(style.borderTopWidth), right: r.right - x < parseFloat(style.borderRightWidth), bottom: r.bottom - y < parseFloat(style.borderBottomWidth), left: x - r.left < parseFloat(style.borderLeftWidth) };
     const inBand = SIDES.filter((side) => band[side]);
@@ -1515,11 +1573,30 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     }
     return null;
   };
-  type Cover = { state: 'clear' | 'hidden' | 'unsure'; by: Element | null; layer?: Layer; over?: boolean; thin?: boolean };
+  const SHADOWS_ONLY = /^(drop-shadow\((?:[^()]|\([^()]*\))*\)\s*)+$/;
+  const effectOf = (style: CSSStyleDeclaration): string | null => {
+    const s = style as CSSStyleDeclaration & { webkitMaskImage?: string };
+    if (s.mixBlendMode !== '' && s.mixBlendMode !== 'normal') return 'a blend mode';
+    const masks = [s.maskImage, s.webkitMaskImage, s.getPropertyValue('-webkit-mask-box-image-source')];
+    if (masks.some((mask) => mask !== undefined && mask !== '' && mask !== 'none')) return 'a mask';
+    if (s.filter !== '' && s.filter !== 'none' && !SHADOWS_ONLY.test(s.filter.trim())) return 'a filter';
+    return null;
+  };
+  const effectBetween = (el: Element, stopAt: Element): string | null => {
+    for (let a: Element | null = el; a !== null && !a.contains(stopAt); a = a.parentElement) {
+      const effect = effectOf(styleOf(a));
+      if (effect !== null) return a === el ? effect : `${effect} on ${describe(a)}`;
+    }
+    return null;
+  };
+  type Cover = { state: 'clear' | 'hidden' | 'unsure'; by: Element | null; layer?: Layer; over?: boolean; thin?: boolean; effect?: string; unread?: boolean };
   const CLEAR: Cover = { state: 'clear', by: null };
   const coveredBy = (paint: Paint, el: Element, target: Element, layer?: Layer): Cover => {
-    const state = paint === 'opaque' && fadedBetween(el, target) === null ? 'hidden' : 'unsure';
-    return layer === undefined ? { state, by: el } : { state, by: el, layer };
+    const at: Cover = layer === undefined ? { state: 'unsure', by: el } : { state: 'unsure', by: el, layer };
+    const effect = (layer === undefined ? null : effectOf(layerStyle(el, layer))) ?? effectBetween(el, target);
+    if (effect !== null) return { ...at, effect };
+    if (paint === 'unread') return { ...at, unread: true };
+    return paint === 'opaque' && fadedBetween(el, target) === null ? { ...at, state: 'hidden' } : at;
   };
   const ownLayerAt = (target: Element, x: number, y: number): Cover => {
     for (const which of ['::after', '::before'] as const) {
@@ -1527,7 +1604,10 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       if (paint === 'none') continue;
       const style = layerStyle(target, which);
       if (style.position === 'static' || parseInt(style.zIndex, 10) < 0) continue;
-      if (partAt(target, which === '::after' ? 'after' : 'before', x, y, null)) return { state: paint === 'opaque' ? 'hidden' : 'unsure', by: target, layer: which };
+      if (!partAt(target, which === '::after' ? 'after' : 'before', x, y, null)) continue;
+      const effect = effectOf(style);
+      if (effect !== null) return { state: 'unsure', by: target, layer: which, effect };
+      return { state: paint === 'opaque' ? 'hidden' : 'unsure', by: target, layer: which };
     }
     return CLEAR;
   };
@@ -1625,7 +1705,6 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     }
     return false;
   };
-  const SHADOWS_ONLY = /^(drop-shadow\((?:[^()]|\([^()]*\))*\)\s*)+$/;
   const drawnThrough = (el: Element): string | null => {
     for (let a: Element | null = el; a !== null; a = a.parentElement) {
       const style = styleOf(a) as CSSStyleDeclaration & { webkitMaskImage?: string };
@@ -1837,7 +1916,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       if (first.state !== 'hidden') return first;
       const fifth = (bottom - top) / 5;
       const hides = found.find((cover) => cover.state === 'hidden' && liesOver(cover, x, top + fifth, el, asName) && liesOver(cover, x, bottom - fifth, el, asName));
-      let sure = hides !== undefined && !(hides.by instanceof SVGElement) ? hides : null;
+      let sure = hides !== undefined && !(hides.by instanceof SVGElement) && !MEDIA.has((hides.by as Element).tagName.toLowerCase()) ? hides : null;
       if (sure === null) {
         const heights: number[] = [];
         for (let h = top + fifth; h < bottom - fifth; h += 0.5) heights.push(h);
@@ -1900,7 +1979,11 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
             ? `covered by ${coverName(cover)}`
             : cover.over === true
               ? `under ${coverName(cover)}`
-              : `under something see-through (${coverName(cover)})`;
+              : cover.effect !== undefined
+                ? `under ${coverName(cover)}, drawn through ${cover.effect}`
+                : cover.unread === true
+                  ? `under ${coverName(cover)}, which the driver cannot read there`
+                  : `under something see-through (${coverName(cover)})`;
       for (const cover of covers) if (cover.state !== 'clear') glyphs.set(cover.at.glyph.key, { seen: false, why: coverWhy(cover) });
       const shown = covers.some((c) => c.state === 'clear');
       const hiddenAt = covers.find((c) => c.state === 'hidden');
@@ -1931,7 +2014,11 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
             ? `a line or edge of ${coverName(seeThrough)} is drawn through it, and the driver cannot tell what of it a person still reads`
             : seeThrough.over === true
               ? `${coverName(seeThrough)} is drawn over it, and the driver cannot tell what of it a person sees through that`
-              : `something see-through is drawn over it (${coverName(seeThrough)})`;
+              : seeThrough.effect !== undefined
+                ? `${coverName(seeThrough)} is drawn over it through ${seeThrough.effect}, which the driver does not read`
+                : seeThrough.unread === true
+                  ? `${coverName(seeThrough)} is drawn over it, and the driver cannot read what it draws there`
+                  : `something see-through is drawn over it (${coverName(seeThrough)})`;
         return { state: 'unsure', reason, partly: false, glyphs };
       }
       if (!shown) return { state: 'unsure', reason: 'it could not be brought into the window to check what is drawn over it', partly: false, glyphs };

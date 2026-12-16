@@ -1290,6 +1290,77 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, paragraph "${text}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(THIN(what))}\\.$`));
       }
     }, 30_000);
+
+    it('cannot be sure of words under a cover drawn through a blend mode, a mask or a filter, or under an image, canvas or frame it cannot read there, and reads the pixels of an image or a canvas where it can', async () => {
+      const row = (words: string, cover: string) => `<div style="position:relative;width:420px;height:40px;margin:8px 0"><p style="margin:0;line-height:40px">${words}</p>${cover}</div>`;
+      const see = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+      const at = 'position:absolute;left:0;top:0;width:420px;height:40px';
+      const session = await open(
+        appShell(`<h1>Effects</h1>
+          ${row('Words under a multiplied highlight', '<div style="position:absolute;left:0;top:8px;width:420px;height:24px;background:#fde047;mix-blend-mode:multiply"></div>')}
+          ${row('Words under a plain highlight', '<div style="position:absolute;left:0;top:8px;width:420px;height:24px;background:#fde047"></div>')}
+          ${row('Words under a blended card', `<div style="${at};mix-blend-mode:screen"><div style="height:40px;background:#fff"></div></div>`)}
+          ${row('Words under a masked box', `<div style="${at};background:#223;-webkit-mask-image:linear-gradient(transparent,transparent);mask-image:linear-gradient(transparent,transparent)"></div>`)}
+          ${row('Words under a faded filter', `<div style="${at};background:#223;filter:opacity(0)"></div>`)}
+          ${row('Words under a see-through image', `<img src="${see}" style="${at}">`)}
+          ${row('Words under an opaque image', `<img id="solid" style="${at}">`)}
+          ${row('Words under a contained image', `<img id="contained" style="${at};object-fit:contain">`)}
+          ${row('Words under a turned image', `<img id="turned" style="${at};transform:rotate(180deg)">`)}
+          ${row('Words under a halved image', `<div style="${at};transform:scale(0.5);transform-origin:0 0"><img id="halved" style="width:840px;height:80px;display:block"></div>`)}
+          ${row('Words under a painted canvas', `<canvas id="painted" width="420" height="40" style="${at}"></canvas>`)}
+          ${row('Words under a blank canvas', `<canvas width="420" height="40" style="${at}"></canvas>`)}
+          ${row('Words under a frame', `<iframe srcdoc="<p>Inner</p>" style="${at};border:0"></iframe>`)}
+          ${row('Words under an SVG image', `<svg style="position:absolute;left:0;top:0" width="420" height="40"><image href="${see}" width="420" height="40" preserveAspectRatio="none"/></svg>`)}`),
+        { width: 1024, height: 900 },
+      );
+      await pageNow().evaluate(async () => {
+        const painted = (document.getElementById('painted') as HTMLCanvasElement).getContext('2d') as CanvasRenderingContext2D;
+        painted.fillStyle = '#223';
+        painted.fillRect(0, 0, 420, 40);
+        const solid = document.createElement('canvas');
+        solid.width = 4;
+        solid.height = 4;
+        const s = solid.getContext('2d') as CanvasRenderingContext2D;
+        s.fillStyle = '#223';
+        s.fillRect(0, 0, 4, 4);
+        const url = solid.toDataURL('image/png');
+        await Promise.all(
+          ['solid', 'contained', 'turned', 'halved'].map(
+            (id) =>
+              new Promise((resolve) => {
+                const img = document.getElementById(id) as HTMLImageElement;
+                img.onload = resolve;
+                img.src = url;
+              }),
+          ),
+        );
+      });
+      const notSure = (text: string, holder: string, why: string) => `"${text}" is present in the main area, ${holder} "${text}", but the driver cannot be sure a person sees it: ${why}.`;
+      for (const [text, why] of [
+        ['Words under a multiplied highlight', '<div> is drawn over it through a blend mode, which the driver does not read'],
+        ['Words under a blended card', '<div> is drawn over it through a blend mode on <div>, which the driver does not read'],
+        ['Words under a masked box', '<div> is drawn over it through a mask, which the driver does not read'],
+        ['Words under a faded filter', '<div> is drawn over it through a filter, which the driver does not read'],
+        ['Words under a see-through image', 'something see-through is drawn over it (img)'],
+        ['Words under a contained image', 'img is drawn over it, and the driver cannot read what it draws there'],
+        ['Words under a turned image', 'img is drawn over it, and the driver cannot read what it draws there'],
+        ['Words under a blank canvas', '<canvas> is drawn over it, and the driver cannot read what it draws there'],
+        ['Words under a frame', '<iframe> is drawn over it, and the driver cannot read what it draws there'],
+        ['Words under an SVG image', '<image> is drawn over it, and the driver cannot read what it draws there'],
+      ]) {
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(notSure(text, 'paragraph', why));
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${esc(text)}" is still shown in the main area, paragraph "${esc(text)}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(why)}\\.$`));
+      }
+      for (const [text, what] of [
+        ['Words under a plain highlight', '<div>'],
+        ['Words under an opaque image', 'img'],
+        ['Words under a halved image', 'img'],
+        ['Words under a painted canvas', '<canvas>'],
+      ]) {
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but a person cannot see it: it is covered by ${what}.`);
+        expect(passed(await step(session, `expect-no-text "${text}"`)), text).toBe(`"${text}" is not shown in the whole page; it is present but not visible: it is covered by ${what} (paragraph "${text}")`);
+      }
+    }, 60_000);
   });
 
   describe('words a person sees only in part', () => {
