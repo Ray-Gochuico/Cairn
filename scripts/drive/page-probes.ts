@@ -1823,18 +1823,29 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       }
       return lines;
     };
-    const sureOf = (x: number, y: number, top: number, bottom: number): Cover => {
+    const hiddenAt = (x: number, y: number): boolean => coversAt(x, y, el, asName).some((cover) => cover.state === 'hidden');
+    const asWide = (x: number, y: number, left: number, right: number): boolean => {
+      const width = right - left;
+      let run = 1;
+      for (let at = x + 0.5; run < width && hiddenAt(at, y); at += 0.5) run += 0.5;
+      for (let at = x - 0.5; run < width && hiddenAt(at, y); at -= 0.5) run += 0.5;
+      return run >= width;
+    };
+    const sureOf = (x: number, y: number, top: number, bottom: number, left: number, right: number): Cover => {
       const found = coversAt(x, y, el, asName);
       const first = found[0] ?? CLEAR;
       if (first.state !== 'hidden') return first;
       const fifth = (bottom - top) / 5;
       const hides = found.find((cover) => cover.state === 'hidden' && liesOver(cover, x, top + fifth, el, asName) && liesOver(cover, x, bottom - fifth, el, asName));
-      if (hides !== undefined && !(hides.by instanceof SVGElement)) return hides;
-      const heights: number[] = [];
-      for (let h = top + fifth; h < bottom - fifth; h += 0.5) heights.push(h);
-      heights.push(bottom - fifth);
-      const whole = heights.every((h) => coversAt(x, h, el, asName).some((cover) => cover.state === 'hidden'));
-      return whole ? (hides ?? first) : { ...first, state: 'unsure', thin: true };
+      let sure = hides !== undefined && !(hides.by instanceof SVGElement) ? hides : null;
+      if (sure === null) {
+        const heights: number[] = [];
+        for (let h = top + fifth; h < bottom - fifth; h += 0.5) heights.push(h);
+        heights.push(bottom - fifth);
+        if (!heights.every((h) => hiddenAt(x, h))) return { ...first, state: 'unsure', thin: true };
+        sure = hides ?? first;
+      }
+      return asWide(x, y, left, right) ? sure : { ...sure, state: 'unsure', thin: true };
     };
     const coversOf = (lines: Placed[][]): Array<Cover & { at: Placed }> =>
       withPointers(() => {
@@ -1849,7 +1860,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
           const inset = Math.min(2, (right - left) / 4);
           for (const x of [left + inset, (left + right) / 2, right - inset]) {
             const at = line.find((p) => x <= (p.now as Box).right) ?? line[line.length - 1];
-            covers.push({ ...sureOf(x, y, top, bottom), at });
+            const letter = at.now as Box;
+            covers.push({ ...sureOf(x, y, top, bottom, letter.left, letter.right), at });
           }
         }
         return covers;
@@ -1903,7 +1915,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
             if (mark === undefined || !mark.seen) continue;
             const box = p.now as Box;
             const x = (box.left + box.right) / 2;
-            const cover = sureOf(x, (box.top + box.bottom) / 2, box.top, box.bottom);
+            const cover = sureOf(x, (box.top + box.bottom) / 2, box.top, box.bottom, box.left, box.right);
             if (cover.state !== 'clear') glyphs.set(p.glyph.key, { seen: false, why: coverWhy(cover) });
           }
         });

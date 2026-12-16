@@ -1179,6 +1179,53 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       }
     }, 30_000);
 
+    it('cannot be sure of words with a line narrower than a letter drawn from top to bottom through one of them, and reads a cover as wide as the letter as hiding it', async () => {
+      const row = (id: string, words: string, cover: string) => `<div style="position:relative;width:420px;height:40px;margin:10px 0"><p id="${id}" style="margin:0;line-height:40px">${words}</p>${cover}</div>`;
+      const session = await open(
+        appShell(`<h1>Upright lines</h1>
+          ${row('w1', 'Words with an upright SVG line', '<svg style="position:absolute;left:0;top:0" width="420" height="40"><line id="l1" x1="0" y1="0" x2="0" y2="40" stroke="#c00" stroke-width="1"/></svg>')}
+          ${row('w2', 'Words with an upright HTML line', '<div id="l2" style="position:absolute;top:0;width:1px;height:40px;background:#c00"></div>')}
+          ${row('w3', 'Words under a letter-wide box', '<div id="l3" style="position:absolute;top:0;height:40px;background:#223"></div>')}`),
+      );
+      await pageNow().evaluate(() => {
+        for (const [w, l] of [['w1', 'l1'], ['w2', 'l2'], ['w3', 'l3']]) {
+          const words = document.getElementById(w) as Element;
+          const range = document.createRange();
+          range.selectNodeContents(words);
+          const r = range.getClientRects()[0];
+          const left = (words.parentElement as Element).getBoundingClientRect().left;
+          const x = (r.left + r.right) / 2 - left;
+          const line = document.getElementById(l) as HTMLElement;
+          if (l === 'l1') {
+            line.setAttribute('x1', String(x));
+            line.setAttribute('x2', String(x));
+          } else if (l === 'l2') line.style.left = `${x - 0.5}px`;
+          else {
+            const text = words.firstChild as Text;
+            for (let i = 0; i < text.length; i++) {
+              range.setStart(text, i);
+              range.setEnd(text, i + 1);
+              const g = range.getBoundingClientRect();
+              if (g.left - left <= x && g.right - left >= x) {
+                line.style.left = `${g.left - left - 1}px`;
+                line.style.width = `${g.right - g.left + 2}px`;
+              }
+            }
+          }
+        }
+      });
+      for (const [text, what] of [
+        ['Words with an upright SVG line', '<line>'],
+        ['Words with an upright HTML line', '<div>'],
+      ]) {
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but the driver cannot be sure a person sees it: ${THIN(what)}.`);
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, paragraph "${text}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(THIN(what))}\\.$`));
+      }
+      expect(failed(await step(session, 'expect-text "Words under a letter-wide box"'))).toMatch(
+        /^"Words under a letter-wide box" is only partly on show in the main area, paragraph "Words under a letter-wide box": a person sees "[^"]+", "[^"]+", and the rest is covered by <div>\.$/,
+      );
+    });
+
     it('names the letters under a thin line as under a line or edge, beside letters a solid box hides, when words are only partly on show', async () => {
       const session = await open(
         appShell(`<h1>Partly</h1><div style="position:relative;width:max-content"><p style="margin:0;line-height:40px">Harborview Grocer and Bakery</p>
