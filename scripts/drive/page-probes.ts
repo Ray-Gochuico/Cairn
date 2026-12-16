@@ -1098,6 +1098,7 @@ export interface DatedField {
 
 export interface TextProbeResult {
   root: 'ready' | 'loading' | 'empty' | 'missing';
+  away: boolean;
   blank: boolean;
   found: TextFound[];
   dated: DatedField[];
@@ -1318,6 +1319,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       walk(el);
     }
   };
+  if (!scope.isConnected) return { root: rootState, away: true, blank: false, found: [], dated: [], judged: 0, left: 0, leftExact: 0 };
   collect();
   const blank = norm(flat) === '' && named.length === 0;
 
@@ -2395,7 +2397,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     holder.setAttribute(args.markAttr, [...marks, String(index)].join(' '));
   });
   const datedHits = needle === '' ? [] : dated.filter((d) => d.value.toLowerCase().includes(lowerNeedle)).map((d) => ({ name: fieldName(d.el), value: d.value }));
-  return { root: rootState, blank, found, dated: datedHits, judged: found.length, left, leftExact };
+  return { root: rootState, away: false, blank, found, dated: datedHits, judged: found.length, left, leftExact };
 }
 
 export const textProbeInPage = inPage(textProbe, [wholeWordsAt, touchingAt]);

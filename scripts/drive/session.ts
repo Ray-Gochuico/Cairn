@@ -1656,6 +1656,7 @@ export class Session {
       .evaluate(textProbeInPage, { needle: text, mode, styleId: FORCE_STYLE, markAttr: FOUND_ATTR, placeCap: PLACE_CAP, nameCap: NAME_CAP, ...(also !== undefined ? { also } : {}) }, { timeout: 2000 })
       .catch(() => null);
     if (probe === null) return { ok: false, reason: mode === 'region' ? `${label} went away (the page drew it again)` : 'the page could not be searched' };
+    if (probe.away) return { ok: false, reason: `${mode === 'region' ? label : (modal?.label ?? 'the page')} went away as the driver looked in it` };
     const lines = new Map<TextFound, string>();
     let snapshot: string | null = null;
     const found: TextFound[] = [];

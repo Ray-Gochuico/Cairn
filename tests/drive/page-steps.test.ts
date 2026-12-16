@@ -2765,6 +2765,27 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(failed(await step(session, 'expect-no-text "Enter a number" in "Joint Checking"'))).toMatch(/is still shown in card "Joint Checking"|cannot say "Enter a number" is gone/);
     });
 
+    it('says a region went away, not that it is blank, when the page takes it out after the driver found it and before it looks inside', async () => {
+      const session = await open(
+        shell(
+          `<main><div id="holder"><div style="border:1px solid"><div>Joint Checking</div><div role="alert">Enter a number</div></div></div></main><script>const make=document.createElement.bind(document);document.createElement=(tag,...rest)=>{const made=make(tag,...rest);const holder=document.getElementById('holder');const card=holder.firstElementChild;if(String(tag).toLowerCase()==='canvas'&&window.awayOnLook&&card!==null){card.remove();setTimeout(()=>holder.append(card),0)}return made};</script>`,
+        ),
+      );
+      await pageNow().evaluate(() => {
+        (window as unknown as { awayOnLook: boolean }).awayOnLook = true;
+      });
+      expect(failed(await step(session, 'expect-no-text "Enter a number" in "Joint Checking"'))).toBe(
+        'The driver cannot say "Enter a number" is gone in card "Joint Checking": card "Joint Checking" went away as the driver looked in it, for 1 s.',
+      );
+      expect(failed(await step(session, 'expect-text "Enter a number" in "Joint Checking"'))).toMatch(
+        /^"Enter a number" is not shown in card "Joint Checking" after 1 s \(at [^)]*\)\. The driver could not look: card "Joint Checking" went away as the driver looked in it\.$/,
+      );
+      await pageNow().evaluate(() => {
+        (window as unknown as { awayOnLook: boolean }).awayOnLook = false;
+      });
+      expect(failed(await step(session, 'expect-no-text "Enter a number" in "Joint Checking"'))).toMatch(/^"Enter a number" is still shown in card "Joint Checking"/);
+    });
+
     it('searches only an open modal dialog for regions', async () => {
       const session = await open(
         shell(`<main><div style="border:1px solid"><div>Behind card</div><button>Go</button></div></main><div role="dialog" aria-modal="true" aria-label="Review transactions"><table><tr><td>11/12</td><td>LAKESIDE BOOKS</td><td><input type="checkbox" aria-label="Include LAKESIDE BOOKS" checked></td></tr></table></div>`),
