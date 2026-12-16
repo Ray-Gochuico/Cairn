@@ -11,6 +11,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const SRC = path.join(ROOT, 'src');
 const ts = createRequire(import.meta.url)('typescript') as typeof TS;
 const ENV_KEYS = ['VITE_BROWSER_SHIM', 'VITE_SEED_DEMO', 'CAIRN_DEV_ROLE', 'CAIRN_DEV_NONCE', 'E2E_PORT_BASE'] as const;
+const NOT_WRITTEN_OUT = 'a dynamic import whose module is not written out';
 
 interface Alias {
   find: string;
@@ -45,8 +46,8 @@ function tauriImportsOf(file: string, source: string): TauriImport[] {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
   const rel = path.relative(ROOT, file);
   const found: TauriImport[] = [];
-  const isTauri = (node: TS.Node | undefined): node is TS.StringLiteral =>
-    node !== undefined && ts.isStringLiteral(node) && node.text.startsWith('@tauri-apps/');
+  const isTauri = (node: TS.Node | undefined): node is TS.StringLiteralLike =>
+    node !== undefined && ts.isStringLiteralLike(node) && node.text.startsWith('@tauri-apps/');
   const bound = (name: TS.BindingName | undefined): string[] | null => {
     if (name === undefined) return [];
     if (!ts.isObjectBindingPattern(name) || name.elements.some((e) => e.dotDotDotToken)) return null;
@@ -90,6 +91,8 @@ function tauriImportsOf(file: string, source: string): TauriImport[] {
         names = [];
       }
       add(node.arguments[0].text, names ?? [], names === null ? 'a dynamic import kept whole (not destructured)' : undefined);
+    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && !(node.arguments[0] !== undefined && ts.isStringLiteralLike(node.arguments[0]))) {
+      add(node.arguments[0]?.getText(sf) ?? '', [], NOT_WRITTEN_OUT);
     }
     ts.forEachChild(node, visit);
   };
@@ -141,6 +144,7 @@ function judge(imports: readonly TauriImport[], aliases: readonly Alias[]): { un
     return [...map].map(([k, files]) => `${k} (imported by ${[...files].sort().join(', ')})`).sort();
   };
   const unaliased = filesBy((i) => {
+    if (i.hides === NOT_WRITTEN_OUT) return null;
     const shim = shimFileFor(i.module, aliases);
     if (shim === null) return `${i.module}: browser mode does not alias it`;
     if (!existsSync(shim)) return `${i.module}: aliased to ${path.relative(ROOT, shim)}, which does not exist`;
@@ -169,10 +173,7 @@ describe('browser mode puts a shim in place of every Tauri module src imports (v
     shimAliases = await tauriAliases({ VITE_BROWSER_SHIM: '1' });
     buildAliases = await tauriAliases({});
     const files = await collectSourceFiles(SRC);
-    imports = files.flatMap((file) => {
-      const source = readFileSync(file, 'utf8');
-      return source.includes('@tauri-apps/') ? tauriImportsOf(file, source) : [];
-    });
+    imports = files.flatMap((file) => tauriImportsOf(file, readFileSync(file, 'utf8')));
   });
 
   it('every @tauri-apps module that src imports is aliased to a shim file when VITE_BROWSER_SHIM=1', () => {
@@ -248,6 +249,29 @@ describe('browser mode puts a shim in place of every Tauri module src imports (v
       unaliased: [],
       missing: ['@tauri-apps/api/app getName, which src/lib/browser-shims/api-app.ts does not export (imported by src/made-up.ts)'],
     });
+  });
+
+  it.each([
+    ['a template literal with a substitution', 'export const f = (name: string) => import(`@tauri-apps/api/${name}`);', '`@tauri-apps/api/${name}`'],
+    ['an identifier', 'export const f = (moduleName: string) => import(moduleName);', 'moduleName'],
+    ['a string joined with +', "export const f = (part: string) => import('@tauri-apps/' + part);", "'@tauri-apps/' + part"],
+    ['a call', "const spec = () => './made-up-too';\nexport const f = () => import(spec());", 'spec()'],
+  ])('refuses a dynamic import whose module is given by %s, whatever module it loads, naming the file and the form (v1.8.0 app lane r14, H3)', (_form, source, specifier) => {
+    expect(judge(tauriImportsOf(path.join(SRC, 'made-up.ts'), source), shimAliases)).toEqual({
+      unaliased: [],
+      missing: [`${specifier}: a dynamic import whose module is not written out hides which names it takes (imported by src/made-up.ts)`],
+    });
+  });
+
+  it('a dynamic import whose module is a template literal with no substitutions is seen and checked as one in quotes, and a plain one of another module stays allowed (v1.8.0 app lane r14, H3)', () => {
+    const made = (source: string) => tauriImportsOf(path.join(SRC, 'made-up.ts'), source);
+    const quoted = "export async function f() { const { join } = await import('@tauri-apps/api/path'); const m = await import('@tauri-apps/api/app'); return [join, m]; }";
+    const template = 'export async function f() { const { join } = await import(`@tauri-apps/api/path`); const m = await import(`@tauri-apps/api/app`); return [join, m]; }';
+    expect(made(template)).toEqual(made(quoted));
+    expect(judge(made(template), shimAliases).missing).toEqual([
+      '@tauri-apps/api/app: a dynamic import kept whole (not destructured) hides which names it takes (imported by src/made-up.ts)',
+    ]);
+    expect(made("export const g = () => import('./made-up-too');\nexport const h = () => import(`@/lib/made-up-too`);")).toEqual([]);
   });
 
   it('without VITE_BROWSER_SHIM no @tauri-apps module is aliased, so the Tauri build resolves the real packages', () => {
