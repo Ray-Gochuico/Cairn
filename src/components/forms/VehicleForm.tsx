@@ -105,7 +105,7 @@ export default function VehicleForm({
               <Input
                 id="year"
                 type="number"
-                {...form.register('year', { setValueAs: (v) => (v === '' ? null : Number(v)) })}
+                {...form.register('year', { setValueAs: (v) => (v === '' || v === null ? null : Number(v)) })}
                 aria-invalid={form.formState.errors.year ? true : undefined}
                 aria-describedby={form.formState.errors.year ? 'vehicle-year-error' : undefined}
               />

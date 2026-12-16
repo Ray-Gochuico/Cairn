@@ -1038,3 +1038,34 @@ describe('Vehicles page — the Gas and Expenses card subtitles keep their words
     expect(subtitle).toHaveClass('break-words');
   });
 });
+
+const askedWidthRem = (el: HTMLElement): number | null => {
+  for (const name of Array.from(el.classList)) {
+    const scale = /^basis-(\d+(?:\.\d+)?)$/.exec(name);
+    if (scale) return Number(scale[1]) / 4;
+    const rem = /^basis-\[(\d+(?:\.\d+)?)rem\]$/.exec(name);
+    if (rem) return Number(rem[1]);
+  }
+  return null;
+};
+
+describe('Vehicles page — the Gas card subtitle keeps a readable column beside its categories button (v1.8.0 app-r10 D2)', () => {
+  beforeEach(() => {
+    resetStores();
+  });
+
+  it('the title column asks for 10 to 12rem, so the button moves below the title before the column beside it is narrower, and it can still shrink in a narrow card', () => {
+    seedVehicleWithGas();
+    renderPage();
+    const picker = screen.getByRole('button', { name: 'Edit gas categories (0/2)' });
+    const row = picker.closest('.justify-between') as HTMLElement;
+    const column = within(row).getByText('My Car · all payers').parentElement as HTMLElement;
+    const rem = askedWidthRem(column);
+    expect(rem, `the title column ("${column.className}") asks for no width, so the button keeps its place beside the title and squeezes the subtitle into a column a few letters wide`).not.toBeNull();
+    expect(rem).toBeGreaterThanOrEqual(10);
+    expect(rem).toBeLessThanOrEqual(12);
+    expect(column).toHaveClass('min-w-0', 'grow');
+    expect(row).toHaveClass('flex', 'flex-wrap');
+    expect(picker).toBeEnabled();
+  });
+});

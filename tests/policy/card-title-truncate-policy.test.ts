@@ -123,9 +123,9 @@ describe('policy: a card subtitle keeps its words, so no CardDescription carries
       : 'A CardDescription carries "truncate", which cuts the card\'s subtitle to an ellipsis when the name in it does not fit:\n'
         + offenders.map((o) => `  ${o}`).join('\n')
         + '\nKeep the subtitle\'s words: drop "truncate" and give the subtitle "break-words" so it wraps. Beside a button,'
-        + ' also make the header row "flex flex-wrap", the title\'s column "min-w-0 grow" and the subtitle'
+        + ' also make the header row "flex flex-wrap", the title\'s column "min-w-0 grow basis-44" and the subtitle'
         + ' "break-words w-0 min-w-full", so it wraps without widening the card and the button moves below the title'
-        + ' instead of cutting it (as PropertyUtilitiesCard in src/pages/Property.tsx does).';
+        + ' instead of cutting it, before the column beside it is narrower than 11rem (as PropertyUtilitiesCard in src/pages/Property.tsx does).';
     expect(offenders.length, message).toBeLessThanOrEqual(ALLOWED);
   });
 });
