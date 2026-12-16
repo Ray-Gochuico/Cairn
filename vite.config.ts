@@ -44,6 +44,8 @@ const shimAliases = browserShim
       { find: "@tauri-apps/plugin-opener", replacement: path.join(shimDir, "plugin-opener.ts") },
       { find: "@tauri-apps/plugin-updater", replacement: path.join(shimDir, "plugin-updater.ts") },
       { find: "@tauri-apps/api/core", replacement: path.join(shimDir, "api-core.ts") },
+      { find: "@tauri-apps/api/path", replacement: path.join(shimDir, "api-path.ts") },
+      { find: "@tauri-apps/api/app", replacement: path.join(shimDir, "api-app.ts") },
     ]
   : [];
 

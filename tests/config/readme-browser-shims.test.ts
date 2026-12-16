@@ -1,5 +1,7 @@
+// @vitest-environment node
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { loadConfigFromFile } from 'vite';
 import { describe, expect, it } from 'vitest';
 import { DEV_ROLE_PORTS, FETCH_BAD_PORTS } from '../../scripts/dev-servers';
 
@@ -49,5 +51,29 @@ describe('src/lib/browser-shims/README.md — the E2E_PORT_BASE rules agree with
 
   it("states that the dev servers' cold start follows the load policy (Lane I leftover b)", () => {
     expect(README.includes(WEB_SERVER_NOTE), 'the README states the webServer timeout note').toBe(true);
+  });
+});
+
+describe('src/lib/browser-shims/README.md — the Coverage table agrees with the browser-mode aliases (v1.8.0 app lane r12, F1)', () => {
+  it('each row names a module that browser mode aliases to the shim file the row names, and the path and app modules have rows', async () => {
+    const rows = readFileSync(resolve(ROOT, 'src/lib/browser-shims/README.md'), 'utf8')
+      .split('\n')
+      .map((line) => /^\| `(@tauri-apps\/[^`]+)` \| `([^`]+)` \|/.exec(line))
+      .filter((m): m is RegExpExecArray => m !== null)
+      .map(([, module, shim]) => ({ module, shim: resolve(ROOT, 'src/lib/browser-shims', shim) }));
+    const saved = process.env.VITE_BROWSER_SHIM;
+    process.env.VITE_BROWSER_SHIM = '1';
+    let aliases: Array<{ find: unknown; replacement: string }>;
+    try {
+      const loaded = await loadConfigFromFile({ command: 'serve', mode: 'development' }, resolve(ROOT, 'vite.config.ts'), ROOT);
+      aliases = (loaded?.config.resolve?.alias ?? []) as Array<{ find: unknown; replacement: string }>;
+    } finally {
+      if (saved === undefined) delete process.env.VITE_BROWSER_SHIM;
+      else process.env.VITE_BROWSER_SHIM = saved;
+    }
+    expect(rows.map((r) => r.module)).toEqual(expect.arrayContaining(['@tauri-apps/api/path', '@tauri-apps/api/app']));
+    for (const row of rows) {
+      expect(aliases.find((a) => a.find === row.module)?.replacement, row.module).toBe(row.shim);
+    }
   });
 });
