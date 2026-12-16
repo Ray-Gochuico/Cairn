@@ -551,7 +551,7 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
     if (session !== null && prepared) {
       const summary = session.consoleSummary();
       writeFileSync(path.join(out, CONSOLE_FILE), summary.lines.length > 0 ? `${summary.lines.join('\n')}\n` : '');
-      record.console = { errors: summary.errors, warnings: summary.warnings, pageErrors: summary.pageErrors, file: CONSOLE_FILE };
+      record.console = { errors: summary.errors, warnings: summary.warnings, pageErrors: summary.pageErrors, leftOut: summary.leftOut, file: CONSOLE_FILE };
       say(`${'console'.padEnd(STATUS_WIDTH)} ${summary.text}, saved ${shown(path.join(out, CONSOLE_FILE))}`);
       record.network = session.networkSummary();
       say(`${'network'.padEnd(STATUS_WIDTH)} ${networkLine(record.network)}`);

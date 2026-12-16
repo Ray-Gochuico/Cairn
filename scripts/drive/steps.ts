@@ -126,6 +126,11 @@ export const STEP_GUIDE = [
     usage: 'expect-no-console-errors',
     does: 'Check that the app has logged no console errors and thrown no page errors so far, leaving out the known browser-shim noise.',
   },
+  {
+    name: 'expect-no-console-warnings',
+    usage: 'expect-no-console-warnings',
+    does: 'Check that the app has logged no console warnings so far, leaving out the known browser-shim noise; errors are for expect-no-console-errors.',
+  },
   { name: 'reload', usage: 'reload', does: 'Wait until every write the app made has reached its saved copy, then reload the page.' },
   {
     name: 'delay-writes',
@@ -168,6 +173,7 @@ export type Step =
   | { kind: 'theme'; scheme: 'light' | 'dark' }
   | { kind: 'console' }
   | { kind: 'expect-no-console-errors' }
+  | { kind: 'expect-no-console-warnings' }
   | { kind: 'reload' }
   | { kind: 'delay-writes'; ms: number };
 
@@ -212,6 +218,7 @@ export const EXPECTATION_STEPS: ReadonlySet<string> = new Set([
   'expect-contrast',
   'expect-no-sideways-scroll',
   'expect-no-console-errors',
+  'expect-no-console-warnings',
   'expect-db',
   'expect-rows',
   'expect-same-rows',
@@ -644,7 +651,7 @@ function dropStep(rest: string, region: string | undefined): ParsedStep {
   };
 }
 
-function noArguments(name: 'console' | 'reload' | 'expect-no-sideways-scroll' | 'expect-no-console-errors', rest: string): ParsedStep {
+function noArguments(name: 'console' | 'reload' | 'expect-no-sideways-scroll' | 'expect-no-console-errors' | 'expect-no-console-warnings', rest: string): ParsedStep {
   if (rest.trim() !== '') return { ok: false, error: `${name} takes no arguments. Write it as: ${name}` };
   return { ok: true, step: { kind: name } };
 }
@@ -789,6 +796,7 @@ export function parseStep(line: string): ParsedStep {
     case 'reload':
     case 'expect-no-sideways-scroll':
     case 'expect-no-console-errors':
+    case 'expect-no-console-warnings':
       return noArguments(name, rest);
     case 'delay-writes': {
       const value = rest.trim();

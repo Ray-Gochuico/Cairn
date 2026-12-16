@@ -2,7 +2,7 @@ import { chromium, type Browser, type BrowserContext, type BrowserContextOptions
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Profile } from './args';
-import { appConsole, formatConsole, type ConsoleEntry } from './console-noise';
+import { appConsole, firstSeen, formatConsole, leftOut, leftOutText, type ConsoleEntry } from './console-noise';
 import { findFeature } from './feature-format';
 import type { Feature } from './feature-map';
 import { imageSize, smallerThan } from './image-size';
@@ -108,6 +108,7 @@ export interface ConsoleSummary {
   errors: number;
   warnings: number;
   pageErrors: number;
+  leftOut: number;
   lines: string[];
   text: string;
 }
@@ -158,6 +159,15 @@ function ordinalWord(n: number): string {
 
 function pad(index: number): string {
   return String(index).padStart(2, '0');
+}
+
+function addressOf(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? `${parsed.pathname}${parsed.search}` : url;
+  } catch {
+    return url;
+  }
 }
 
 function pushRoute(target: string): void {
@@ -542,7 +552,7 @@ export class Session {
       if (type !== 'error' && type !== 'warning') return;
       const url = message.location().url ?? '';
       if (BLOCKED_BY_DRIVER.test(message.text()) && this.blockedUrls.has(url)) return;
-      this.consoleEntries.push({ level: type, text: message.text(), url });
+      this.consoleEntries.push({ level: type, text: message.text(), url, at: addressOf(page.url()) });
     });
     if (this.options.allowNetwork === true) {
       const outside = outsideMatcher(this.options.baseUrl);
@@ -562,7 +572,7 @@ export class Session {
       });
     }
     page.on('pageerror', (error) => {
-      this.consoleEntries.push({ level: 'pageerror', text: error.message, url: '' });
+      this.consoleEntries.push({ level: 'pageerror', text: error.message, url: '', at: addressOf(page.url()) });
     });
   }
 
@@ -883,6 +893,8 @@ export class Session {
         return this.consoleStep(index);
       case 'expect-no-console-errors':
         return this.expectNoConsoleErrors();
+      case 'expect-no-console-warnings':
+        return this.expectNoConsoleWarnings();
       case 'reload':
         return this.reload();
       case 'delay-writes':
@@ -2036,13 +2048,14 @@ export class Session {
   private async consoleStep(index: number): Promise<StepOutcome> {
     const left = appConsole(this.consoleEntries);
     const lines = formatConsole(left);
+    const noise = leftOutText(leftOut(this.consoleEntries));
     const file = path.join(this.options.out, `${pad(index)}-console.txt`);
     writeFileSync(file, lines.length > 0 ? `${lines.join('\n')}\n` : '');
     const errors = left.filter((e) => e.level !== 'warning').length;
     const warnings = left.length - errors;
-    if (left.length === 0) return pass('no app errors or warnings so far (known shim noise left out)', undefined, [file]);
+    if (left.length === 0) return pass(`no app errors or warnings so far (${noise})`, undefined, [file]);
     const distinct = lines.length < left.length ? `, ${lines.length} distinct` : '';
-    return pass(`${errors} ${errors === 1 ? 'error' : 'errors'} and ${warnings} ${warnings === 1 ? 'warning' : 'warnings'} so far${distinct}, saved ${shown(file)}`, lines, [file]);
+    return pass(`${errors} ${errors === 1 ? 'error' : 'errors'} and ${warnings} ${warnings === 1 ? 'warning' : 'warnings'} so far${distinct} (${noise}), saved ${shown(file)}`, lines, [file]);
   }
 
   consoleSummary(): ConsoleSummary {
@@ -2051,17 +2064,35 @@ export class Session {
     const pageErrors = left.filter((e) => e.level === 'pageerror').length;
     const errors = left.filter((e) => e.level === 'error').length;
     const warnings = left.length - errors - pageErrors;
-    const text = `${plural(pageErrors, 'page error')}, ${plural(errors, 'error')} and ${plural(warnings, 'warning')} from the app (known shim noise left out)`;
-    return { errors, warnings, pageErrors, lines, text };
+    const noise = leftOut(this.consoleEntries);
+    const text = `${plural(pageErrors, 'page error')}, ${plural(errors, 'error')} and ${plural(warnings, 'warning')} from the app (${leftOutText(noise)})`;
+    return { errors, warnings, pageErrors, leftOut: noise, lines, text };
   }
 
   private async expectNoConsoleErrors(): Promise<StepOutcome> {
     const summary = this.consoleSummary();
+    const noise = leftOutText(summary.leftOut);
     const bad = formatConsole(appConsole(this.consoleEntries).filter((e) => e.level !== 'warning'));
     if (summary.errors + summary.pageErrors > 0) {
-      return fail(`The app logged ${plural(summary.pageErrors, 'page error')} and ${plural(summary.errors, 'console error')} so far.`, 'Read each error listed below; fix the cause or, if it is known shim noise, add it to scripts/drive/console-noise.ts.', undefined, bad);
+      return fail(`The app logged ${plural(summary.pageErrors, 'page error')} and ${plural(summary.errors, 'console error')} so far (${noise}).`, 'Read each error listed below; fix the cause or, if it is known shim noise, add it to scripts/drive/console-noise.ts.', undefined, bad);
     }
-    return pass(`no page errors and no console errors so far; ${plural(summary.warnings, 'warning')} (known shim noise left out)`);
+    const warned = summary.warnings > 0 ? '; check them with expect-no-console-warnings' : '';
+    return pass(`no page errors and no console errors so far; ${plural(summary.warnings, 'warning')} (${noise})${warned}`);
+  }
+
+  private async expectNoConsoleWarnings(): Promise<StepOutcome> {
+    const summary = this.consoleSummary();
+    const others = `${plural(summary.errors, 'console error')} and ${plural(summary.pageErrors, 'page error')} (${leftOutText(summary.leftOut)})`;
+    const pointer = summary.errors + summary.pageErrors > 0 ? '; check them with expect-no-console-errors' : '';
+    const warnings = appConsole(this.consoleEntries).filter((e) => e.level === 'warning');
+    if (warnings.length === 0) return pass(`no console warnings so far; ${others}${pointer}`);
+    const lines = firstSeen(warnings);
+    return fail(
+      `The app logged ${plural(warnings.length, 'console warning')} so far (${lines.length} distinct). It also logged ${others}${pointer}.`,
+      'Read each warning listed below; fix the cause or, if the browser shim itself logs it and the packaged app cannot, add it to scripts/drive/console-noise.ts.',
+      undefined,
+      lines,
+    );
   }
 
   private async reload(): Promise<StepOutcome> {

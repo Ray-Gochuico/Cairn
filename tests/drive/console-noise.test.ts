@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appConsole, formatConsole, isShimNoise, type ConsoleEntry } from '../../scripts/drive/console-noise';
+import { appConsole, firstSeen, formatConsole, isShimNoise, leftOut, leftOutText, type ConsoleEntry } from '../../scripts/drive/console-noise';
 
 const entry = (over: Partial<ConsoleEntry>): ConsoleEntry => ({ level: 'error', text: '', url: '', ...over });
 
@@ -31,6 +31,31 @@ describe('isShimNoise', () => {
     expect(
       isShimNoise(entry({ level: 'warning', text: '[browser-shim/api/core] invoke not available in browser mode: backup_now {}' })),
     ).toBe(true);
+  });
+
+  it('drops each stub line the browser shim logs where the packaged app opens a dialog, a folder or a path, by its own pattern', () => {
+    const lines = [
+      '[browser-shim/dialog] directory picker stubbed → /Users/you/Documents/Finance Statements',
+      '[browser-shim/dialog] save dialog stubbed → /Users/you/Downloads/cairn-export.csv',
+      '[browser-shim/opener] openPath not supported in browser: /Users/you/Documents/Finance Statements',
+      '[browser-shim/opener] revealItemInDir not supported in browser: /Users/you/Documents/Finance Statements/2026-11.pdf',
+      '[browser-shim/http] passing through to native fetch (CORS will apply): https://example.com/rates.json',
+      '[browser-shim/api/path] appDataDir stubbed → /Users/you/Library/Application Support/com.raymondgochuico.cairn',
+      '[browser-shim/api/path] appConfigDir stubbed → /Users/you/Library/Application Support/com.raymondgochuico.cairn',
+    ];
+    for (const text of lines) expect(isShimNoise(entry({ level: 'warning', text })), text).toBe(true);
+  });
+
+  it('drops a stub line only where it starts the text, and never the whole browser-shim family', () => {
+    expect(isShimNoise(entry({ level: 'warning', text: 'Saving failed after [browser-shim/dialog] directory picker stubbed → /x' }))).toBe(false);
+    expect(isShimNoise(entry({ level: 'warning', text: '[browser-shim/dialog] open dialog stubbed → /x' }))).toBe(false);
+    expect(isShimNoise(entry({ level: 'warning', text: '[browser-shim/api/path] homeDir stubbed → /x' }))).toBe(false);
+    expect(isShimNoise(entry({ level: 'warning', text: '[browser-shim/notification] Saved' }))).toBe(false);
+  });
+
+  it('keeps the two lines that say the saved database did not load or will not survive a reload', () => {
+    expect(isShimNoise(entry({ level: 'warning', text: '[browser-shim/sql] IDB load failed; starting fresh: QuotaExceededError' }))).toBe(false);
+    expect(isShimNoise(entry({ level: 'warning', text: '[browser-shim/sql] IDB persist failed; data will not survive reload: QuotaExceededError' }))).toBe(false);
   });
 
   it('keeps real errors, including other shim lines and failed loads elsewhere', () => {
@@ -65,5 +90,31 @@ describe('appConsole and formatConsole', () => {
       entry({ level: 'error', text: recharts }),
     ]);
     expect(lines).toEqual([`warning (4 times): ${recharts}`, 'error: one problem', `error: ${recharts}`]);
+  });
+});
+
+describe('leftOut and firstSeen', () => {
+  it('counts the lines left out as known shim noise, warnings and errors alike, and says so in words', () => {
+    const entries = [
+      entry({ level: 'warning', text: '[browser-shim/api/path] appDataDir stubbed → /x' }),
+      entry({ level: 'warning', text: 'a real warning' }),
+      entry({ text: 'Failed to load resource: net::ERR_FAILED', url: 'https://query2.finance.yahoo.com/v8/finance/chart/BND' }),
+      entry({ level: 'warning', text: '[browser-shim/sql] IDB persist failed; data will not survive reload' }),
+    ];
+    expect(leftOut(entries)).toBe(2);
+    expect(leftOutText(2)).toBe('2 lines of known shim noise left out');
+    expect(leftOutText(1)).toBe('1 line of known shim noise left out');
+    expect(leftOutText(0)).toBe('0 lines of known shim noise left out');
+  });
+
+  it('prints each distinct line once with its count, as console does, and the address where it first came', () => {
+    const chart = 'The width(0) and height(0) of chart should be greater than 0';
+    const lines = firstSeen([
+      entry({ level: 'warning', text: chart, at: '/what-if' }),
+      entry({ level: 'warning', text: 'Another warning', at: '/what-if?tab=2' }),
+      entry({ level: 'warning', text: chart, at: '/spending' }),
+    ]);
+    expect(lines).toEqual([`warning (2 times): ${chart} (first at /what-if)`, 'warning: Another warning (first at /what-if?tab=2)']);
+    expect(firstSeen([entry({ level: 'warning', text: 'No address' })])).toEqual(['warning: No address']);
   });
 });

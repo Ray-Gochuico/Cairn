@@ -232,6 +232,7 @@ describe('parseStep, the steps added in round 2', () => {
         'expect-empty',
         'expect-enabled',
         'expect-no-console-errors',
+        'expect-no-console-warnings',
         'expect-no-sideways-scroll',
         'expect-no-text',
         'expect-rows',
@@ -317,6 +318,15 @@ describe('parseStep, expect-contrast ratios and counted clicks', () => {
   it('reads expect-no-console-errors with nothing after it', () => {
     expect(step('expect-no-console-errors')).toEqual({ kind: 'expect-no-console-errors' });
     expect(error('expect-no-console-errors now')).toMatch(/no arguments/);
+  });
+
+  it('reads expect-no-console-warnings with nothing after it, as an expectation, and says what it does', () => {
+    expect(step('expect-no-console-warnings')).toEqual({ kind: 'expect-no-console-warnings' });
+    expect(error('expect-no-console-warnings now')).toBe('expect-no-console-warnings takes no arguments. Write it as: expect-no-console-warnings');
+    expect(isExpectation(step('expect-no-console-warnings'))).toBe(true);
+    const guide = STEP_GUIDE.find((g) => g.name === 'expect-no-console-warnings');
+    expect(guide?.usage).toBe('expect-no-console-warnings');
+    expect(guide?.does).toBe('Check that the app has logged no console warnings so far, leaving out the known browser-shim noise; errors are for expect-no-console-errors.');
   });
 });
 

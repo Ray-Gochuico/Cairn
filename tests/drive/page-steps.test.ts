@@ -629,7 +629,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       ),
       'a popover open': shell(`<main>${BODY}</main><div role="dialog" aria-label="Pick a payer" style="position:fixed;top:10px;right:10px;background:#fff;padding:8px;border:1px solid #999"><p>Ray</p><label>Search <input value="Ray"></label></div>`),
     };
-    const STEPS: Array<[string, 'pass' | 'fail']> = [
+    const STEPS: Array<[string, 'pass' | 'fail', string?]> = [
       ['expect-text "Partner Car"', 'pass'],
       ['expect-text "Zebra crossing"', 'fail'],
       ['expect-text "Partner Car · all payers" in "Gas"', 'pass'],
@@ -646,6 +646,8 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       ['expect-no-sideways-scroll', 'pass'],
       ['screenshot leave.png', 'pass'],
       ['screenshot leave-full.png full', 'pass'],
+      ['expect-no-console-warnings', 'pass'],
+      ['expect-no-console-warnings', 'fail', "console.warn('The width(0) and height(0) of chart should be greater than 0')"],
     ];
     const html = (): Promise<string> => pageNow().evaluate(() => document.documentElement.outerHTML);
     const changed = (before: string, after: string): string | null => {
@@ -660,9 +662,10 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     };
 
     for (const [state, body] of Object.entries(PAGES)) {
-      for (const [line, result] of STEPS) {
+      for (const [line, result, setup] of STEPS) {
         it(`${line}, with ${state}: the page after the step${result === 'fail' ? ' and its failure evidence' : ''} is the page before it`, async () => {
           const session = await fresh(body);
+          if (setup !== undefined) await pageNow().evaluate(setup);
           const before = await html();
           const outcome = await step(session, line, 2);
           if (result === 'pass') passed(outcome);
@@ -675,6 +678,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         if (result === 'fail') {
           it(`${line}, with ${state}: a failure whose caller takes no evidence leaves nothing either, nor does a passing step after it`, async () => {
             const session = await fresh(body);
+            if (setup !== undefined) await pageNow().evaluate(setup);
             const before = await html();
             failed(await step(session, line, 2));
             expect(changed(before, await html())).toBeNull();
@@ -3296,6 +3300,113 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         delete (window as unknown as Record<string, unknown>).__cairnDriveShim;
       });
       expect(passed(await step(session, 'reload'))).toMatch(/could not tell whether pending saves had landed \(the page has no save marks from the driver\)/);
+    });
+  });
+
+  describe('expect-no-console-warnings', () => {
+    const CHART = 'The width(0) and height(0) of chart should be greater than 0';
+    const SHIM_LINES = [
+      "console.warn('[browser-shim/dialog] directory picker stubbed →', '/Users/you/Documents/Finance Statements')",
+      "console.warn('[browser-shim/dialog] save dialog stubbed →', '/Users/you/Downloads/cairn.csv')",
+      "console.warn('[browser-shim/opener] openPath not supported in browser:', '/Users/you/Documents')",
+      "console.warn('[browser-shim/opener] revealItemInDir not supported in browser:', '/Users/you/Documents/a.pdf')",
+      "console.warn('[browser-shim/http] passing through to native fetch (CORS will apply):', 'https://example.com/a.json')",
+      "console.warn('[browser-shim/api/path] appDataDir stubbed →', '/Users/you/Library/Application Support/com.raymondgochuico.cairn')",
+      "console.warn('[browser-shim/api/path] appConfigDir stubbed →', '/Users/you/Library/Application Support/com.raymondgochuico.cairn')",
+      "console.warn('[browser-shim/fs] writeFile is a no-op in browser mode. Statements archive will not write to disk.')",
+      "console.warn('[browser-shim/api/core] invoke not available in browser mode:', 'backup_now', {})",
+      "console.error(\"Access to fetch at 'https://query1.finance.yahoo.com/v8/finance/chart/VTI' has been blocked by CORS policy\")",
+    ];
+    const served = async (pages: Record<string, string>, first: string): Promise<Session> => {
+      if (browser === null) throw new Error('no browser');
+      context = await browser.newContext({ viewport: VIEWPORT });
+      await context.route('http://drive.test/**', (route) => {
+        const url = new URL(route.request().url());
+        const body = pages[url.pathname];
+        if (body === undefined) return route.fulfill({ status: 404, body: 'none' });
+        return route.fulfill({ contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/html', body });
+      });
+      page = await context.newPage();
+      const session = Session.attach(page, { baseUrl: 'http://drive.test/', out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000 });
+      await page.goto(`http://drive.test${first}`);
+      return session;
+    };
+    const later = (script: string) =>
+      pageNow().evaluate((code) => {
+        new Function(code)();
+      }, script);
+
+    it('fails on warnings, lists each distinct one once with its count and the address where it first came, and leaves errors to expect-no-console-errors', async () => {
+      const session = await served({ '/what-if': shell(`<main>What-If</main><script>console.warn(${JSON.stringify(CHART)})</script>`) }, '/what-if');
+      await later(`history.pushState({}, '', '/spending'); console.warn(${JSON.stringify(CHART)}); console.warn('Another warning');`);
+      const outcome = await step(session, 'expect-no-console-warnings');
+      expect(failed(outcome)).toBe('The app logged 3 console warnings so far (2 distinct). It also logged 0 console errors and 0 page errors (0 lines of known shim noise left out).');
+      expect(!outcome.ok && outcome.next).toBe('Read each warning listed below; fix the cause or, if the browser shim itself logs it and the packaged app cannot, add it to scripts/drive/console-noise.ts.');
+      expect(outcome.details).toEqual([`warning (2 times): ${CHART} (first at /what-if)`, 'warning: Another warning (first at /spending)']);
+      expect(passed(await step(session, 'expect-no-console-errors'))).toBe('no page errors and no console errors so far; 3 warnings (0 lines of known shim noise left out); check them with expect-no-console-warnings');
+    });
+
+    it('passes when only known shim noise was logged and says how many lines it left out, in every console line; the database lines are not noise', async () => {
+      const session = await served({ '/': shell(`<main>Home</main><script>${SHIM_LINES.join(';')}</script>`) }, '/');
+      expect(passed(await step(session, 'expect-no-console-warnings'))).toBe('no console warnings so far; 0 console errors and 0 page errors (10 lines of known shim noise left out)');
+      expect(passed(await step(session, 'expect-no-console-errors'))).toBe('no page errors and no console errors so far; 0 warnings (10 lines of known shim noise left out)');
+      expect(passed(await step(session, 'console'))).toBe('no app errors or warnings so far (10 lines of known shim noise left out)');
+      expect(session.consoleSummary()).toMatchObject({ errors: 0, warnings: 0, pageErrors: 0, leftOut: 10, text: '0 page errors, 0 errors and 0 warnings from the app (10 lines of known shim noise left out)' });
+      await later(`console.warn('[browser-shim/sql] IDB persist failed; data will not survive reload:', 'QuotaExceededError')`);
+      const outcome = await step(session, 'expect-no-console-warnings');
+      expect(failed(outcome)).toBe('The app logged 1 console warning so far (1 distinct). It also logged 0 console errors and 0 page errors (10 lines of known shim noise left out).');
+      expect(outcome.details).toEqual(['warning: [browser-shim/sql] IDB persist failed; data will not survive reload: QuotaExceededError (first at /)']);
+    });
+
+    it('passes on a console error alone, giving the error and page error counts and pointing at expect-no-console-errors', async () => {
+      const session = await served({ '/goals': shell(`<main>Goals</main><script>console.error('Each child in a list should have a unique "key" prop.')</script>`) }, '/goals');
+      expect(passed(await step(session, 'expect-no-console-warnings'))).toBe('no console warnings so far; 1 console error and 0 page errors (0 lines of known shim noise left out); check them with expect-no-console-errors');
+      expect(failed(await step(session, 'expect-no-console-errors'))).toBe('The app logged 0 page errors and 1 console error so far (0 lines of known shim noise left out).');
+    });
+
+    it('hears a warning logged while the page loads, one a dedicated worker logs, and keeps counting the noise across a reload', async () => {
+      const session = await served(
+        {
+          '/': shell(`<main>Home</main><script>console.warn('[browser-shim/api/path] appDataDir stubbed →', '/x'); new Worker('/worker.js')</script>`),
+          '/worker.js': "console.warn('A worker warning')",
+        },
+        '/',
+      );
+      await pageNow().waitForTimeout(300);
+      const outcome = await step(session, 'expect-no-console-warnings');
+      expect(failed(outcome)).toBe('The app logged 1 console warning so far (1 distinct). It also logged 0 console errors and 0 page errors (1 line of known shim noise left out).');
+      expect(outcome.details).toEqual(['warning: A worker warning (first at /)']);
+      passed(await step(session, 'reload'));
+      await pageNow().waitForTimeout(300);
+      expect(failed(await step(session, 'expect-no-console-warnings'))).toBe('The app logged 2 console warnings so far (1 distinct). It also logged 0 console errors and 0 page errors (2 lines of known shim noise left out).');
+    });
+
+    it('hears what a frame logs, but not what a shared worker logs', async () => {
+      const session = await served(
+        {
+          '/': shell(
+            `<main>Home</main><iframe srcdoc="<script>console.warn('A frame warning')</script>"></iframe><script>const shared = new SharedWorker(URL.createObjectURL(new Blob(["console.warn('A shared worker warning'); onconnect = (e) => e.ports[0].postMessage('ready')"], { type: 'text/javascript' }))); shared.port.onmessage = () => document.body.setAttribute('data-shared', 'ready'); shared.port.start();</script>`,
+          ),
+        },
+        '/',
+      );
+      await pageNow().waitForSelector('body[data-shared="ready"]');
+      await pageNow().waitForTimeout(300);
+      const outcome = await step(session, 'expect-no-console-warnings');
+      expect(failed(outcome)).toBe('The app logged 1 console warning so far (1 distinct). It also logged 0 console errors and 0 page errors (0 lines of known shim noise left out).');
+      expect(outcome.details).toEqual(['warning: A frame warning (first at /)']);
+    });
+
+    it('does not wait: a warning logged after the step ran is seen only by a later step', async () => {
+      const session = await served({ '/': shell(`<main>Home</main><script>setTimeout(() => console.warn('Late warning'), 500)</script>`) }, '/');
+      expect(passed(await step(session, 'expect-no-console-warnings'))).toBe('no console warnings so far; 0 console errors and 0 page errors (0 lines of known shim noise left out)');
+      await pageNow().waitForTimeout(800);
+      expect(failed(await step(session, 'expect-no-console-warnings'))).toMatch(/^The app logged 1 console warning so far/);
+    });
+
+    it('never reads console.info, console.log or console.debug', async () => {
+      const session = await served({ '/': shell(`<main>Home</main><script>console.info('[browser-shim/notification] Saved'); console.log('a log line'); console.debug('a debug line')</script>`) }, '/');
+      expect(passed(await step(session, 'expect-no-console-warnings'))).toBe('no console warnings so far; 0 console errors and 0 page errors (0 lines of known shim noise left out)');
     });
   });
 

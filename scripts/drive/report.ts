@@ -1,3 +1,4 @@
+import { leftOutText } from './console-noise';
 import { COMMAND_FILE, COMPARE_FILE, REPORT_FILE, RUN_MARKER, TRANSCRIPT_FILE } from './evidence';
 import { networkLine, type NetworkSummary } from './network';
 import { treeText, type TreeState } from './tree-state';
@@ -26,6 +27,7 @@ export interface ConsoleCounts {
   errors: number;
   warnings: number;
   pageErrors: number;
+  leftOut?: number;
   file: string | null;
 }
 
@@ -141,7 +143,8 @@ function consoleText(counts: ConsoleCounts | null): string {
   const page = counts.pageErrors > 0 ? `<span class="bad">${plural(counts.pageErrors, 'page error')}</span>, ` : 'no page errors, ';
   const errors = counts.errors > 0 ? `<span class="bad">${plural(counts.errors, 'error')}</span>` : 'no errors';
   const file = counts.file !== null ? ` (<a href="${href(counts.file)}">${escapeHtml(counts.file)}</a>)` : '';
-  return `${page}${errors} and ${plural(counts.warnings, 'warning')}, known shim noise left out${file}`;
+  const noise = counts.leftOut === undefined ? 'known shim noise left out' : leftOutText(counts.leftOut);
+  return `${page}${errors} and ${plural(counts.warnings, 'warning')}, ${noise}${file}`;
 }
 
 export function recordFiles(record: RunRecord, transcript: readonly string[]): Array<[string, string]> {

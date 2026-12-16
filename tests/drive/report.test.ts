@@ -143,6 +143,13 @@ describe('reportHtml', () => {
     expect(html).toContain('heading &quot;Spending&quot; [level=1]');
   });
 
+  it('gives console counts and how many lines it left out as known shim noise, and says only that noise was left out for a record that has no count', () => {
+    expect(reportHtml({ ...base, console: { errors: 0, warnings: 0, pageErrors: 0, leftOut: 2, file: 'console.txt' } }, [])).toContain(
+      '<dt>Console</dt><dd>no page errors, no errors and 0 warnings, 2 lines of known shim noise left out (<a href="console.txt">console.txt</a>)</dd>',
+    );
+    expect(html).toContain('and 2 warnings, known shim noise left out (');
+  });
+
   it('gives console counts, page errors in the failure colour', () => {
     expect(html).toMatch(/<dt>Console<\/dt><dd><span class="bad">1 page error<\/span>, <span class="bad">1 error<\/span> and 2 warnings[\s\S]*console\.txt/);
   });
