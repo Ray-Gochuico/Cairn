@@ -75,11 +75,23 @@ const lazyRoute = (Element: React.ComponentType) => (
   </Suspense>
 );
 
+const lazyRouteOutsideShell = (Element: React.ComponentType) => (
+  <Suspense
+    fallback={
+      <main>
+        <PageLoadingSpinner />
+      </main>
+    }
+  >
+    <Element />
+  </Suspense>
+);
+
 const router = createBrowserRouter([
   {
     path: '/setup',
-    element: lazyRoute(SetupWizard),
-    errorElement: lazyRoute(NotFound),
+    element: lazyRouteOutsideShell(SetupWizard),
+    errorElement: lazyRouteOutsideShell(NotFound),
   },
   {
     // Post-setup onboarding (sibling of /setup, outside PageShell). The data
@@ -87,8 +99,8 @@ const router = createBrowserRouter([
     // reload here isn't hijacked by the first-launch redirect (path guard in
     // main.tsx only fires on '/').
     path: '/welcome',
-    element: lazyRoute(OnboardingController),
-    errorElement: lazyRoute(NotFound),
+    element: lazyRouteOutsideShell(OnboardingController),
+    errorElement: lazyRouteOutsideShell(NotFound),
   },
   {
     // Top-level catch-all for unmatched URLs. Without this, react-router
@@ -96,7 +108,7 @@ const router = createBrowserRouter([
     // the same level as `/` so deep-link rot lands on NotFound regardless
     // of which path segment is wrong.
     path: '*',
-    element: lazyRoute(NotFound),
+    element: lazyRouteOutsideShell(NotFound),
   },
   {
     path: '/',
@@ -104,7 +116,7 @@ const router = createBrowserRouter([
     // errorElement: catches uncaught render errors from descendant routes
     // — the inner ErrorBoundary in PageShell handles most in-page errors
     // first, so this is the belt-and-suspenders for anything that escapes.
-    errorElement: lazyRoute(NotFound),
+    errorElement: lazyRouteOutsideShell(NotFound),
     children: [
       { index: true, element: lazyRoute(Dashboard) },
       { path: 'net-worth', element: lazyRoute(NetWorth) },

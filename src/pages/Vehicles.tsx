@@ -211,7 +211,7 @@ function VehicleExpensesCard({
       <CardHeader className="pb-3">
         <CardTitle className="text-base">Expenses</CardTitle>
         {/* Wave A C19: linked spending sums every payer, in every view. */}
-        <CardDescription className="text-xs truncate">{vehicleName} · all payers</CardDescription>
+        <CardDescription className="text-xs break-words">{vehicleName} · all payers</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
         <dl className="grid grid-cols-2 gap-3 text-sm">
@@ -286,11 +286,11 @@ function VehicleGasCard({
   return (
     <Card>
       <CardHeader className="pb-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 grow">
             <CardTitle className="text-base">Gas</CardTitle>
             {/* Wave A C19: linked spending sums every payer, in every view. */}
-            <CardDescription className="text-xs truncate">{vehicleName} · all payers</CardDescription>
+            <CardDescription className="text-xs break-words w-0 min-w-full">{vehicleName} · all payers</CardDescription>
           </div>
           <CategoryMultiSelect
             categories={categories}

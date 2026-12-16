@@ -1010,3 +1010,31 @@ describe('Vehicles page — the vehicle and lease card headings keep their words
     expect(within(row).getByRole('button', { name: 'Remove' })).toBeEnabled();
   });
 });
+
+describe('Vehicles page — the Gas and Expenses card subtitles keep their words (v1.8.0 app-r9 C1)', () => {
+  beforeEach(() => {
+    resetStores();
+  });
+
+  it('the Gas card subtitle is never cut with an ellipsis: it wraps in the heading column without widening it, and the categories button may move below the title', () => {
+    seedVehicleWithGas();
+    renderPage();
+    const picker = screen.getByRole('button', { name: 'Edit gas categories (0/2)' });
+    const row = picker.closest('.justify-between') as HTMLElement;
+    const subtitle = within(row).getByText('My Car · all payers');
+    expect(subtitle).not.toHaveClass('truncate');
+    expect(subtitle).toHaveClass('break-words', 'w-0', 'min-w-full');
+    expect(subtitle.parentElement).toHaveClass('min-w-0', 'grow');
+    expect(row).toHaveClass('flex-wrap');
+    expect(picker).toBeEnabled();
+  });
+
+  it('the Expenses card subtitle is never cut with an ellipsis: a long name wraps', () => {
+    seedVehicleWithGas();
+    renderPage();
+    const header = screen.getByText('Expenses', { selector: 'div' }).parentElement as HTMLElement;
+    const subtitle = within(header).getByText('My Car · all payers');
+    expect(subtitle).not.toHaveClass('truncate');
+    expect(subtitle).toHaveClass('break-words');
+  });
+});
