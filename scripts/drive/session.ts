@@ -16,6 +16,7 @@ import {
   clickables,
   controlLines,
   findOne,
+  markLayer,
   namesNear,
   partialCandidates,
   resolveRegion,
@@ -40,6 +41,7 @@ import {
   dragDrop,
   extentProbe,
   fieldValue,
+  mainAreasProbe,
   partialFieldsIn,
   readClicks,
   selectAllIn,
@@ -350,12 +352,15 @@ function drawOutline(args: { box: { x: number; y: number; width: number; height:
   const ring = document.createElement('div');
   ring.setAttribute(args.attr, '');
   ring.setAttribute('aria-hidden', 'true');
+  const around = { left: args.box.x - 4, top: args.box.y - 4, right: args.box.x + args.box.width + 4, bottom: args.box.y + args.box.height + 4 };
+  const seen = { left: Math.max(0, around.left), top: Math.max(0, around.top), right: Math.min(window.innerWidth, around.right), bottom: Math.min(window.innerHeight, around.bottom) };
+  const edge = seen.right > seen.left && seen.bottom > seen.top ? seen : around;
   Object.assign(ring.style, {
     position: 'fixed',
-    left: `${args.box.x - 4}px`,
-    top: `${args.box.y - 4}px`,
-    width: `${args.box.width + 8}px`,
-    height: `${args.box.height + 8}px`,
+    left: `${edge.left}px`,
+    top: `${edge.top}px`,
+    width: `${edge.right - edge.left}px`,
+    height: `${edge.bottom - edge.top}px`,
     border: '3px solid #d0021b',
     boxShadow: '0 0 0 2px #ffffff',
     borderRadius: '4px',
@@ -1097,6 +1102,8 @@ export class Session {
         return this.expectContrast(step.text, step.ratio ?? null, step.region);
       case 'expect-no-sideways-scroll':
         return this.expectNoSidewaysScroll();
+      case 'expect-one-main-area':
+        return this.expectOneMainArea();
       case 'expect-whole-values':
         return this.expectWholeValues(step.region);
       case 'snapshot':
@@ -2031,6 +2038,50 @@ export class Session {
       `nothing scrolls sideways at ${size}: ${result.checked.join(', ')} fit, nothing is hidden past a right edge, and nothing shown passes the right edge of the window${innerNote}${fieldNote}`,
       notes.length > 0 ? notes : undefined,
     );
+  }
+
+  private async expectOneMainArea(): Promise<StepOutcome> {
+    await this.quiet(QUIET_CAP_MS);
+    const areas = await this.p.getByRole('main', { includeHidden: true }).evaluateAll(mainAreasProbe);
+    const at = this.where();
+    const next = 'Draw what this screen shows inside one main element, so a screen reader user can jump to it.';
+    const notes = areas.skipped.length > 0 ? areas.skipped : undefined;
+    if (areas.mains.length === 0) {
+      const skeleton = areas.loading[0];
+      if (skeleton !== undefined) this.aim(this.p.locator(skeleton.selector), 'the loading screen');
+      const lies = skeleton === undefined ? '' : ` The loading screen (status "Loading page") lies at ${skeleton.path}.`;
+      return fail(`The page has no main area (at ${at}).${lies}`, next, undefined, notes);
+    }
+    if (areas.mains.length > 1) {
+      this.aim(this.p.locator(areas.mains[1].selector), 'the second main area');
+      const paths = areas.mains.map((main) => main.path);
+      return fail(`The page has ${areas.mains.length} main areas (at ${at}): ${paths.slice(0, -1).join(', ')} and ${paths[paths.length - 1]}.`, next, undefined, notes);
+    }
+    const main = areas.mains[0];
+    const outside = areas.loading.find((item) => !item.inside);
+    if (outside !== undefined) {
+      this.aim(this.p.locator(outside.selector), 'the loading screen');
+      return fail(
+        `The loading screen lies outside the one main area (at ${at}): the main area is ${main.path}, and the loading screen (status "Loading page") lies at ${outside.path}.`,
+        next,
+        undefined,
+        notes,
+      );
+    }
+    const parts = [`one main area (${main.path}) at ${at}`];
+    if (main.empty) parts.push('it holds nothing');
+    if (areas.loading.length > 0) parts.push('the loading screen is up inside it');
+    const held = this.heldNow();
+    if (held.length > 0) parts.push(`${plural(held.length, 'request')} held (${held.join(', ')})`);
+    if (main.hidden !== null) {
+      const layer = await markLayer(this.p);
+      parts.push(
+        layer.dialog && layer.modal
+          ? `hidden behind ${layer.name !== '' ? `dialog ${quote(layer.name)}` : 'the open dialog'} for now`
+          : `hidden from assistive technology for now (${main.hidden}), with no modal dialog open`,
+      );
+    }
+    return pass(parts.join('; '), notes);
   }
 
   private async expectWholeValues(region: string | undefined): Promise<StepOutcome> {

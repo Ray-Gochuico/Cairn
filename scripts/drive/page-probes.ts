@@ -361,6 +361,83 @@ export interface SidewaysResult {
   checked: string[];
 }
 
+export interface MainArea {
+  path: string;
+  selector: string;
+  hidden: string | null;
+  empty: boolean;
+}
+
+export interface MainAreas {
+  mains: MainArea[];
+  skipped: string[];
+  loading: Array<{ path: string; selector: string; inside: boolean }>;
+}
+
+export function mainAreasProbe(found: Element[]): MainAreas {
+  const pathOf = (el: Element): string => {
+    const parts: string[] = [];
+    for (let node: Element | null = el; node !== null && node !== document.documentElement; node = node.parentElement) {
+      const tag = node.tagName.toLowerCase();
+      const role = node.getAttribute('role');
+      const here = node;
+      const kin = here.parentElement === null ? [] : Array.from(here.parentElement.children).filter((other) => other.tagName === here.tagName);
+      const nth = kin.length > 1 ? `:nth-of-type(${kin.indexOf(here) + 1})` : '';
+      parts.unshift(node.id !== '' ? `${tag}#${node.id}` : role !== null && role.trim() !== '' ? `${tag}[role=${role.trim()}]${nth}` : `${tag}${nth}`);
+      if (node.id !== '' || tag === 'body') break;
+    }
+    return parts.join(' > ');
+  };
+  const selectorOf = (el: Element): string => {
+    const parts: string[] = [];
+    for (let node: Element = el; node.parentElement !== null; node = node.parentElement) {
+      parts.unshift(`${node.tagName.toLowerCase()}:nth-child(${Array.prototype.indexOf.call(node.parentElement.children, node) + 1})`);
+    }
+    return ['html', ...parts].join(' > ');
+  };
+  const notDrawn = (el: Element): string | null => {
+    const marked = el.closest('[hidden]');
+    if (marked !== null) return marked === el ? 'it has the hidden attribute' : `${pathOf(marked)} around it has the hidden attribute`;
+    for (let node: Element | null = el; node !== null; node = node.parentElement) {
+      if (getComputedStyle(node).display === 'none') return node === el ? 'it is display none' : `${pathOf(node)} around it is display none`;
+    }
+    const visibility = getComputedStyle(el).visibility;
+    return visibility === 'hidden' || visibility === 'collapse' ? `it is visibility ${visibility}` : null;
+  };
+  const hiddenBy = (el: Element): string | null => {
+    const quiet = el.closest('[aria-hidden="true" i]');
+    if (quiet !== null) return `aria-hidden on ${pathOf(quiet)}`;
+    const inert = el.closest('[inert]');
+    if (inert !== null) return `inert on ${pathOf(inert)}`;
+    const modal = document.querySelector('dialog:modal');
+    return modal !== null && !modal.contains(el) ? `the modal ${pathOf(modal)}` : null;
+  };
+  const light = found.filter((el) => el.getRootNode() === document).sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+  const mains: Element[] = [];
+  const skipped: string[] = [];
+  for (const el of light) {
+    const why = notDrawn(el);
+    if (why === null) mains.push(el);
+    else skipped.push(`${pathOf(el)} is not counted: ${why}`);
+  }
+  for (const el of Array.from(document.querySelectorAll('main, [role]'))) {
+    if (light.includes(el)) continue;
+    const roles = (el.getAttribute('role') ?? '').trim().toLowerCase().split(/\s+/).filter((role) => role !== '');
+    if (el.tagName.toLowerCase() === 'main') skipped.push(`${pathOf(el)} is not counted: its role attribute makes it ${roles[0] ?? 'something else'}`);
+    else if (roles.includes('main')) skipped.push(`${pathOf(el)} is not counted: its role is ${roles[0]}`);
+  }
+  const loading = Array.from(document.querySelectorAll('[role="status"][aria-label="Loading page"]')).map((el) => ({
+    path: pathOf(el),
+    selector: selectorOf(el),
+    inside: mains.length === 1 && mains[0].contains(el),
+  }));
+  return {
+    mains: mains.map((el) => ({ path: pathOf(el), selector: selectorOf(el), hidden: hiddenBy(el), empty: el.childElementCount === 0 && (el.textContent ?? '').trim() === '' })),
+    skipped,
+    loading,
+  };
+}
+
 export function partialFieldsIn(scope: Element): { checked: number; partial: PartialField[] } {
   const norm = (text: string | null | undefined): string => (text ?? '').replace(/\s+/g, ' ').trim();
   const clip = (text: string, max = 40): string => (text.length > max ? `${text.slice(0, max - 3)}...` : text);

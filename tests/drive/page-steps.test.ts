@@ -648,6 +648,8 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       ['screenshot leave-full.png full', 'pass'],
       ['expect-no-console-warnings', 'pass'],
       ['expect-no-console-warnings', 'fail', "console.warn('The width(0) and height(0) of chart should be greater than 0')"],
+      ['expect-one-main-area', 'pass'],
+      ['expect-one-main-area', 'fail', "document.getElementById('root').append(Object.assign(document.createElement('main'), { textContent: 'A second main area' }))"],
       ['hold-requests /k8-data.json', 'pass'],
       ['release-requests', 'fail'],
       ['release-requests', 'pass', "void (window.k8 = fetch('http://localhost/k8-data.json').catch(() => null))", ['hold-requests /k8-data.json']],
@@ -3418,6 +3420,123 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     it('never reads console.info, console.log or console.debug', async () => {
       const session = await served({ '/': shell(`<main>Home</main><script>console.info('[browser-shim/notification] Saved'); console.log('a log line'); console.debug('a debug line')</script>`) }, '/');
       expect(passed(await step(session, 'expect-no-console-warnings'))).toBe('no console warnings so far; 0 console errors and 0 page errors (0 lines of known shim noise left out)');
+    });
+  });
+
+  describe('expect-one-main-area', () => {
+    const site = async (html: string, address: string): Promise<Session> => {
+      if (browser === null) throw new Error('no browser');
+      context = await browser.newContext({ viewport: VIEWPORT });
+      await context.route('http://drive.test/**', (route) => route.fulfill({ contentType: 'text/html', body: html }));
+      page = await context.newPage();
+      const session = Session.attach(page, { baseUrl: 'http://drive.test/', out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000 });
+      await page.goto(`http://drive.test${address}`);
+      return session;
+    };
+    const SKELETON = '<div role="status" aria-label="Loading page">Loading page…</div>';
+    const page_ = (body: string, root = '<div id="root">') => `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;font:16px sans-serif;background:#fff;color:#111}</style></head><body>${root}${body}</div></body></html>`;
+
+    it('fails a page with no main area and names where the loading screen lies, outlined in the failure picture', async () => {
+      const session = await site(shell(SKELETON), '/setup');
+      expect(failed(await step(session, 'expect-one-main-area'))).toBe('The page has no main area (at /setup). The loading screen (status "Loading page") lies at div#root > div[role=status].');
+      const evidence = await session.failureEvidence(1);
+      expect(evidence.outlined).toBe('the loading screen');
+      expect(evidence.screenshot).not.toBeNull();
+    });
+
+    it('passes one main area and names it', async () => {
+      const session = await site(shell('<main id="main"><h1>Spending</h1></main>'), '/spending');
+      expect(passed(await step(session, 'expect-one-main-area'))).toBe('one main area (main#main) at /spending');
+    });
+
+    it('fails two main areas side by side, and a main area inside another, outlining the second', async () => {
+      const sideBySide = await site(shell('<main><h1>One</h1></main><main><h1>Two</h1></main>'), '/two');
+      expect(failed(await step(sideBySide, 'expect-one-main-area'))).toBe('The page has 2 main areas (at /two): div#root > main:nth-of-type(1) and div#root > main:nth-of-type(2).');
+      expect((await sideBySide.failureEvidence(1)).outlined).toBe('the second main area');
+      await context?.close();
+      const nested = await site(shell('<main><div><main><h1>Inner</h1></main></div></main>'), '/nested');
+      expect(failed(await step(nested, 'expect-one-main-area'))).toBe('The page has 2 main areas (at /nested): div#root > main and div#root > main > div > main.');
+      expect((await nested.failureEvidence(1)).outlined).toBe('the second main area');
+    });
+
+    it('does not count a main element whose role attribute makes it something else, nor one that is not drawn', async () => {
+      const presentation = await site(shell('<main role="presentation"><h1>Setup</h1></main>'), '/setup');
+      const outcome = await step(presentation, 'expect-one-main-area');
+      expect(failed(outcome)).toBe('The page has no main area (at /setup).');
+      expect(outcome.details).toEqual(['div#root > main[role=presentation] is not counted: its role attribute makes it presentation']);
+      await context?.close();
+      const hiddenOnes = await site(shell('<main style="visibility:hidden"><h1>A</h1></main><div hidden><main><h1>B</h1></main></div><section style="display:none"><div role="main"><h1>C</h1></div></section>'), '/x');
+      const none = await step(hiddenOnes, 'expect-one-main-area');
+      expect(failed(none)).toBe('The page has no main area (at /x).');
+      expect(none.details).toEqual([
+        'div#root > main is not counted: it is visibility hidden',
+        'div#root > div > main is not counted: div#root > div around it has the hidden attribute',
+        'div#root > section > div[role=main] is not counted: div#root > section around it is display none',
+      ]);
+      await context?.close();
+      const oneOfTwo = await site(shell('<main style="display:none"><h1>Old</h1></main><main id="now"><h1>Now</h1></main>'), '/now');
+      const one = await step(oneOfTwo, 'expect-one-main-area');
+      expect(passed(one)).toBe('one main area (main#now) at /now\ndiv#root > main:nth-of-type(1) is not counted: it is display none');
+    });
+
+    it('counts an element with role main, a main area that holds nothing, and the body when its role is main', async () => {
+      const byRole = await site(shell('<div role="main" id="content"><h1>Goals</h1></div>'), '/goals');
+      expect(passed(await step(byRole, 'expect-one-main-area'))).toBe('one main area (div#content) at /goals');
+      await context?.close();
+      const empty = await site(shell('<main></main><p>Words outside it</p>'), '/empty');
+      expect(passed(await step(empty, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /empty; it holds nothing');
+      await context?.close();
+      const body = await site(page_('<h1>Hi</h1>', '<div id="root">').replace('<body>', '<body role="main">'), '/body');
+      expect(passed(await step(body, 'expect-one-main-area'))).toBe('one main area (body[role=main]) at /body');
+    });
+
+    it('passes when the loading screen is up inside the one main area, and fails when it lies outside it, outlining it', async () => {
+      const inside = await site(shell(`<main><h1>Setup</h1>${SKELETON}</main>`), '/setup');
+      expect(passed(await step(inside, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /setup; the loading screen is up inside it');
+      await context?.close();
+      const outside = await site(shell(`${SKELETON}<main><h1>Setup</h1></main>`), '/setup');
+      expect(failed(await step(outside, 'expect-one-main-area'))).toBe(
+        'The loading screen lies outside the one main area (at /setup): the main area is div#root > main, and the loading screen (status "Loading page") lies at div#root > div[role=status].',
+      );
+      expect((await outside.failureEvidence(1)).outlined).toBe('the loading screen');
+    });
+
+    it('still counts a main area a modal dialog hides from assistive technology, and says so', async () => {
+      const radix = await site(
+        page_(
+          '<main><h1>Goals</h1></main></div><div role="dialog" aria-modal="true" aria-labelledby="t" style="position:fixed;top:40px;left:40px;background:#fff;border:1px solid #000;padding:16px"><h2 id="t">Add goal</h2><button>Save</button>',
+          '<div id="root" aria-hidden="true">',
+        ),
+        '/goals',
+      );
+      expect(passed(await step(radix, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /goals; hidden behind dialog "Add goal" for now');
+      await context?.close();
+      const native = await site(shell('<main><h1>Page</h1></main><dialog id="d" aria-label="Note"><p>A note</p></dialog><script>document.getElementById("d").showModal()</script>'), '/page');
+      expect(passed(await step(native, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /page; hidden behind dialog "Note" for now');
+      await context?.close();
+      const quiet = await site(shell('<div aria-hidden="true"><main><h1>Page</h1></main></div>'), '/page');
+      expect(passed(await step(quiet, 'expect-one-main-area'))).toBe(
+        'one main area (div#root > div > main) at /page; hidden from assistive technology for now (aria-hidden on div#root > div), with no modal dialog open',
+      );
+    });
+
+    it('fails the disclaimer gate of r8 at eaddcefe: a dialog in a portal and no main area anywhere', async () => {
+      const gate = await site(
+        page_(
+          '</div><div data-state="open" aria-hidden="true" style="position:fixed;inset:0;background:rgba(0,0,0,.8)"></div><div role="dialog" aria-modal="true" aria-labelledby="r2" aria-describedby="r3" data-state="open" tabindex="-1" style="position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:#fff;padding:24px"><div><h2 id="r2">Disclaimer</h2><p id="r3">Version 1.5</p></div><div><p>This app is an educational and personal-tracking tool.</p></div><label><input type="checkbox" aria-label="I have read and understand the above."> I have read and understand the above.</label><button>Accept and continue</button>',
+          '<div id="root" aria-hidden="true" data-aria-hidden="true">',
+        ),
+        '/',
+      );
+      expect(failed(await step(gate, 'expect-one-main-area'))).toBe('The page has no main area (at /).');
+    });
+
+    it('does not look into shadow roots or frames', async () => {
+      const shadow = await site(shell('<div id="host"></div><script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = "<main><h1>In the shadow</h1></main>";</script>'), '/shadow');
+      expect(failed(await step(shadow, 'expect-one-main-area'))).toBe('The page has no main area (at /shadow).');
+      await context?.close();
+      const framed = await site(shell('<iframe srcdoc="<main><h1>In the frame</h1></main>"></iframe>'), '/framed');
+      expect(failed(await step(framed, 'expect-one-main-area'))).toBe('The page has no main area (at /framed).');
     });
   });
 

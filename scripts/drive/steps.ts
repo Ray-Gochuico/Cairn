@@ -75,6 +75,11 @@ export const STEP_GUIDE = [
     does: 'Check that the page, the main area and an open dialog cannot scroll sideways, and nothing shown is cut off at the right edge of the window.',
   },
   {
+    name: 'expect-one-main-area',
+    usage: 'expect-one-main-area',
+    does: 'Check that the page has exactly one main area and that the loading screen, when it is up, lies inside it.',
+  },
+  {
     name: 'expect-whole-values',
     usage: 'expect-whole-values',
     does: 'Check that every text field shown in the open dialog, the main area or a region shows its whole value, with nothing past its right edge.',
@@ -184,6 +189,7 @@ export type Step =
   | { kind: 'console' }
   | { kind: 'expect-no-console-errors' }
   | { kind: 'expect-no-console-warnings' }
+  | { kind: 'expect-one-main-area' }
   | { kind: 'reload' }
   | { kind: 'hold-requests'; text: string }
   | { kind: 'release-requests' }
@@ -229,6 +235,7 @@ export const EXPECTATION_STEPS: ReadonlySet<string> = new Set([
   'expect-enabled',
   'expect-contrast',
   'expect-no-sideways-scroll',
+  'expect-one-main-area',
   'expect-no-console-errors',
   'expect-no-console-warnings',
   'expect-db',
@@ -664,7 +671,7 @@ function dropStep(rest: string, region: string | undefined): ParsedStep {
 }
 
 function noArguments(
-  name: 'console' | 'reload' | 'expect-no-sideways-scroll' | 'expect-no-console-errors' | 'expect-no-console-warnings' | 'release-requests',
+  name: 'console' | 'reload' | 'expect-no-sideways-scroll' | 'expect-one-main-area' | 'expect-no-console-errors' | 'expect-no-console-warnings' | 'release-requests',
   rest: string,
 ): ParsedStep {
   if (rest.trim() !== '') return { ok: false, error: `${name} takes no arguments. Write it as: ${name}` };
@@ -810,6 +817,7 @@ export function parseStep(line: string): ParsedStep {
     case 'console':
     case 'reload':
     case 'expect-no-sideways-scroll':
+    case 'expect-one-main-area':
     case 'expect-no-console-errors':
     case 'expect-no-console-warnings':
     case 'release-requests':

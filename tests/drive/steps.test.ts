@@ -234,6 +234,7 @@ describe('parseStep, the steps added in round 2', () => {
         'expect-no-console-errors',
         'expect-no-console-warnings',
         'expect-no-sideways-scroll',
+        'expect-one-main-area',
         'expect-no-text',
         'expect-rows',
         'expect-same-rows',
@@ -327,6 +328,21 @@ describe('parseStep, expect-contrast ratios and counted clicks', () => {
     const guide = STEP_GUIDE.find((g) => g.name === 'expect-no-console-warnings');
     expect(guide?.usage).toBe('expect-no-console-warnings');
     expect(guide?.does).toBe('Check that the app has logged no console warnings so far, leaving out the known browser-shim noise; errors are for expect-no-console-errors.');
+  });
+});
+
+describe('parseStep, the main area', () => {
+  it('reads expect-one-main-area with nothing after it, as an expectation, and says what it does', () => {
+    expect(step('expect-one-main-area')).toEqual({ kind: 'expect-one-main-area' });
+    expect(error('expect-one-main-area main')).toBe('expect-one-main-area takes no arguments. Write it as: expect-one-main-area');
+    expect(isExpectation(step('expect-one-main-area'))).toBe(true);
+    const guide = STEP_GUIDE.find((g) => g.name === 'expect-one-main-area');
+    expect(guide?.usage).toBe('expect-one-main-area');
+    expect(guide?.does).toBe('Check that the page has exactly one main area and that the loading screen, when it is up, lies inside it.');
+    expect(groupStepArgs(['open', 'update-balance', 'expect-one-main-area', 'expect-no-console-warnings'])).toEqual({
+      ok: true,
+      lines: ['open update-balance', 'expect-one-main-area', 'expect-no-console-warnings'],
+    });
   });
 });
 
