@@ -1256,10 +1256,13 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   };
   const squeezeOf = (el: Element): string | null => {
     const r = el.getBoundingClientRect();
+    const style = styleOf(el);
     const px = (n: number) => `${Math.round(n * 10) / 10} px`;
-    if (r.width <= 2 && r.height <= 2) return `squeezed to ${px(r.width)} wide and ${px(r.height)} high`;
-    if (r.width <= 2) return `squeezed to ${px(r.width)} wide`;
-    if (r.height <= 2) return `squeezed to ${px(r.height)} high`;
+    const narrow = style.overflowX !== 'visible' && r.width <= 2;
+    const flat = style.overflowY !== 'visible' && r.height <= 2;
+    if (narrow && flat) return `squeezed to ${px(r.width)} wide and ${px(r.height)} high`;
+    if (narrow) return `squeezed to ${px(r.width)} wide`;
+    if (flat) return `squeezed to ${px(r.height)} high`;
     return null;
   };
   type Clipped = { box: Box | null; by: Element | 'page' | null; byEllipsis: boolean; reader: boolean; part: Box; cutBy: Element | 'page' | null; cutByEllipsis: boolean };
@@ -1358,8 +1361,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (!clipsX && !clipsY) return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false };
     const r = el.getBoundingClientRect();
     const inner: Box = { left: r.left + el.clientLeft, top: r.top + el.clientTop, right: r.left + el.clientLeft + el.clientWidth, bottom: r.top + el.clientTop + el.clientHeight };
-    const scrollsX = style.overflowX === 'auto' || style.overflowX === 'scroll';
-    const scrollsY = style.overflowY === 'auto' || style.overflowY === 'scroll';
+    const scrollsX = (style.overflowX === 'auto' || style.overflowX === 'scroll') && r.width > 2;
+    const scrollsY = (style.overflowY === 'auto' || style.overflowY === 'scroll') && r.height > 2;
     const reach = mode === 'reach';
     const rtl = style.direction === 'rtl';
     const ellipsis = clipsX && !scrollsX && ((style.textOverflow === 'ellipsis' && textRunsPast(el, style, rtl)) || clampsAt(el, style, glyph)) && !leadsItsLine(glyph, el, rtl);

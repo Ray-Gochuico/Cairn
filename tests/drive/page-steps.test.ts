@@ -920,6 +920,48 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       );
     });
 
+    it('reads a box 2 px or less on a side it clips as hiding its words whether or not it would scroll them, names only the sides it clips, and is still not sure of words in a list 3 px high or wide', async () => {
+      const session = await open(
+        appShell(`<h1>Lists</h1>
+          <div style="height:0;overflow:auto">Alpha words in a list at zero height</div>
+          <div style="height:1px;overflow:auto">Bravo words in a list one pixel high</div>
+          <div style="height:2px;overflow:hidden auto">Delta words in a list two pixels high</div>
+          <div style="width:0;overflow-x:auto;white-space:nowrap">Gamma words in a list at zero width</div>
+          <div style="display:flex;width:300px"><div style="flex:0 0 0;min-width:0;overflow:auto;white-space:nowrap">Kappa words in a flex item that scrolls</div><div style="flex:none;width:300px">Wide neighbour</div></div>
+          <div style="display:flex;flex-direction:column;height:60px;width:300px"><div style="flex:none;height:60px">Top block of the column</div><ul style="flex:1;min-height:0;overflow:auto;margin:0"><li>Sigma row of a list with no room</li></ul></div>
+          <div style="height:2px;width:300px;overflow:auto;margin-top:8px"><p style="margin:0">Nu words in a paragraph inside a two pixel list</p></div>
+          <div style="width:0;height:1px;overflow-y:clip;white-space:nowrap;margin-top:8px">Upright clip words in a one pixel strip</div>
+          <div style="height:0;width:120px;overflow-x:clip;white-space:nowrap;margin:20px 0 40px">Sideways clip only words that run on and on</div>
+          <div style="height:3px;overflow:auto">Zeta words in a list three pixels high</div>
+          <div style="width:3px;overflow-x:auto;white-space:nowrap;margin-top:8px">Eta words in a list three pixels wide</div>
+          <div style="position:absolute;top:40px;left:700px;width:1px;height:1px;overflow:auto;white-space:nowrap">Iota words in a placed pixel that scrolls</div>`),
+        { width: 1024, height: 800 },
+      );
+      for (const [text, holder, by, squeeze] of [
+        ['Alpha words in a list at zero height', '<div>', '<div>', '0 px high'],
+        ['Bravo words in a list one pixel high', '<div>', '<div>', '1 px high'],
+        ['Delta words in a list two pixels high', '<div>', '<div>', '2 px high'],
+        ['Gamma words in a list at zero width', '<div>', '<div>', '0 px wide'],
+        ['Kappa words in a flex item that scrolls', '<div>', '<div>', '0 px wide'],
+        ['Sigma row of a list with no room', 'listitem', '<ul>', '0 px high'],
+        ['Nu words in a paragraph inside a two pixel list', 'paragraph', '<div>', '2 px high'],
+        ['Upright clip words in a one pixel strip', '<div>', '<div>', '1 px high'],
+      ]) {
+        const where = `it is clipped away by ${by} "${text}", squeezed to ${squeeze}`;
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, ${holder} "${text}", but a person cannot see it: ${where}.`);
+        expect(passed(await step(session, `expect-no-text "${text}"`)), text).toBe(`"${text}" is not shown in the whole page; it is present but not visible: ${where} (${holder} "${text}")`);
+      }
+      const sideways = '"Sideways clip only words that run on and on"';
+      expect(failed(await step(session, `expect-text ${sideways}`))).toMatch(new RegExp(`^${sideways} is only partly on show in the main area, <div> ${sideways}: a person sees "[^"]+", and the rest is cut off by <div> ${sideways}\\.$`));
+      expect(failed(await step(session, `expect-no-text ${sideways}`))).toMatch(new RegExp(`^${sideways} is still partly shown in the main area, <div> ${sideways} after 1 s \\(at [^)]*\\): a person sees "[^"]+", and the rest is cut off by <div> ${sideways}\\.$`));
+      for (const text of ['Zeta words in a list three pixels high', 'Eta words in a list three pixels wide']) {
+        const why = 'part of it could not be brought into the window to check what is drawn over it';
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, <div> "${text}", but the driver cannot be sure a person sees it: ${why}.`);
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, <div> "${text}" after 1 s \\(at [^)]*\\); a person may still see it: ${why}\\.$`));
+      }
+      expect(passed(await step(session, 'expect-text "Iota words in a placed pixel that scrolls"'))).toBe('found "Iota words in a placed pixel that scrolls" in the main area, <div> "Iota words in a placed pixel that scrolls"; it is screen-reader-only text, clipped to a box too small to draw it');
+    }, 60_000);
+
     it('does not read words in a box shown with display contents unless the step names a region inside it, as Limits says', async () => {
       const session = await open(appShell('<h1>Notes</h1><div style="display:contents"><section aria-label="Inner notes"><p>Words a contents box holds</p></section></div>'));
       expect(failed(await step(session, 'expect-text "Words a contents box holds"'))).toMatch(/^"Words a contents box holds" is not shown in the page outside the sidebar after 1 s \(at [^)]*\)\.$/);
