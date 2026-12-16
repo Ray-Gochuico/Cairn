@@ -341,13 +341,14 @@ export function PdfReviewModal({
                   const isVehicle = row.categoryId != null &&
                     vehicleParent != null &&
                     categories.find((c) => c.id === row.categoryId)?.parentCategoryId === vehicleParent.id;
+                  const fade = row.isDuplicate ? ' opacity-60' : '';
 
                   return (
                     <tr
                       key={i}
-                      className={`border-b ${row.isDuplicate ? 'opacity-60' : ''}`}
+                      className="border-b"
                     >
-                      <td className="py-2 pr-3">
+                      <td className={`py-2 pr-3${fade}`}>
                         <input
                           type="checkbox"
                           aria-label={`Include ${row.merchant}`}
@@ -356,7 +357,7 @@ export function PdfReviewModal({
                           onChange={(e) => updateRow(i, { included: e.target.checked })}
                         />
                       </td>
-                      <td className="py-2 pr-3">
+                      <td className={`py-2 pr-3${fade}`}>
                         <input
                           type="date"
                           value={row.date}
@@ -372,7 +373,7 @@ export function PdfReviewModal({
                             type="text"
                             value={row.merchant}
                             aria-label={`Merchant name for row ${i + 1}`}
-                            className="border rounded px-1 py-0.5 text-xs w-36"
+                            className={`border rounded px-1 py-0.5 text-xs w-36${fade}`}
                             disabled={saving}
                             onChange={(e) => updateRow(i, { merchant: e.target.value })}
                           />
@@ -383,7 +384,7 @@ export function PdfReviewModal({
                           )}
                         </div>
                       </td>
-                      <td className="py-2 pr-3">
+                      <td className={`py-2 pr-3${fade}`}>
                         <input
                           type="number"
                           step="0.01"
@@ -394,7 +395,7 @@ export function PdfReviewModal({
                           onChange={(e) => updateRow(i, { amount: Number(e.target.value) })}
                         />
                       </td>
-                      <td className="py-2 pr-3">
+                      <td className={`py-2 pr-3${fade}`}>
                         <div className="flex items-center gap-1">
                           <select
                             value={row.categoryId ?? ''}
@@ -488,7 +489,7 @@ export function PdfReviewModal({
                           </select>
                         )}
                       </td>
-                      <td className="py-2 pr-3">
+                      <td className={`py-2 pr-3${fade}`}>
                         <input
                           type="checkbox"
                           aria-label={`Reimbursable for ${row.merchant}`}
@@ -498,7 +499,7 @@ export function PdfReviewModal({
                         />
                       </td>
                       {persons.length === 2 && (
-                        <td className="py-2 pr-3">
+                        <td className={`py-2 pr-3${fade}`}>
                           <select
                             value={row.personId ?? ''}
                             aria-label={`Person for ${row.merchant}`}
