@@ -698,6 +698,27 @@ describe('Spending page', () => {
     expect(within(card).getByTestId('metric-card-value').textContent).toBe('+$0.00');
   });
 
+  it('the "Gross minus spending" note keeps its words: it wraps inside its card instead of being cut with an ellipsis (v1.8.0 app-r8 B8)', async () => {
+    await useCategoriesStore.getState().load();
+    const txn: Omit<Transaction, 'id'> = {
+      householdId: 1, date: '2026-03-01', merchant: 'GROCERY', merchantRaw: 'GROCERY',
+      amount: 200, categoryId: null, sourceAccountId: null, propertyId: null,
+      vehicleId: null, personId: null, sourcePdfFilename: 'test.pdf', reimbursable: false,
+      reimbursedAt: null, reimbursedAmount: null, isRecurring: false, notes: null,
+    };
+    await useTransactionsStore.getState().createMany([txn]);
+
+    renderPage();
+
+    expect(await screen.findByText('Gross income (est.)')).toBeInTheDocument();
+    const card = screen.getByText('Gross minus spending').closest('[data-testid="metric-card"]') as HTMLElement;
+    const note = within(card).getByText("Not take-home surplus — taxes aren't deducted");
+    expect(note).not.toHaveClass('truncate');
+    expect(note).toHaveClass('break-words');
+    const inflowCard = screen.getByText('Gross income (est.)').closest('[data-testid="metric-card"]') as HTMLElement;
+    expect(within(inflowCard).getByText('Pre-tax salary — taxes not deducted')).toHaveClass('truncate');
+  });
+
   it('(e) imports a transaction CSV end-to-end via the unified import surface', async () => {
     await useCategoriesStore.getState().load();
     useHouseholdStore.setState({

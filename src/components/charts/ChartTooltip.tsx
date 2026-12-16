@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react';
+import { DefaultTooltipContent, type TooltipContentProps } from 'recharts';
 
 /**
  * Shared Recharts tooltip theming.
@@ -69,3 +70,7 @@ export const CHART_TOOLTIP_PROPS = {
   itemStyle: CHART_TOOLTIP_ITEM_STYLE,
   cursor: CHART_TOOLTIP_CURSOR,
 } as const;
+
+export function TooltipBoxWithoutLiveRegion(props: TooltipContentProps) {
+  return <DefaultTooltipContent {...props} accessibilityLayer={false} />;
+}

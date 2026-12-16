@@ -973,3 +973,40 @@ describe('Vehicles page — drawer create submits (W14 page-level create coverag
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 });
+
+describe('Vehicles page — the vehicle and lease card headings keep their words beside their buttons (v1.8.0 app-r8 B1)', () => {
+  beforeEach(() => {
+    resetStores();
+  });
+
+  it('the vehicle name heading is never cut with an ellipsis, and its buttons may move below it', () => {
+    seedVehicleWithGas();
+    renderPage();
+    const editDetails = screen.getByRole('button', { name: 'Edit details for My Car' });
+    const row = editDetails.parentElement!.parentElement!;
+    const heading = within(row).getByText('My Car');
+    expect(heading).not.toHaveClass('truncate');
+    expect(heading).toHaveClass('break-words');
+    expect(row).toHaveClass('flex-wrap');
+  });
+
+  it('the lease name heading is never cut with an ellipsis, and its Edit and Remove buttons may move below it', () => {
+    const name = 'Family minivan leased for the long summer road trips we take';
+    useVehicleLeasesStore.setState({
+      vehicleLeases: [
+        { id: 1, householdId: 1, ownerPersonId: null, name, monthlyAmount: 450, startDate: '2026-01-01', endDate: null },
+      ],
+      isLoading: false,
+      error: null,
+      load: async () => {},
+    } as never);
+    renderPage();
+    const edit = screen.getByRole('button', { name: 'Edit lease' });
+    const row = edit.parentElement!.parentElement!;
+    const heading = within(row).getByText(name);
+    expect(heading).not.toHaveClass('truncate');
+    expect(heading).toHaveClass('break-words');
+    expect(row).toHaveClass('flex-wrap');
+    expect(within(row).getByRole('button', { name: 'Remove' })).toBeEnabled();
+  });
+});

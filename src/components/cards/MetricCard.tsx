@@ -30,6 +30,7 @@ export interface MetricCardProps {
   valueTone?: MetricCardTone;
   href?: string;
   subtitle?: string;
+  subtitleWraps?: boolean;
 }
 
 function deltaClass(tone: MetricCardTone | undefined): string {
@@ -63,6 +64,7 @@ function MetricCardImpl({
   valueTone,
   href,
   subtitle,
+  subtitleWraps,
 }: MetricCardProps) {
   const card = (
     <Card
@@ -122,7 +124,7 @@ function MetricCardImpl({
           ) : null}
         </div>
         {subtitle ? (
-          <div className="text-xs text-muted-foreground truncate" title={subtitle}>
+          <div className={cn('text-xs text-muted-foreground', subtitleWraps ? 'break-words' : 'truncate')} title={subtitle}>
             {subtitle}
           </div>
         ) : null}

@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import { paletteColorAt, CHART_NEUTRAL } from '@/components/charts/palette';
-import { CHART_TOOLTIP_PROPS } from '@/components/charts/ChartTooltip';
+import { CHART_TOOLTIP_PROPS, TooltipBoxWithoutLiveRegion } from '@/components/charts/ChartTooltip';
 import { formatCurrency } from '@/lib/format';
 
 /**
@@ -73,7 +73,7 @@ export function CategoryDonut({
   return (
     <div className="relative" style={{ height }}>
       <div role="img" aria-label={ariaSummary} className="h-full w-full">
-        <ResponsiveContainer width="100%" height="100%">
+        <ResponsiveContainer width="100%" height={height}>
           <PieChart>
             <Pie
               data={slices}
@@ -90,7 +90,7 @@ export function CategoryDonut({
                 <Cell key={`${slice.name}-${idx}`} fill={slice.color} />
               ))}
             </Pie>
-            <Tooltip {...CHART_TOOLTIP_PROPS} formatter={tooltipFormatter} />
+            <Tooltip {...CHART_TOOLTIP_PROPS} content={TooltipBoxWithoutLiveRegion} formatter={tooltipFormatter} />
           </PieChart>
         </ResponsiveContainer>
       </div>

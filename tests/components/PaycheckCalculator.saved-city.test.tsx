@@ -176,3 +176,19 @@ describe('PaycheckCalculator — the city waits for a complete state', () => {
     expect(within(cityTaxRow()).getByText('(no local tax modeled here)')).toBeInTheDocument();
   });
 });
+
+describe('PaycheckCalculator — the locality select keeps its words clear of its arrow (v1.8.0 app-r8 B4)', () => {
+  beforeEach(() => prime());
+
+  it('in a state with no localities, "— No localities listed —" may wrap inside the box instead of being clipped at the arrow, and the box keeps its size', async () => {
+    renderPage();
+    await screen.findByTestId('paycheck-calc-takehome');
+    fireEvent.change(stateInput(), { target: { value: 'NJ' } });
+    const trigger = cityTrigger();
+    expect(trigger).toHaveTextContent(/^— No localities listed —$/);
+    expect(trigger).not.toHaveClass('whitespace-nowrap');
+    expect(trigger).not.toHaveClass('[&>span]:line-clamp-1');
+    expect(trigger).toHaveClass('whitespace-normal', 'text-balance', 'text-left', '[&>span]:line-clamp-2');
+    expect(trigger).toHaveClass('h-9', 'w-full');
+  });
+});

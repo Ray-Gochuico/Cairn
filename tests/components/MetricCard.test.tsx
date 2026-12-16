@@ -85,6 +85,26 @@ describe('MetricCard text overflow', () => {
     expect(screen.queryByRole('link')).toBeNull();
   });
 
+  it('a subtitle stays on one line, cut with an ellipsis, unless the card asks for it to wrap (v1.8.0 app-r8 B8)', () => {
+    const { rerender } = render(
+      <MemoryRouter>
+        <MetricCard label="Total Debt" value="$1" subtitle="Across 2 loans" />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('Across 2 loans')).toHaveClass('truncate');
+    expect(screen.getByText('Across 2 loans')).toHaveAttribute('title', 'Across 2 loans');
+
+    rerender(
+      <MemoryRouter>
+        <MetricCard label="Gross minus spending" value="$1" subtitle="Not take-home surplus — taxes aren't deducted" subtitleWraps />
+      </MemoryRouter>,
+    );
+    const note = screen.getByText("Not take-home surplus — taxes aren't deducted");
+    expect(note).not.toHaveClass('truncate');
+    expect(note).toHaveClass('break-words');
+    expect(note).toHaveAttribute('title', "Not take-home surplus — taxes aren't deducted");
+  });
+
   it('renders the full value text and drops the now-pointless title mirror (W10 design)', () => {
     render(
       <MemoryRouter>

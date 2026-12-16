@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useEffect } from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { AppDisclaimerGate } from '@/legal/AppDisclaimerGate';
 import { useHouseholdStore } from '@/stores/household-store';
@@ -435,5 +435,77 @@ describe('A-7(1): the fail-closed re-prompt says why the disclaimer is back', ()
     for (const [id, d] of bumped) {
       expect((d as { diffFromPrevious?: string }).diffFromPrevious, id).toBeTruthy();
     }
+  });
+});
+
+describe('each screen of the disclaimer gate holds its content in one main area (v1.8.0 app-r8 B2)', () => {
+  beforeEach(() => {
+    useHouseholdStore.setState({
+      household: makeHousehold(),
+      isLoading: false,
+      error: null,
+      load: vi.fn().mockResolvedValue(undefined),
+    } as any);
+    useAcceptancesStore.setState({
+      acceptedVersions: {},
+      status: 'ready',
+      isLoading: false,
+      error: null,
+      load: vi.fn().mockResolvedValue(undefined),
+    } as any);
+  });
+
+  it('the version-bump re-prompt: its dialog sits inside the one main area', () => {
+    seedAcceptances({ app_wide: '1.4' });
+    renderGate();
+    const mains = screen.getAllByRole('main');
+    expect(mains).toHaveLength(1);
+    expect(within(mains[0]).getByRole('dialog', { name: DISCLOSURES.app_wide.title })).toBeInTheDocument();
+    expect(within(mains[0]).getByRole('button', { name: /accept and continue/i })).toBeInTheDocument();
+  });
+
+  it('the fail-closed re-prompt after a failed acceptances read: its dialog sits inside the one main area', () => {
+    useAcceptancesStore.setState({
+      acceptedVersions: {},
+      status: 'error',
+      isLoading: false,
+      error: 'x',
+      load: vi.fn().mockResolvedValue(undefined),
+    } as any);
+    renderGate();
+    const mains = screen.getAllByRole('main');
+    expect(mains).toHaveLength(1);
+    const dialog = within(mains[0]).getByRole('dialog', { name: DISCLOSURES.app_wide.title });
+    expect(within(dialog).getByTestId('disclosure-modal-orientation')).toBeInTheDocument();
+  });
+
+  it('the fail-closed screen after a failed household load: its heading, words and Reload sit inside the one main area', () => {
+    useHouseholdStore.setState({
+      household: null,
+      isLoading: false,
+      error: 'household projection read failed',
+      load: vi.fn().mockResolvedValue(undefined),
+    } as any);
+    renderGate();
+    const mains = screen.getAllByRole('main');
+    expect(mains).toHaveLength(1);
+    expect(within(mains[0]).getByRole('heading', { name: 'We couldn’t verify your settings' })).toBeInTheDocument();
+    expect(within(mains[0]).getByText(/Your data is safe/)).toBeInTheDocument();
+    expect(within(mains[0]).getByRole('button', { name: 'Reload' })).toBeInTheDocument();
+  });
+
+  it('the first read of the acceptances: its Loading… line sits inside the one main area', () => {
+    useAcceptancesStore.setState({
+      acceptedVersions: {},
+      status: 'loading',
+      isLoading: true,
+      error: null,
+      load: vi.fn(() => new Promise<void>(() => {})),
+    } as any);
+    renderGate();
+    const mains = screen.getAllByRole('main');
+    expect(mains).toHaveLength(1);
+    expect(within(mains[0]).getByText('Loading…')).toBeInTheDocument();
+    expect(screen.queryByTestId('app-child')).toBeNull();
   });
 });

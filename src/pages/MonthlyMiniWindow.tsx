@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useLoadGate } from '@/lib/use-load-gate';
 import { useLocalToday } from '@/lib/use-local-today';
@@ -24,6 +25,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { PageContainer } from '@/components/layout/PageContainer';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/format';
+import { cn } from '@/lib/utils';
 import type {
   Account,
   AccountSnapshot,
@@ -1071,19 +1073,19 @@ export default function MonthlyMiniWindow() {
         <>
           {derivedCards.length > 0 && (
             <section className="space-y-2">
-              <div className="flex flex-wrap items-end justify-between gap-2">
-                <SectionTitle
-                  title="Confirm last month's values"
-                  description="Review the auto-derived end-of-month total for each account. Edit if the derived number looks off."
-                />
-                {pendingDerived.length > 0 && (
-                  <Button size="sm" variant="outline" disabled={confirmingAll} onClick={confirmAll}>
-                    {confirmingAll
-                      ? 'Confirming…'
-                      : `Confirm all (${pendingDerived.length})`}
-                  </Button>
-                )}
-              </div>
+              <SectionTitle
+                title="Confirm last month's values"
+                description="Review the auto-derived end-of-month total for each account. Edit if the derived number looks off."
+                action={
+                  pendingDerived.length > 0 ? (
+                    <Button size="sm" variant="outline" disabled={confirmingAll} onClick={confirmAll}>
+                      {confirmingAll
+                        ? 'Confirming…'
+                        : `Confirm all (${pendingDerived.length})`}
+                    </Button>
+                  ) : undefined
+                }
+              />
               {/* Pre-mounted empty (Wave-5 a11y fix): mounting this <p> only
                   once confirmAllResult is set means the live region appears
                   already-filled, so the polite announcement never fires on
@@ -1212,14 +1214,21 @@ export default function MonthlyMiniWindow() {
 interface SectionTitleProps {
   title: string;
   description: string;
+  action?: ReactNode;
 }
 
-function SectionTitle({ title, description }: SectionTitleProps) {
+function SectionTitle({ title, description, action }: SectionTitleProps) {
   return (
     <Card className="bg-muted/30">
-      <CardHeader className="pb-3">
+      <CardHeader
+        className={cn(
+          'pb-3',
+          action && 'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5 space-y-0',
+        )}
+      >
         <CardTitle className="text-base">{title}</CardTitle>
-        <p className="text-sm text-muted-foreground">{description}</p>
+        <p className={cn('text-sm text-muted-foreground', action && 'col-span-2')}>{description}</p>
+        {action && <div className="col-start-2 row-start-1">{action}</div>}
       </CardHeader>
     </Card>
   );
