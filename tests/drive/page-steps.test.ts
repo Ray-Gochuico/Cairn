@@ -1034,6 +1034,42 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(failed(await step(session, `expect-no-text "${past}"`))).toMatch(new RegExp(`^"${past}" is still shown in the main area, <span> "${past}" after 1 s \\(at [^)]*\\); a person may still see it: ${why}\\.$`));
     }, 90_000);
 
+    it('is not sure of words past the content edge of a box whose overflow-clip-margin lies under a transform, a translate toward the viewer, a scale, a rotate, an offset-path, a zoom or an SVG drawing, and still measures it where a box is only moved', async () => {
+      const margin = 'overflow:clip;overflow-clip-margin:40px';
+      type Row = [string, string, string, number, number];
+      const unsure: Row[] = [
+        ['Alpha halved by a transform past the screen edge', 'transform:scale(0.5)', margin, 90, 70],
+        ['Bravo halved by the scale property past the screen edge', 'scale:0.5', margin, 90, 70],
+        ['Delta zoomed to half past the screen edge', 'zoom:0.5', margin, 90, 70],
+        ['Gamma doubled in the screen margin', 'transform:scale(2)', margin, 50, 150],
+        ['Kappa turned in the margin', 'rotate:2deg', margin, 60, 90],
+        ['Omega moved along a path in the margin', "offset-path:path('M 0 0 L 100 0')", margin, 60, 90],
+        ['Zeta brought nearer by a translate in the margin', 'perspective:500px;perspective-origin:0 0', `${margin};translate:0 0 100px`, 60, 120],
+      ];
+      const measured: Row[] = [
+        ['Sigma moved by a translation in the margin', 'transform:translate(20px, 0)', margin, 60, 90],
+        ['Tau at a scale of 1 and a rotate of 0 in the margin', 'scale:1;rotate:0deg', margin, 60, 90],
+      ];
+      const plain = 'Theta halved with no margin past the screen edge';
+      const drawn = 'Psi halved by its SVG drawing past the screen edge';
+      const row = ([words, around, clip, top, height]: Row) =>
+        `<div style="height:${height}px;position:relative"><div style="${around};transform-origin:0 0;width:600px"><div style="height:40px;font-size:16px;line-height:16px;${clip}"><span style="position:relative;top:${top}px;white-space:nowrap">${words}</span></div></div></div>`;
+      const svg = `<svg width="600" height="140" viewBox="0 0 1200 280" style="display:block"><foreignObject width="1200" height="280"><div style="height:40px;font-size:16px;line-height:16px;${margin}"><span style="position:relative;top:90px;white-space:nowrap">${drawn}</span></div></foreignObject></svg>`;
+      const rows: Row[] = [...unsure, ...measured, [plain, 'transform:scale(0.5)', 'overflow:clip', 90, 70]];
+      const session = await open(appShell(`<h1>Scaled margins</h1>${rows.map(row).join('')}${svg}`), { width: 1024, height: 1600 });
+      for (const text of [...unsure.map(([words]) => words), drawn]) {
+        const why = `it is past the content edge of <div> "${text}", whose overflow-clip-margin the driver does not measure under a transform, a zoom or an SVG drawing`;
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, <span> "${text}", but the driver cannot be sure a person sees it: ${why}.`);
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, <span> "${text}" after 1 s \\(at [^)]*\\); a person may still see it: ${why}\\.$`));
+      }
+      for (const [text] of measured) {
+        expect(passed(await step(session, `expect-text "${text}"`)), text).toBe(`found "${text}" in the main area, <span> "${text}"`);
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${text}" is still shown in the main area, <span> "${text}" after 1 s \\(at [^)]*\\)\\.$`));
+      }
+      expect(failed(await step(session, `expect-text "${plain}"`))).toBe(`"${plain}" is present in the main area, <span> "${plain}", but a person cannot see it: it is clipped away by <div> "${plain}".`);
+      expect(passed(await step(session, `expect-no-text "${plain}"`))).toBe(`"${plain}" is not shown in the whole page; it is present but not visible: it is clipped away by <div> "${plain}" (<span> "${plain}")`);
+    }, 90_000);
+
     it('does not read words in a box shown with display contents unless the step names a region inside it, as Limits says', async () => {
       const session = await open(appShell('<h1>Notes</h1><div style="display:contents"><section aria-label="Inner notes"><p>Words a contents box holds</p></section></div>'));
       expect(failed(await step(session, 'expect-text "Words a contents box holds"'))).toMatch(/^"Words a contents box holds" is not shown in the page outside the sidebar after 1 s \(at [^)]*\)\.$/);

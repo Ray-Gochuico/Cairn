@@ -1260,7 +1260,22 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     return { left: p.left + parseFloat(style.paddingLeft), top: p.top + parseFloat(style.paddingTop), right: p.right - parseFloat(style.paddingRight), bottom: p.bottom - parseFloat(style.paddingBottom) };
   };
   const CLIP_MARGIN = /^(?:(content-box|padding-box|border-box)\s*)?(?:(\d*\.?\d+(?:e[+-]?\d+)?)px)?$/;
-  const clipEdge = (el: Element): Box | 'unread' | null => {
+  const atLayoutSize = (el: Element): boolean => {
+    for (let a: Element | null = el; a !== null; a = a.parentElement) {
+      if (a instanceof SVGElement) return false;
+      const style = styleOf(a);
+      if (style.transform !== '' && style.transform !== 'none' && !/^matrix\(1, 0, 0, 1, [^,]+, [^,]+\)$/.test(style.transform)) return false;
+      if (style.translate !== '' && style.translate !== 'none' && parseFloat(style.translate.split(/\s+/)[2] ?? '0') !== 0) return false;
+      if (style.scale !== '' && style.scale !== 'none' && !style.scale.split(/\s+/).every((n) => Number(n) === 1)) return false;
+      if (style.rotate !== '' && style.rotate !== 'none' && parseFloat(style.rotate.split(/\s+/).pop() ?? '') !== 0) return false;
+      const path = style.getPropertyValue('offset-path');
+      if (path !== '' && path !== 'none') return false;
+      const zoom = style.getPropertyValue('zoom');
+      if (zoom !== '' && Number(zoom) !== 1) return false;
+    }
+    return true;
+  };
+  const clipEdge = (el: Element): Box | 'unread' | 'scaled' | null => {
     const style = styleOf(el);
     if (style.overflowX !== 'clip' || style.overflowY !== 'clip') return null;
     const value = style.getPropertyValue('overflow-clip-margin').trim();
@@ -1269,13 +1284,14 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     const named = match[1] ?? 'padding-box';
     const by = parseFloat(match[2] ?? '0');
     if (named === 'padding-box' && by === 0) return null;
+    if (!atLayoutSize(el)) return 'scaled';
     const r = el.getBoundingClientRect();
     const from = named === 'border-box' ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : named === 'content-box' ? contentBoxOf(el) : paddingBoxOf(el);
     return { left: from.left - by, top: from.top - by, right: from.right + by, bottom: from.bottom + by };
   };
   const measureOf = (el: Element): { width: number; height: number } => {
     const edge = clipEdge(el);
-    return edge === null || edge === 'unread' ? el.getBoundingClientRect() : { width: edge.right - edge.left, height: edge.bottom - edge.top };
+    return edge === null || typeof edge === 'string' ? el.getBoundingClientRect() : { width: edge.right - edge.left, height: edge.bottom - edge.top };
   };
   const readerBox = (el: Element) => {
     const r = measureOf(el);
@@ -1388,8 +1404,8 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (!clipsX && !clipsY) return { box, by: null, reader: false, area: null, scroller: false, ellipsis: false, unread: false };
     const r = el.getBoundingClientRect();
     const edge = clipEdge(el);
-    const inner: Box = edge === 'unread' ? contentBoxOf(el) : (edge ?? paddingBoxOf(el));
-    const unread = edge === 'unread' && narrowed(box, intersect(box, inner));
+    const inner: Box = typeof edge === 'string' ? contentBoxOf(el) : (edge ?? paddingBoxOf(el));
+    const unread = typeof edge === 'string' && narrowed(box, intersect(box, inner));
     const scrollsX = (style.overflowX === 'auto' || style.overflowX === 'scroll') && r.width > 2;
     const scrollsY = (style.overflowY === 'auto' || style.overflowY === 'scroll') && r.height > 2;
     const reach = mode === 'reach';
@@ -1918,7 +1934,10 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (sized.length === 0) return whole({ state: 'hidden', reason: 'it takes up no space' }, keys);
     let placed = place(sized);
     const unreadBy = placed.find((p) => p.reach.unread !== null)?.reach.unread ?? null;
-    if (unreadBy !== null) return whole({ state: 'unsure', reason: `it is past the content edge of ${describe(unreadBy)}, whose overflow-clip-margin the driver cannot read` }, keys);
+    if (unreadBy !== null) {
+      const unmeasured = clipEdge(unreadBy) === 'scaled' ? 'does not measure under a transform, a zoom or an SVG drawing' : 'cannot read';
+      return whole({ state: 'unsure', reason: `it is past the content edge of ${describe(unreadBy)}, whose overflow-clip-margin the driver ${unmeasured}` }, keys);
+    }
     if (placed.every((p) => p.kind === 'gone')) {
       const first = placed[0].reach;
       if (first.reader) return whole({ state: 'reader', reason: 'it is screen-reader-only text, clipped to a box too small to draw it' }, keys);
