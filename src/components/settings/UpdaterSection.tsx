@@ -170,8 +170,8 @@ export function UpdaterSection({
           setState((s) => (s.phase === 'installed' ? { phase: 'idle' } : s));
         }
       } catch {
-        // Browser-shim path or pre-Tauri context — leave the version
-        // null and the UI will show "—" instead of erroring.
+        // Unshimmed browser (the shim gives package.json's version):
+        // leave it null; the UI shows "—" instead of erroring.
         setCurrentVersion(null);
       }
     })();
