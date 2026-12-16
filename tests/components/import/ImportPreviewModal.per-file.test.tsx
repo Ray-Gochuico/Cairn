@@ -67,13 +67,13 @@ describe('CSV batch: each file starts with its own Flip signs and commit message
     const { user } = await queueTwo();
     await user.click(screen.getByRole('checkbox', { name: FLIP }));
     expect(screen.getByRole('checkbox', { name: FLIP })).toBeChecked();
-    expect(screen.getAllByLabelText('amount after sign flip')).toHaveLength(2);
+    expect(screen.getAllByText(/^amount after sign flip /)).toHaveLength(2);
     await user.click(screen.getByRole('button', { name: 'Skip this file' }));
     expect(await screen.findByText('BRAVO')).toBeInTheDocument();
     expect(screen.getByText(/File 2 of 2/)).toBeInTheDocument();
     // File 2 is majority negative too, so it offers Flip signs, unticked.
     expect(screen.getByRole('checkbox', { name: FLIP })).not.toBeChecked();
-    expect(screen.queryAllByLabelText('amount after sign flip')).toHaveLength(0);
+    expect(screen.queryAllByText(/^amount after sign flip /)).toHaveLength(0);
   });
 
   it("file 1's failed commit message does not show on file 2", async () => {
