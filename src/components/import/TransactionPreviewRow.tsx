@@ -81,8 +81,9 @@ export const TransactionPreviewRow = memo(function TransactionPreviewRow({
             while FLIP is on, echo the resolved amount that will actually be
             committed so the table doesn't show -85.00 and write +85.00. */}
         {signFlipped && typeof row.resolved?.amount === 'number' && (
-          <div className="text-[10px] text-muted-foreground tabular-nums text-right" aria-label="amount after sign flip">
-            → {row.resolved.amount.toFixed(2)}
+          <div className="text-[10px] text-muted-foreground tabular-nums text-right">
+            <span className="sr-only">amount after sign flip {row.resolved.amount.toFixed(2)}</span>
+            <span aria-hidden="true">→ {row.resolved.amount.toFixed(2)}</span>
           </div>
         )}
       </td>

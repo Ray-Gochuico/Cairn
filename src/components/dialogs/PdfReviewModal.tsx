@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, type RefObject } from 'react';
 import {
   Dialog,
   EntryDialogContent,
@@ -33,6 +33,7 @@ interface PdfReviewModalProps {
    *  the X and Escape) until the promise it returns settles: the importer
    *  archives the PDF and moves its queue on there (v1.8.0 W4, PG-4). */
   onSaved: (insertedCount: number, fileBytes: Uint8Array) => void | Promise<void>;
+  returnFocusTo?: RefObject<HTMLElement | null>;
 }
 
 interface EditableRow {
@@ -78,6 +79,7 @@ export function PdfReviewModal({
   existing,
   onClose,
   onSaved,
+  returnFocusTo,
 }: PdfReviewModalProps) {
   // Store hooks — used for rendering option lists (reactive so selects stay current)
   const categories = useCategoriesStore((s) => s.categories);
@@ -93,6 +95,7 @@ export function PdfReviewModal({
   // fires no input event, so the dialog is told.
   const [rowsEdited, setRowsEdited] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savedRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   // One-shot row initialisation on mount. We await every store load so we read
@@ -208,6 +211,7 @@ export function PdfReviewModal({
   }
 
   const handleSave = async () => {
+    if (saving) return;
     setSaving(true);
     setError(null);
     let savedCount: number;
@@ -249,6 +253,7 @@ export function PdfReviewModal({
       setSaving(false);
       return;
     }
+    savedRef.current = true;
     // The rows are written. Stay locked until the caller is done with them
     // (the importer archives the PDF, then moves its queue on), so Save,
     // Cancel, the X and Escape cannot come back in between (PG-4).
@@ -294,6 +299,11 @@ export function PdfReviewModal({
         onEscapeKeyDown={(e) => {
           if (saving) e.preventDefault();
         }}
+        onCloseAutoFocus={(e) => {
+          if (!savedRef.current || document.activeElement !== document.body) return;
+          e.preventDefault();
+          returnFocusTo?.current?.focus();
+        }}
       >
         <DialogHeader className="px-6 py-4 border-b text-left">
           <DialogTitle>Review transactions</DialogTitle>
@@ -331,13 +341,14 @@ export function PdfReviewModal({
                   const isVehicle = row.categoryId != null &&
                     vehicleParent != null &&
                     categories.find((c) => c.id === row.categoryId)?.parentCategoryId === vehicleParent.id;
+                  const fade = row.isDuplicate ? ' opacity-60' : '';
 
                   return (
                     <tr
                       key={i}
-                      className={`border-b ${row.isDuplicate ? 'opacity-60' : ''}`}
+                      className="border-b"
                     >
-                      <td className="py-2 pr-3">
+                      <td className={`py-2 pr-3${fade}`}>
                         <input
                           type="checkbox"
                           aria-label={`Include ${row.merchant}`}
@@ -346,7 +357,7 @@ export function PdfReviewModal({
                           onChange={(e) => updateRow(i, { included: e.target.checked })}
                         />
                       </td>
-                      <td className="py-2 pr-3">
+                      <td className={`py-2 pr-3${fade}`}>
                         <input
                           type="date"
                           value={row.date}
@@ -362,7 +373,7 @@ export function PdfReviewModal({
                             type="text"
                             value={row.merchant}
                             aria-label={`Merchant name for row ${i + 1}`}
-                            className="border rounded px-1 py-0.5 text-xs w-36"
+                            className={`border rounded px-1 py-0.5 text-xs w-36 grow${fade}`}
                             disabled={saving}
                             onChange={(e) => updateRow(i, { merchant: e.target.value })}
                           />
@@ -373,7 +384,7 @@ export function PdfReviewModal({
                           )}
                         </div>
                       </td>
-                      <td className="py-2 pr-3">
+                      <td className={`py-2 pr-3${fade}`}>
                         <input
                           type="number"
                           step="0.01"
@@ -384,7 +395,7 @@ export function PdfReviewModal({
                           onChange={(e) => updateRow(i, { amount: Number(e.target.value) })}
                         />
                       </td>
-                      <td className="py-2 pr-3">
+                      <td className={`py-2 pr-3${fade}`}>
                         <div className="flex items-center gap-1">
                           <select
                             value={row.categoryId ?? ''}
@@ -478,7 +489,7 @@ export function PdfReviewModal({
                           </select>
                         )}
                       </td>
-                      <td className="py-2 pr-3">
+                      <td className={`py-2 pr-3${fade}`}>
                         <input
                           type="checkbox"
                           aria-label={`Reimbursable for ${row.merchant}`}
@@ -488,7 +499,7 @@ export function PdfReviewModal({
                         />
                       </td>
                       {persons.length === 2 && (
-                        <td className="py-2 pr-3">
+                        <td className={`py-2 pr-3${fade}`}>
                           <select
                             value={row.personId ?? ''}
                             aria-label={`Person for ${row.merchant}`}
@@ -549,7 +560,9 @@ export function PdfReviewModal({
             <Button
               type="button"
               onClick={handleSave}
-              disabled={saving || includedCount === 0}
+              disabled={!saving && includedCount === 0}
+              aria-disabled={saving || undefined}
+              className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
             >
               {saving ? 'Saving…' : 'Save'}
             </Button>

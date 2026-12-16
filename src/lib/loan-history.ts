@@ -23,13 +23,15 @@ import { localTodayISO } from '@/lib/dates';
  *  - QUARTER → last day of the quarter
  *  - YEAR    → Dec 31 of that year
  *
- * Anchor: the most recent bucketEnd ≤ `todayISO` carries `loan.currentBalance`.
- * The back-walk produces earlier-bucket balances by stepping backward one
- * compounding step per calendar-month boundary crossed between adjacent bucket
- * ends. WEEK/DAY pairs that stay within the same calendar month produce 0 steps
- * (balance held flat); pairs that straddle a month boundary produce exactly 1
- * step — matching the rate of coarser granularities. Future buckets (after the
- * anchor) are held flat at `currentBalance` — no forward projection.
+ * Anchor: `loan.currentBalance` is the balance on `todayISO`, so every bucket is
+ * the balance on its own bucketEnd. Buckets ending on or after today are held
+ * flat at `currentBalance` — no forward projection. The back-walk produces each
+ * earlier bucket's balance by stepping backward from today one compounding step
+ * per calendar-month boundary crossed between it and the next later bucket end
+ * (today itself for the last bucket before today). WEEK/DAY pairs that stay
+ * within the same calendar month produce 0 steps (balance held flat); pairs
+ * that straddle a month boundary produce exactly 1 step — matching the rate of
+ * coarser granularities.
  *
  * `todayISO` defaults to the LOCAL calendar day (v1.8.0 A-2′; it read the UTC
  * day before) and can be injected for testing or deterministic rendering.
@@ -55,36 +57,29 @@ export function loanBalanceHistory(
   }
 
   const today = todayISO;
-  const anchorIdx = findAnchor(buckets, today);
+  const lastPastIdx = findLastBefore(buckets, today);
   const monthlyRate = loan.interestRate / 12;
   const pmt = loan.monthlyPayment;
   const originalCap = loan.originalAmount + 1; // $1 rounding tolerance
 
   const out: Array<{ bucketEnd: string; balance: number }> = new Array(buckets.length);
 
-  // Future buckets (after the anchor, or all buckets if anchor is before-window):
+  // Buckets ending on or after today (all buckets if none ends before today):
   // hold flat at currentBalance — v1 doesn't project forward.
-  const futureStart = anchorIdx < 0 ? 0 : anchorIdx + 1;
-  for (let i = futureStart; i < buckets.length; i++) {
+  for (let i = lastPastIdx + 1; i < buckets.length; i++) {
     out[i] = { bucketEnd: buckets[i], balance: loan.currentBalance };
   }
 
-  // If the entire window is in the future of "today", we're done.
-  if (anchorIdx < 0) return out;
-
-  // Anchor bucket gets currentBalance verbatim.
+  // Walk backward from today bucket-by-bucket, compounding the amortization
+  // step `monthsBetweenBuckets` times between each adjacent pair.
   let bal = loan.currentBalance;
-  out[anchorIdx] = { bucketEnd: buckets[anchorIdx], balance: bal };
-
-  // Walk backward bucket-by-bucket, compounding the amortization step
-  // `monthsBetweenBuckets` times between each adjacent pair.
   let stoppedAtOrigination = false;
-  for (let i = anchorIdx - 1; i >= 0; i--) {
+  for (let i = lastPastIdx; i >= 0; i--) {
     if (stoppedAtOrigination) {
       out[i] = { bucketEnd: buckets[i], balance: 0 };
       continue;
     }
-    const months = monthsBetweenBuckets(buckets[i + 1], buckets[i]);
+    const months = monthsBetweenBuckets(i === lastPastIdx ? today : buckets[i + 1], buckets[i]);
     for (let m = 0; m < months; m++) {
       const interest = bal * monthlyRate;
       const principal = pmt - interest;
@@ -184,12 +179,12 @@ function enumerateBucketEnds(fromISO: string, toISO: string, g: Granularity): st
 }
 
 /**
- * Index of the largest bucket whose bucketEnd ≤ today. Returns -1 if every
- * bucket is in the future of today.
+ * Index of the largest bucket whose bucketEnd < today. Returns -1 if every
+ * bucket ends on or after today.
  */
-function findAnchor(buckets: string[], today: string): number {
+function findLastBefore(buckets: string[], today: string): number {
   for (let i = buckets.length - 1; i >= 0; i--) {
-    if (buckets[i] <= today) return i;
+    if (buckets[i] < today) return i;
   }
   return -1;
 }
