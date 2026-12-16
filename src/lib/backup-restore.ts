@@ -48,10 +48,10 @@ export { isTauriRuntime } from './tauri-runtime';
 
 // Path joining uses `join()` from `@tauri-apps/api/path` (platform-correct
 // separators — `\` on Windows). It is ASYNC (a Tauri IPC call), so every
-// joiner below awaits it. Like the `appConfigDir` import above, the package is
-// NOT browser-shimmed: `join` may only be CALLED inside the Tauri runtime.
-// That holds today — the Data UI gates these helpers behind `isTauriRuntime()`
-// and the boot-error screen wraps its call in a try/catch.
+// joiner below awaits it. The browser shim's `join` joins; its `appConfigDir`
+// returns a stand-in folder (one warning). The Data UI gates these helpers
+// behind `isTauriRuntime()`, and the boot-error screen wraps its call in a
+// try/catch: in an unshimmed browser it throws.
 
 /** Two-digit zero-pad. */
 function pad2(n: number): string {

@@ -30,9 +30,9 @@ const DEVICE_ENCRYPTION_DOCS_URL =
  * This is the user-facing complement to the Security Wave-5 review's
  * Finding #1 (FileVault advisory). Windows copy: distribution plan A3.
  *
- * The path lookup wraps `appDataDir()` in a try/catch because the
- * `@tauri-apps/api/path` package is NOT browser-shimmed — in a dev
- * browser preview it would throw. Same pattern as UpdaterSection.tsx's
+ * The path lookup wraps `appDataDir()` in a try/catch: the browser
+ * shim returns a stand-in folder (one warning); in an unshimmed
+ * browser it throws. Same pattern as UpdaterSection.tsx's
  * `getVersion()` boot — fall back to a known-good placeholder string
  * so the section still renders cleanly.
  *
@@ -62,8 +62,8 @@ export function PrivacySection() {
         const resolved = await appDataDir();
         if (resolved) setDataPath(resolved);
       } catch {
-        // Browser-shim / pre-Tauri — keep the default human-readable
-        // path. No spinner: this is informational, not actionable.
+        // Unshimmed browser: keep the default human-readable path.
+        // No spinner: this is informational, not actionable.
       }
     })();
   }, []);

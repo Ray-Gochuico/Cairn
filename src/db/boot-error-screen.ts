@@ -154,7 +154,7 @@ function makeRevealButton(): HTMLButtonElement {
         try {
           if (mod !== null) where = await mod.backupsDirPath();
         } catch {
-          // The path API is unavailable too (the browser shim): reason only.
+          // The path API is unavailable too (an unshimmed browser): reason only.
         }
         failure?.remove();
         failure = document.createElement('div');
