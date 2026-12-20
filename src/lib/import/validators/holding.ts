@@ -1,5 +1,6 @@
 // src/lib/import/validators/holding.ts
 import type { Holding } from '@/types/schema';
+import { carriedFields, HOLDING_CSV_FIELDS, templateHeader } from '@/lib/import/csv-fields';
 import type {
   CellError,
   PreviewRow,
@@ -107,24 +108,29 @@ export function validateHoldingRow(
     costBasis,
   };
 
+  const existing = ctx.existingHoldingConflicts?.get(`${accountId}::${ticker}`);
   let status: PreviewRow['status'] = 'new';
   let existingId: number | undefined;
   if (errors.length > 0) {
     status = 'error';
-  } else if (ctx.existingHoldingConflicts) {
-    const existing = ctx.existingHoldingConflicts.get(`${accountId}::${ticker}`);
-    if (existing) {
-      status = 'update';
-      existingId = existing.id;
-    }
+  } else if (existing) {
+    status = 'update';
+    existingId = existing.id;
   }
 
-  return { rowId, raw, resolved, status, errors, existingId };
+  return {
+    rowId,
+    raw,
+    resolved: existing ? { ...existing, ...carriedFields(HOLDING_CSV_FIELDS, { raw, resolved }) } : resolved,
+    status,
+    errors,
+    existingId,
+  };
 }
 
 export function holdingTemplateCsv(): string {
   return [
-    'account_name,ticker,share_count,cost_basis_per_share,target_allocation_pct',
+    templateHeader(HOLDING_CSV_FIELDS),
     'Brokerage,AAPL,10,150.00,0.05',
     'Brokerage,VTI,250,200.00,0.40',
   ].join('\n');

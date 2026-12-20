@@ -5,7 +5,7 @@ import { PropertiesRepo } from '@/domain/properties';
 import { AssetValueSnapshotsRepo } from '@/domain/asset-value-snapshots';
 import { commitPropertyImport } from '@/lib/import/commit/property';
 import type { PropertyResolved } from '@/lib/import/validators/property';
-import type { PreviewRow } from '@/lib/import/types';
+import type { PreviewRow, RawRow } from '@/lib/import/types';
 import { PropertyType } from '@/types/enums';
 
 const TODAY_ISO = '2026-07-07'; // injected import-run date — keeps this suite clock-free
@@ -30,9 +30,14 @@ function makeRow(
   status: PreviewRow['status'],
   resolved: PropertyResolved,
   existingId?: number,
+  raw: RawRow = {},
 ): PreviewRow<PropertyResolved> {
-  return { rowId, raw: {}, resolved, status, errors: [], existingId };
+  return { rowId, raw, resolved, status, errors: [], existingId };
 }
+
+const main = (value: string): RawRow => ({
+  name: 'Main', type: PropertyType.PRIMARY_RESIDENCE, current_estimated_value: value,
+});
 
 describe('commitPropertyImport', () => {
   let db: SqliteAdapter;
@@ -69,7 +74,7 @@ describe('commitPropertyImport', () => {
     const next = baseResolved('Main');
     next.currentEstimatedValue = 800000;
     const res = await commitPropertyImport(
-      [makeRow(0, 'update', next, id)],
+      [makeRow(0, 'update', next, id, main('800000'))],
       deps(),
     );
     expect(res.updated).toBe(1);
@@ -91,7 +96,7 @@ describe('commitPropertyImport', () => {
       const existingId = await repo.create(base);
       const next = baseResolved('Main');
       next.currentEstimatedValue = 800000;
-      await commitPropertyImport([makeRow(0, 'update', next, existingId)], deps());
+      await commitPropertyImport([makeRow(0, 'update', next, existingId, main('800000'))], deps());
       const snaps = await snapshotRows(existingId);
       expect(snaps).toEqual([{ snapshot_date: TODAY_ISO, value: 800000 }]);
     });
@@ -102,7 +107,7 @@ describe('commitPropertyImport', () => {
       const existingId = await repo.create(base);
       const next = baseResolved('Main');
       next.currentEstimatedValue = 700000;
-      await commitPropertyImport([makeRow(0, 'update', next, existingId)], deps());
+      await commitPropertyImport([makeRow(0, 'update', next, existingId, main('700000'))], deps());
       expect(await snapshotRows(existingId)).toHaveLength(0);
     });
 
@@ -122,10 +127,10 @@ describe('commitPropertyImport', () => {
       const existingId = await repo.create(base);
       const first = baseResolved('Main');
       first.currentEstimatedValue = 750000;
-      await commitPropertyImport([makeRow(0, 'update', first, existingId)], deps());
+      await commitPropertyImport([makeRow(0, 'update', first, existingId, main('750000'))], deps());
       const second = baseResolved('Main');
       second.currentEstimatedValue = 775000;
-      await commitPropertyImport([makeRow(0, 'update', second, existingId)], deps());
+      await commitPropertyImport([makeRow(0, 'update', second, existingId, main('775000'))], deps());
       const snaps = await snapshotRows(existingId);
       expect(snaps).toEqual([{ snapshot_date: TODAY_ISO, value: 775000 }]);
     });
@@ -145,7 +150,10 @@ describe('commitPropertyImport', () => {
     const d = deps();
     const batchSpy = vi.spyOn(d.db, 'executeBatch');
     const res = await commitPropertyImport(
-      [makeRow(0, 'update', first, existingId), makeRow(1, 'update', second, existingId)],
+      [
+        makeRow(0, 'update', first, existingId, main('510000')),
+        makeRow(1, 'update', second, existingId, main('520000')),
+      ],
       d,
     );
     expect(res.updated).toBe(1);

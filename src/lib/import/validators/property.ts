@@ -1,6 +1,7 @@
 // src/lib/import/validators/property.ts
 import { PropertyType } from '@/types/enums';
 import type { Property } from '@/types/schema';
+import { carriedFields, PROPERTY_CSV_FIELDS, templateHeader } from '@/lib/import/csv-fields';
 import type {
   CellError,
   PreviewRow,
@@ -132,24 +133,29 @@ export function validatePropertyRow(
     excludedFromNetWorth,
   };
 
+  const existing = ctx.existingPropertyConflicts?.get(name.toLowerCase());
   let status: PreviewRow['status'] = 'new';
   let existingId: number | undefined;
   if (errors.length > 0) {
     status = 'error';
-  } else if (ctx.existingPropertyConflicts) {
-    const existing = ctx.existingPropertyConflicts.get(name.toLowerCase());
-    if (existing) {
-      status = 'update';
-      existingId = existing.id;
-    }
+  } else if (existing) {
+    status = 'update';
+    existingId = existing.id;
   }
 
-  return { rowId, raw, resolved, status, errors, existingId };
+  return {
+    rowId,
+    raw,
+    resolved: existing ? { ...existing, ...carriedFields(PROPERTY_CSV_FIELDS, { raw, resolved }) } : resolved,
+    status,
+    errors,
+    existingId,
+  };
 }
 
 export function propertyTemplateCsv(): string {
   return [
-    'name,type,current_estimated_value,address,purchase_date,purchase_price,owner_person_name,excluded_from_net_worth',
+    templateHeader(PROPERTY_CSV_FIELDS),
     `Main Residence,${PropertyType.PRIMARY_RESIDENCE},750000,"123 Main St, Anytown",2020-06-01,650000,Alice,false`,
     `Cabin,${PropertyType.VACATION_HOME},250000,,2022-04-15,225000,Alice,false`,
   ].join('\n');

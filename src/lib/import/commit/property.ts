@@ -2,6 +2,7 @@
 import type { BatchStatement, Database } from '@/db/db';
 import type { PropertiesRepo } from '@/domain/properties';
 import type { AssetValueSnapshotsRepo } from '@/domain/asset-value-snapshots';
+import { carriedFields, PROPERTY_CSV_FIELDS } from '@/lib/import/csv-fields';
 import type { CommitResult, PreviewRow } from '@/lib/import/types';
 import type { PropertyResolved } from '@/lib/import/validators/property';
 
@@ -46,8 +47,7 @@ export async function commitPropertyImport(
   // rows resolve to the SAME existingId and each minted an update + a
   // same-date snapshot upsert against the same pre-import `before` (reads run
   // at collection time). Collapse to ONE update per existing entity — the
-  // LAST row in the file wins, matching what sequential application would
-  // have left behind.
+  // LAST row in the file wins.
   const lastRowByExistingId = new Map<number, (typeof rows)[number]>();
   for (const row of rows) {
     if (row.status === 'update' && row.existingId != null) {
@@ -64,7 +64,8 @@ export async function commitPropertyImport(
     const payload = { ...row.resolved, householdId: deps.householdId };
     if (row.status === 'update' && row.existingId != null) {
       if (lastRowByExistingId.get(row.existingId) !== row) continue; // dupe: only the last row commits
-      statements.push(await deps.properties.buildUpdateStatement(row.existingId, payload));
+      const patch = { ...carriedFields(PROPERTY_CSV_FIELDS, row), householdId: deps.householdId };
+      statements.push(await deps.properties.buildUpdateStatement(row.existingId, patch));
       // Wave-7 W2: mirror the properties-store estimate→snapshot seam. A CSV
       // value CHANGE is a value observation exactly like a form edit — the
       // store's update() records it as a today-dated snapshot, so the import

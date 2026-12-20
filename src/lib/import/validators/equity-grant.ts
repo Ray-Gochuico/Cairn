@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import type { EquityGrant } from '@/types/schema';
 import { GrantType } from '@/types/enums';
+import { carriedFields, EQUITY_GRANT_CSV_FIELDS, templateHeader } from '@/lib/import/csv-fields';
 import type {
   CellError,
   PreviewRow,
@@ -203,19 +204,24 @@ export function validateEquityGrantRow(
     companyTotalDebt,
   };
 
+  const existing = ctx.existingEquityGrantConflicts?.get(name.toLowerCase());
   let status: PreviewRow['status'] = 'new';
   let existingId: number | undefined;
   if (errors.length > 0) {
     status = 'error';
-  } else if (ctx.existingEquityGrantConflicts) {
-    const existing = ctx.existingEquityGrantConflicts.get(name.toLowerCase());
-    if (existing) {
-      status = 'update';
-      existingId = existing.id;
-    }
+  } else if (existing) {
+    status = 'update';
+    existingId = existing.id;
   }
 
-  return { rowId, raw, resolved, status, errors, existingId };
+  return {
+    rowId,
+    raw,
+    resolved: existing ? { ...existing, ...carriedFields(EQUITY_GRANT_CSV_FIELDS, { raw, resolved }) } : resolved,
+    status,
+    errors,
+    existingId,
+  };
 }
 
 export function equityGrantTemplateCsv(): string {
@@ -224,7 +230,7 @@ export function equityGrantTemplateCsv(): string {
     { date: '2029-01-01', cumulativePct: 1.0 },
   ]);
   return [
-    'name,company_name,owner_person_name,grant_date,strike_price,total_shares,current_fmv,grant_type,vesting_schedule_json,company_valuation,company_outstanding_shares,company_total_debt',
+    templateHeader(EQUITY_GRANT_CSV_FIELDS),
     `Series B RSUs,Startup Inc,Alice,2025-01-01,0,1000,10,RSU,"${vesting.replace(/"/g, '""')}",,,`,
   ].join('\n');
 }

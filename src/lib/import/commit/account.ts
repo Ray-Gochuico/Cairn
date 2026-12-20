@@ -1,6 +1,7 @@
 // src/lib/import/commit/account.ts
 import type { BatchStatement, Database } from '@/db/db';
 import type { AccountsRepo } from '@/domain/accounts';
+import { carriedFields, ACCOUNT_CSV_FIELDS } from '@/lib/import/csv-fields';
 import type { CommitResult, PreviewRow } from '@/lib/import/types';
 import type { AccountResolved } from '@/lib/import/validators/account';
 
@@ -50,7 +51,8 @@ export async function commitAccountImport(
     }
     const payload = { ...row.resolved, householdId: deps.householdId };
     if (row.status === 'update' && row.existingId != null) {
-      statements.push(await deps.accounts.buildUpdateStatement(row.existingId, payload));
+      const patch = { ...carriedFields(ACCOUNT_CSV_FIELDS, row), householdId: deps.householdId };
+      statements.push(await deps.accounts.buildUpdateStatement(row.existingId, patch));
       updated += 1;
     } else if (row.status === 'new') {
       statements.push(deps.accounts.buildCreateStatement(payload));

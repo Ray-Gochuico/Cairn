@@ -5,7 +5,7 @@ import { VehiclesRepo } from '@/domain/vehicles';
 import { AssetValueSnapshotsRepo } from '@/domain/asset-value-snapshots';
 import { commitVehicleImport } from '@/lib/import/commit/vehicle';
 import type { VehicleResolved } from '@/lib/import/validators/vehicle';
-import type { PreviewRow } from '@/lib/import/types';
+import type { PreviewRow, RawRow } from '@/lib/import/types';
 
 const TODAY_ISO = '2026-07-07'; // injected import-run date — keeps this suite clock-free
 
@@ -30,9 +30,12 @@ function makeRow(
   status: PreviewRow['status'],
   resolved: VehicleResolved,
   existingId?: number,
+  raw: RawRow = {},
 ): PreviewRow<VehicleResolved> {
-  return { rowId, raw: {}, resolved, status, errors: [], existingId };
+  return { rowId, raw, resolved, status, errors: [], existingId };
 }
+
+const daily = (value: string): RawRow => ({ name: 'Daily', current_estimated_value: value });
 
 describe('commitVehicleImport', () => {
   let db: SqliteAdapter;
@@ -69,7 +72,7 @@ describe('commitVehicleImport', () => {
     const next = baseResolved('Daily');
     next.currentEstimatedValue = 12000;
     const res = await commitVehicleImport(
-      [makeRow(0, 'update', next, id)],
+      [makeRow(0, 'update', next, id, daily('12000'))],
       deps(),
     );
     expect(res.updated).toBe(1);
@@ -91,7 +94,7 @@ describe('commitVehicleImport', () => {
       const existingId = await repo.create(base);
       const next = baseResolved('Daily');
       next.currentEstimatedValue = 18500;
-      await commitVehicleImport([makeRow(0, 'update', next, existingId)], deps());
+      await commitVehicleImport([makeRow(0, 'update', next, existingId, daily('18500'))], deps());
       const snaps = await snapshotRows(existingId);
       expect(snaps).toEqual([{ snapshot_date: TODAY_ISO, value: 18500 }]);
     });
@@ -102,7 +105,7 @@ describe('commitVehicleImport', () => {
       const existingId = await repo.create(base);
       const next = baseResolved('Daily');
       next.currentEstimatedValue = 20000;
-      await commitVehicleImport([makeRow(0, 'update', next, existingId)], deps());
+      await commitVehicleImport([makeRow(0, 'update', next, existingId, daily('20000'))], deps());
       expect(await snapshotRows(existingId)).toHaveLength(0);
     });
 
@@ -122,10 +125,10 @@ describe('commitVehicleImport', () => {
       const existingId = await repo.create(base);
       const first = baseResolved('Daily');
       first.currentEstimatedValue = 19000;
-      await commitVehicleImport([makeRow(0, 'update', first, existingId)], deps());
+      await commitVehicleImport([makeRow(0, 'update', first, existingId, daily('19000'))], deps());
       const second = baseResolved('Daily');
       second.currentEstimatedValue = 18250;
-      await commitVehicleImport([makeRow(0, 'update', second, existingId)], deps());
+      await commitVehicleImport([makeRow(0, 'update', second, existingId, daily('18250'))], deps());
       const snaps = await snapshotRows(existingId);
       expect(snaps).toEqual([{ snapshot_date: TODAY_ISO, value: 18250 }]);
     });
@@ -142,7 +145,10 @@ describe('commitVehicleImport', () => {
     const d = deps();
     const batchSpy = vi.spyOn(d.db, 'executeBatch');
     const res = await commitVehicleImport(
-      [makeRow(0, 'update', first, existingId), makeRow(1, 'update', second, existingId)],
+      [
+        makeRow(0, 'update', first, existingId, daily('28000')),
+        makeRow(1, 'update', second, existingId, daily('27000')),
+      ],
       d,
     );
     expect(res.updated).toBe(1);

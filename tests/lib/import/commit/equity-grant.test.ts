@@ -5,15 +5,16 @@ import { EquityGrantsRepo } from '@/domain/equity-grants';
 import { PersonsRepo } from '@/domain/persons';
 import { commitEquityGrantImport } from '@/lib/import/commit/equity-grant';
 import type { EquityGrantResolved } from '@/lib/import/validators/equity-grant';
-import type { PreviewRow } from '@/lib/import/types';
+import type { PreviewRow, RawRow } from '@/lib/import/types';
 
 function makeRow(
   rowId: number,
   status: PreviewRow['status'],
   resolved: EquityGrantResolved,
   existingId?: number,
+  raw: RawRow = {},
 ): PreviewRow<EquityGrantResolved> {
-  return { rowId, raw: {}, resolved, status, errors: [], existingId };
+  return { rowId, raw, resolved, status, errors: [], existingId };
 }
 
 describe('commitEquityGrantImport', () => {
@@ -93,7 +94,11 @@ describe('commitEquityGrantImport', () => {
     const next = baseResolved('Series B');
     next.totalShares = 2000;
     const res = await commitEquityGrantImport(
-      [makeRow(0, 'update', next, id)],
+      [makeRow(0, 'update', next, id, {
+        name: 'Series B', company_name: 'Startup Inc', owner_person_name: 'Alice',
+        grant_date: '2025-01-01', strike_price: '0', total_shares: '2000', current_fmv: '10',
+        vesting_schedule_json: JSON.stringify(next.vestingSchedule),
+      })],
       { db, equityGrants: grantsRepo, householdId: 1 },
     );
     expect(res.updated).toBe(1);

@@ -4,7 +4,7 @@ import { loadAllMigrations, runMigrations } from '@/db/migrations';
 import { AccountsRepo } from '@/domain/accounts';
 import { commitAccountImport } from '@/lib/import/commit/account';
 import type { AccountResolved } from '@/lib/import/validators/account';
-import type { PreviewRow } from '@/lib/import/types';
+import type { PreviewRow, RawRow } from '@/lib/import/types';
 import { AccountType } from '@/types/enums';
 
 function baseResolved(name: string, type: AccountType = AccountType.ACCOUNT_CASH): AccountResolved {
@@ -35,8 +35,9 @@ function makeRow(
   status: PreviewRow['status'],
   resolved: AccountResolved,
   existingId?: number,
+  raw: RawRow = {},
 ): PreviewRow<AccountResolved> {
-  return { rowId, raw: {}, resolved, status, errors: [], existingId };
+  return { rowId, raw, resolved, status, errors: [], existingId };
 }
 
 describe('commitAccountImport', () => {
@@ -73,7 +74,9 @@ describe('commitAccountImport', () => {
     const updated = baseResolved('Chase Checking');
     updated.institution = 'Chase';
     const result = await commitAccountImport(
-      [makeRow(0, 'update', updated, id)],
+      [makeRow(0, 'update', updated, id, {
+        name: 'Chase Checking', type: AccountType.ACCOUNT_CASH, institution: 'Chase',
+      })],
       { db, accounts: repo, householdId: 1 },
     );
     expect(result.updated).toBe(1);

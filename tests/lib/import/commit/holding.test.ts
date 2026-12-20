@@ -5,7 +5,7 @@ import { AccountsRepo } from '@/domain/accounts';
 import { HoldingsRepo } from '@/domain/holdings';
 import { commitHoldingImport } from '@/lib/import/commit/holding';
 import type { HoldingResolved } from '@/lib/import/validators/holding';
-import type { PreviewRow } from '@/lib/import/types';
+import type { PreviewRow, RawRow } from '@/lib/import/types';
 import { AccountType } from '@/types/enums';
 
 function makeRow(
@@ -13,8 +13,9 @@ function makeRow(
   status: PreviewRow['status'],
   resolved: HoldingResolved,
   existingId?: number,
+  raw: RawRow = {},
 ): PreviewRow<HoldingResolved> {
-  return { rowId, raw: {}, resolved, status, errors: [], existingId };
+  return { rowId, raw, resolved, status, errors: [], existingId };
 }
 
 describe('commitHoldingImport', () => {
@@ -70,7 +71,9 @@ describe('commitHoldingImport', () => {
   it('updates an existing holding on status=update', async () => {
     const id = await holdingsRepo.create({ accountId, ticker: 'AAPL', shareCount: 5, costBasis: null, targetAllocationPct: null });
     const res = await commitHoldingImport(
-      [makeRow(0, 'update', { accountId, ticker: 'AAPL', shareCount: 12, costBasis: 160, targetAllocationPct: null }, id)],
+      [makeRow(0, 'update', { accountId, ticker: 'AAPL', shareCount: 12, costBasis: 160, targetAllocationPct: null }, id, {
+        account_name: 'Brokerage', ticker: 'AAPL', share_count: '12', cost_basis_per_share: '160',
+      })],
       { db, holdings: holdingsRepo },
     );
     expect(res.updated).toBe(1);
@@ -115,7 +118,9 @@ describe('commitHoldingImport', () => {
     await expect(
       commitHoldingImport(
         [
-          makeRow(0, 'update', { accountId, ticker: 'AAPL', shareCount: 99, costBasis: 160, targetAllocationPct: null }, id),
+          makeRow(0, 'update', { accountId, ticker: 'AAPL', shareCount: 99, costBasis: 160, targetAllocationPct: null }, id, {
+            account_name: 'Brokerage', ticker: 'AAPL', share_count: '99', cost_basis_per_share: '160',
+          }),
           makeRow(1, 'new', { accountId: 999999, ticker: 'VTI', shareCount: 1, costBasis: null, targetAllocationPct: null }),
         ],
         { db, holdings: holdingsRepo },

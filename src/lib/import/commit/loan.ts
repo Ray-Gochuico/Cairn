@@ -1,6 +1,7 @@
 // src/lib/import/commit/loan.ts
 import type { BatchStatement, Database } from '@/db/db';
 import type { LoansRepo } from '@/domain/loans';
+import { carriedFields, LOAN_CSV_FIELDS } from '@/lib/import/csv-fields';
 import type { CommitResult, PreviewRow } from '@/lib/import/types';
 import type { LoanResolved } from '@/lib/import/validators/loan';
 
@@ -42,7 +43,8 @@ export async function commitLoanImport(
     }
     const payload = { ...row.resolved, householdId: deps.householdId };
     if (row.status === 'update' && row.existingId != null) {
-      statements.push(await deps.loans.buildUpdateStatement(row.existingId, payload));
+      const patch = { ...carriedFields(LOAN_CSV_FIELDS, row), householdId: deps.householdId };
+      statements.push(await deps.loans.buildUpdateStatement(row.existingId, patch));
       updated += 1;
     } else if (row.status === 'new') {
       statements.push(deps.loans.buildCreateStatement(payload));
