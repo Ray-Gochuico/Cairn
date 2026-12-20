@@ -13,8 +13,7 @@ import { stripComments } from '../../policy/source-walker';
  * `onboarding-explore.spec.ts` "exit" went flaky (failed attempt 1, passed on
  * retry; every functional assertion held).
  *
- * The shim cannot be instantiated under vitest (it needs the sql.js wasm and a
- * real IndexedDB), so this pins the fix structurally — the same shape as
+ * This pins the fix structurally — the same shape as
  * tests/db/main-boot-explore-guards.test.ts. Both mutants (dropping the cancel
  * from close(), or dropping the self-clear inside the timer) fail here.
  */

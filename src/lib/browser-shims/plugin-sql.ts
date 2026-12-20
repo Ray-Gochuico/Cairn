@@ -62,12 +62,18 @@ async function persist(key: string, bytes: Uint8Array): Promise<void> {
   }
 }
 
+function saveOpenDatabase(key: string, db: SqlJsDatabase): Promise<void> {
+  const saved = persist(key, db.export());
+  db.exec('PRAGMA foreign_keys = ON');
+  return saved;
+}
+
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 function schedulePersist(key: string, db: SqlJsDatabase): void {
   cancelScheduledPersist();
   persistTimer = setTimeout(() => {
     persistTimer = null;
-    void persist(key, db.export());
+    void saveOpenDatabase(key, db);
   }, 250);
 }
 
