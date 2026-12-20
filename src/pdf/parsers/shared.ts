@@ -370,6 +370,7 @@ export function extractRowsByShape(
     const merchantRaw = whole(row.between);
     if (!merchantRaw) return [];
     const merchant = cleanMerchant(whole(row.description) || merchantRaw);
-    return [{ date: row.date.iso, merchantRaw, merchant, amount: signed(row, creditsCarrySigns) }];
+    const { formerly } = row.line;
+    return [{ date: row.date.iso, merchantRaw, merchant, amount: signed(row, creditsCarrySigns), ...(formerly && { formerly }) }];
   });
 }

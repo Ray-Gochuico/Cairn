@@ -19,16 +19,17 @@ export function transactionDedupKey(t: Dedupable): string {
  * that are (duplicates). Also dedups within the candidate batch — a PDF that
  * lists the same charge twice yields one fresh row.
  */
-export function filterDuplicates<T extends Dedupable>(
+export function filterDuplicates<T extends Dedupable & { formerly?: Dedupable }>(
   candidates: T[],
   existing: Dedupable[],
 ): { fresh: T[]; duplicates: T[] } {
-  const seen = new Set(existing.map(transactionDedupKey));
+  const saved = new Set(existing.map(transactionDedupKey));
+  const seen = new Set(saved);
   const fresh: T[] = [];
   const duplicates: T[] = [];
   for (const c of candidates) {
     const key = transactionDedupKey(c);
-    if (seen.has(key)) {
+    if (seen.has(key) || (c.formerly && saved.has(transactionDedupKey(c.formerly)))) {
       duplicates.push(c);
     } else {
       fresh.push(c);

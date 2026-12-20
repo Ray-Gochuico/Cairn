@@ -29,4 +29,13 @@ describe('filterDuplicates', () => {
     expect(fresh).toHaveLength(1);
     expect(duplicates).toHaveLength(1);
   });
+
+  it('recognises a row saved under its former reading, among the saved rows only', () => {
+    const refund = { date: '2025-12-19', amount: -120, merchantRaw: 'OAKMERE STORE' };
+    const formerly = { date: '2027-12-19', amount: 120, merchantRaw: 'OAKMERE STORE Page 1 of 2' };
+    const candidates = [{ ...formerly, formerly }, { ...refund, formerly }];
+    expect(filterDuplicates(candidates, [formerly]).duplicates).toEqual(candidates);
+    expect(filterDuplicates(candidates, [refund]).duplicates).toEqual([candidates[1]]);
+    expect(filterDuplicates(candidates, []).duplicates).toEqual([]);
+  });
 });

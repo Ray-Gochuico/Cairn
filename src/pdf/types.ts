@@ -18,6 +18,7 @@ export interface PdfTextItem {
   y: number; // top edge, PDF points, 0 = page top
   width: number;
   height: number;
+  formerly?: FormerRow;
 }
 
 /**
@@ -32,4 +33,7 @@ export interface ParsedTransaction {
   merchantRaw: string; // verbatim from the statement
   merchant: string; // cleaned (see cleanMerchant)
   amount: number;
+  formerly?: FormerRow;
 }
+
+export type FormerRow = Pick<ParsedTransaction, 'date' | 'merchantRaw' | 'amount'>;

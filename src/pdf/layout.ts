@@ -1,4 +1,4 @@
-import type { PdfTextItem } from './types';
+import type { FormerRow, PdfTextItem } from './types';
 
 /** Concatenate page-1 strings. */
 export function firstPageText(items: PdfTextItem[]): string {
@@ -44,6 +44,7 @@ export interface Line {
   y: number;
   size: number;
   words: Word[];
+  formerly?: FormerRow;
 }
 
 function wordsOf(piece: PdfTextItem): Word[] {
@@ -65,6 +66,7 @@ export function readLines(items: PdfTextItem[]): Line[] {
     y: pieces[0].y,
     size: Math.max(SMALLEST_TYPE, ...pieces.map((p) => p.height)),
     words: pieces.flatMap(wordsOf),
+    formerly: pieces[0].formerly,
   }));
 }
 
