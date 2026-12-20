@@ -706,11 +706,17 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       ['expect-no-sideways-scroll', 'pass'],
       ['screenshot leave.png', 'pass'],
       ['screenshot leave-full.png full', 'pass'],
+      ['expect-no-console-errors', 'pass'],
+      ['expect-no-console-errors', 'fail', "console.error('[browser-shim/dialog] save dialog stubbed')"],
       ['expect-no-console-warnings', 'pass'],
       ['expect-no-console-warnings', 'fail', "console.warn('The width(0) and height(0) of chart should be greater than 0')"],
       ['expect-one-main-area', 'pass'],
       ['expect-one-main-area', 'fail', "document.getElementById('root').append(Object.assign(document.createElement('main'), { textContent: 'A second main area' }))"],
       ['hold-requests /k8-data.json', 'pass'],
+      ['hold-requests /frames', 'pass'],
+      ['expect-text "Partner Car"', 'pass', undefined, ['hold-requests /k8-data.json']],
+      ['expect-text "Zebra crossing"', 'fail', undefined, ['hold-requests /k8-data.json']],
+      ['click "Edit gas categories"', 'pass', undefined, ['hold-requests /k8-data.json']],
       ['release-requests', 'fail'],
       ['release-requests', 'pass', "void (window.k8 = fetch(new URL('/k8-data.json', location.protocol === 'http:' ? location.href : 'http://localhost/')).catch(() => null))", ['hold-requests /k8-data.json']],
     ];
@@ -747,7 +753,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         for (const line of prelude) passed(await step(session, line, 1));
       }
       if (setup !== undefined) await pageNow().evaluate(setup);
-      for (let tries = 0; prelude !== undefined && session.heldNow().length === 0 && tries < 40; tries += 1) await pageNow().waitForTimeout(50);
+      for (let tries = 0; prelude !== undefined && setup !== undefined && session.heldNow().length === 0 && tries < 40; tries += 1) await pageNow().waitForTimeout(50);
     };
 
     const POPUP = (role: string) => `<div role="${role}" aria-label="Payer" style="position:fixed;top:10px;right:10px;background:#fff;padding:8px;border:1px solid #999">Partner</div>`;
@@ -755,6 +761,8 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     const HIDE = "document.querySelector('main').setAttribute('aria-hidden', 'true')";
     const ROWS: Array<[string, () => Promise<Session>, ...(typeof STEPS)[number]]> = [
       ...Object.entries(PAGES).flatMap(([state, opening]) => STEPS.map((row): [string, () => Promise<Session>, ...(typeof STEPS)[number]] => [state, opening, ...row])),
+      ['the main area in a closed details', () => open(BODIES['nothing open'].replace('<main>', '<p>Partner Car</p><details><summary>More</summary><main>').replace('</main>', '</main></details>')), 'expect-one-main-area', 'fail'],
+      ['a second main area written MAIN', () => open(BODIES['nothing open'].replace('</main>', '</main><div role="MAIN">Two</div>')), 'expect-one-main-area', 'fail'],
       ['the main area hidden and nothing open', () => open(behind('')), 'expect-one-main-area', 'fail'],
       ['the main area hidden and a menu open beside other words', () => open(behind(`<p>Other words</p>${POPUP('menu')}`)), 'expect-one-main-area', 'fail'],
       ['the main area hidden and frames of every kind in it', PAGES['frames of every kind in it'], 'expect-one-main-area', 'fail', HIDE],
