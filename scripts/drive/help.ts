@@ -606,6 +606,6 @@ export function usageText(): string {
     'Examples:',
     ...EXAMPLES.map((e) => `  ${e}`),
     '',
-    'The driver checks itself with: npm run test:drive (about 11 minutes, on ports 1832 and 1833; nothing is left running).',
+    'The driver checks itself with: npm run test:drive (about 14 minutes, on ports 1832 and 1833; nothing is left running).',
   ].join('\n');
 }

@@ -145,6 +145,7 @@ describe('the help says no more than the driver checks', () => {
       "lies there with a background, a border, a shadow or text of its own",
       "whose own background is one solid colour that fills it inside its border",
       "npm run test:drive (about 8 minutes,",
+      "npm run test:drive (about 11 minutes,",
       "expect-no-sideways-scroll after that pass on the blank page, and the next text step",
       "screenshot, snapshot, expect-no-console-errors and expect-no-sideways-scroll after that pass",
       "The shot outlines what failed in red when the driver can point at it. For",
@@ -298,7 +299,7 @@ describe('the help says no more than the driver checks', () => {
 
   it('ends by saying how the driver checks itself, about how long that takes as last timed, and on which ports', () => {
     expect(usageText().trimEnd().split('\n').at(-1)).toBe(
-      'The driver checks itself with: npm run test:drive (about 11 minutes, on ports 1832 and 1833; nothing is left running).',
+      'The driver checks itself with: npm run test:drive (about 14 minutes, on ports 1832 and 1833; nothing is left running).',
     );
   });
 
