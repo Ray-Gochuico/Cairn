@@ -164,7 +164,10 @@ describe('v1.8.0 r19: what a refresh sends, with the plugin\'s own code and a ma
       expect(partialWarning(result)).toBe("Couldn't price VTI, QNEW, AAPL, BND, QXYZ — 2 accounts' totals were left unchanged.");
       expect(result.fundSync).toMatchObject({ status: 'ok', result: { refreshed: [], errors: [expect.stringMatching(/^VTI: /), expect.stringMatching(/^BND: /)] } });
 
-      expect(await rowsOf(['QNEW', 'QXYZ'])).toEqual([]);
+      expect(await rowsOf(['QNEW', 'QXYZ'])).toEqual([
+        { ticker: 'QNEW', name: null, asset_class: 'OTHER', sector: null },
+        { ticker: 'QXYZ', name: null, asset_class: 'OTHER', sector: null },
+      ]);
       expect(await count('price_cache')).toBe(0);
       expect(await count('account_snapshots')).toBe(0);
     });
@@ -183,7 +186,10 @@ describe('v1.8.0 r19: what a refresh sends, with the plugin\'s own code and a ma
         { account_id: 1, total_value: 3000 },
         { account_id: 2, total_value: 3000 },
       ]);
-      expect(await rowsOf(['QNEW', 'QXYZ'])).toEqual([]);
+      expect(await rowsOf(['QNEW', 'QXYZ'])).toEqual([
+        { ticker: 'QNEW', name: null, asset_class: 'OTHER', sector: null },
+        { ticker: 'QXYZ', name: null, asset_class: 'OTHER', sector: null },
+      ]);
     });
 
     it('without a connection each part tries once, and every fund and price it left out is reported', async () => {
@@ -194,12 +200,15 @@ describe('v1.8.0 r19: what a refresh sends, with the plugin\'s own code and a ma
       expect(partialWarning(result)).toBe("Couldn't price VTI, QNEW, AAPL, BND, QXYZ — 2 accounts' totals were left unchanged.");
     });
 
-    it('the ticker that was asked keeps its row of a ticker out of reach, the one that was not gets none, and the next refresh asks for both', async () => {
+    it('every held ticker out of reach gets an Other row it can be given a class in, only the first is asked, and the next refresh asks for both', async () => {
       await account('Brokerage', ['QNEW', 'QXYZ']);
       network = () => 'offline';
       await ends(runMarketDataRefresh(db));
       expect([...sent].sort()).toEqual(['QNEW assetProfile', 'QNEW fundProfile+price', 'QNEW price']);
-      expect(await rowsOf(['QNEW', 'QXYZ'])).toEqual([{ ticker: 'QNEW', name: null, asset_class: 'OTHER', sector: null }]);
+      expect(await rowsOf(['QNEW', 'QXYZ'])).toEqual([
+          { ticker: 'QNEW', name: null, asset_class: 'OTHER', sector: null },
+          { ticker: 'QXYZ', name: null, asset_class: 'OTHER', sector: null },
+        ]);
 
       network = () => 'answers';
       sent = [];

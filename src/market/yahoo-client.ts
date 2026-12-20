@@ -79,10 +79,6 @@ function snakeToTitleSector(key: string): string {
 export class YahooClient {
   private noAnswer: { error: unknown } | null = null;
 
-  get unreachable(): boolean {
-    return this.noAnswer !== null;
-  }
-
   /**
    * Returns the current regular-market price for `ticker`.
    */

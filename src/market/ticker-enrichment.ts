@@ -54,7 +54,6 @@ export async function enrichTickerIfMissing(
   // (b) Yahoo couldn't classify it on a previous attempt — either way,
   // retry on the next refresh until something non-null comes back.
   if (classified && (existing.sector || FUND_ASSET_CLASSES.has(existing.assetClass))) return false;
-  if (deps.yahoo.unreachable) return false;
 
   try {
     // A classified ticker only needs assetProfile for the sector backfill.

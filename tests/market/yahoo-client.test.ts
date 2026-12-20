@@ -529,7 +529,6 @@ describe('v1.8.0 r19 (C080): a request to Yahoo is given up in time, and one tha
     ]);
     expect(mockFetch.mock.calls.length + mockInvoke.mock.calls.length).toBe(1);
     expect(later).toEqual(Array(4).fill({ status: 'rejected', reason: outcome }));
-    expect(client.unreachable).toBe(true);
 
     await expect(new YahooClient().quote('AAPL')).resolves.toMatchObject({ price: 100 });
   });
