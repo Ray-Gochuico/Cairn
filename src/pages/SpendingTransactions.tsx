@@ -6,6 +6,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { useVirtualizer, observeElementRect, observeElementOffset } from '@tanstack/react-virtual';
 import { ChevronLeftIcon, PencilIcon, XIcon, CheckIcon } from 'lucide-react';
 import { Input } from '@/components/ui/input';
+import { NumberInput } from '@/components/ui/number-input';
 import DatePicker from '@/components/ui/DatePicker';
 import { PageContainer } from '@/components/layout/PageContainer';
 import { StoreErrorBanner } from '@/components/layout/StoreErrorBanner';
@@ -485,13 +486,12 @@ export default function SpendingTransactions() {
                         </td>
                       )}
                       <td className="py-2 pr-3 text-right">
-                        <Input
+                        <NumberInput
                           aria-label={`Edit amount for ${t.merchant}`}
-                          type="number"
                           step="0.01"
                           value={draft.amount}
                           onChange={(e) => setDraft({ ...draft, amount: e.target.value })}
-                          className="h-8 text-right"
+                          className="h-8"
                         />
                       </td>
                       <td className="py-2">

@@ -4,6 +4,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { LoanSchema, type Loan } from '@/types/schema';
 import { MoneyInput } from '@/components/ui/money-input';
+import { NumberInput } from '@/components/ui/number-input';
 import { LoanType } from '@/types/enums';
 import { amortize } from '@/lib/amortization';
 import { Button } from '@/components/ui/button';
@@ -286,11 +287,10 @@ export default function LoanForm({
             <div>
               <Label htmlFor="interestRatePercent">Interest rate (%)</Label>
               <div className="relative">
-                <Input
+                <NumberInput
                   id="interestRatePercent"
-                  type="number"
                   step="0.01"
-                  className="pr-7 text-right tabular-nums"
+                  className="pr-7 tabular-nums"
                   {...form.register('interestRatePercent', { valueAsNumber: true })}
                   onBlur={tryAutoFillMonthlyPayment}
                   aria-invalid={form.formState.errors.interestRatePercent ? true : undefined}

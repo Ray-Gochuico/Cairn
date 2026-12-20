@@ -10,6 +10,7 @@ import { useTaxRulesStore } from '@/stores/tax-rules-store';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { NumberInput } from '@/components/ui/number-input';
 import {
   Select,
   SelectContent,
@@ -335,11 +336,10 @@ export default function HouseholdForm({
                 Withdrawal rate (%)
               </Label>
               <div className="relative">
-                <Input
+                <NumberInput
                   id="withdrawalRatePercent"
-                  type="number"
                   step="0.1"
-                  className="pr-7 text-right tabular-nums"
+                  className="pr-7 tabular-nums"
                   {...form.register('withdrawalRatePercent', { valueAsNumber: true })}
                   aria-invalid={form.formState.errors.withdrawalRatePercent ? true : undefined}
                   aria-describedby={form.formState.errors.withdrawalRatePercent ? 'household-withdrawal-rate-error' : undefined}
@@ -359,11 +359,10 @@ export default function HouseholdForm({
                 Inflation assumption (%)
               </Label>
               <div className="relative">
-                <Input
+                <NumberInput
                   id="inflationAssumptionPercent"
-                  type="number"
                   step="0.1"
-                  className="pr-7 text-right tabular-nums"
+                  className="pr-7 tabular-nums"
                   {...form.register('inflationAssumptionPercent', { valueAsNumber: true })}
                   aria-invalid={form.formState.errors.inflationAssumptionPercent ? true : undefined}
                   aria-describedby={form.formState.errors.inflationAssumptionPercent ? 'household-inflation-error' : undefined}
@@ -409,11 +408,10 @@ export default function HouseholdForm({
                   </div>
                   <div className="w-28">
                     <Label htmlFor={`growth-rate-${i}`} className="text-xs">Rate (%)</Label>
-                    <Input
+                    <NumberInput
                       id={`growth-rate-${i}`}
-                      type="number"
                       step="0.1"
-                      className="text-right tabular-nums"
+                      className="tabular-nums"
                       {...form.register(`growthScenariosPercent.${i}.ratePercent`, { valueAsNumber: true })}
                       aria-invalid={form.formState.errors.growthScenariosPercent?.[i]?.ratePercent ? true : undefined}
                     />
