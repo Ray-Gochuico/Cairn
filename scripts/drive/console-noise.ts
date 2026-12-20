@@ -9,8 +9,7 @@ export interface ConsoleEntry {
   at?: string;
 }
 
-export const SHIM_NOISE: readonly RegExp[] = [
-  ...KNOWN_NOISE,
+export const SHIM_WARNINGS: readonly RegExp[] = [
   /\[browser-shim\/fs\] .+ is a no-op/,
   /\[browser-shim\/api\/core\] invoke not available/,
   /^\[browser-shim\/dialog\] directory picker stubbed/,
@@ -24,7 +23,8 @@ export const SHIM_NOISE: readonly RegExp[] = [
 
 export function isShimNoise(entry: ConsoleEntry): boolean {
   const withUrl = `${entry.text} ${entry.url}`;
-  return SHIM_NOISE.some((pattern) => pattern.test(withUrl));
+  const patterns = entry.level === 'warning' ? [...KNOWN_NOISE, ...SHIM_WARNINGS] : KNOWN_NOISE;
+  return patterns.some((pattern) => pattern.test(withUrl));
 }
 
 export function appConsole(entries: readonly ConsoleEntry[]): ConsoleEntry[] {

@@ -46,6 +46,28 @@ describe('isShimNoise', () => {
     for (const text of lines) expect(isShimNoise(entry({ level: 'warning', text })), text).toBe(true);
   });
 
+  it('keeps a stub line that comes as an error or as a page error, since the shim only ever warns with it', () => {
+    const lines = [
+      '[browser-shim/fs] writeFile is a no-op in browser mode. Statements archive will not write to disk.',
+      '[browser-shim/api/core] invoke not available in browser mode: backup_now {}',
+      '[browser-shim/dialog] directory picker stubbed → /Users/you/Documents/Finance Statements',
+      '[browser-shim/dialog] save dialog stubbed → /Users/you/Downloads/cairn-export.csv',
+      '[browser-shim/opener] openPath not supported in browser: /Users/you/Documents/Finance Statements',
+      '[browser-shim/opener] revealItemInDir not supported in browser: /Users/you/Documents/Finance Statements/2026-11.pdf',
+      '[browser-shim/http] passing through to native fetch (CORS will apply): https://example.com/rates.json',
+      '[browser-shim/api/path] appDataDir stubbed → /Users/you/Library/Application Support/com.raymondgochuico.cairn',
+      '[browser-shim/api/path] appConfigDir stubbed → /Users/you/Library/Application Support/com.raymondgochuico.cairn',
+    ];
+    for (const text of lines) {
+      expect(isShimNoise(entry({ level: 'warning', text })), text).toBe(true);
+      expect(isShimNoise(entry({ level: 'error', text })), text).toBe(false);
+      expect(isShimNoise(entry({ level: 'pageerror', text })), text).toBe(false);
+    }
+    const asError = lines.map((text) => entry({ level: 'error', text }));
+    expect(leftOut(asError)).toBe(0);
+    expect(formatConsole(appConsole(asError))).toEqual(lines.map((text) => `error: ${text}`));
+  });
+
   it('drops a stub line only where it starts the text, and never the whole browser-shim family', () => {
     expect(isShimNoise(entry({ level: 'warning', text: 'Saving failed after [browser-shim/dialog] directory picker stubbed → /x' }))).toBe(false);
     expect(isShimNoise(entry({ level: 'warning', text: '[browser-shim/dialog] open dialog stubbed → /x' }))).toBe(false);

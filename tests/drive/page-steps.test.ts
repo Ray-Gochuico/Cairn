@@ -3468,6 +3468,13 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(failed(await step(session, 'expect-no-console-errors'))).toBe('The app logged 0 page errors and 1 console error so far (0 lines of known shim noise left out).');
     });
 
+    it('judges a shim stub line that comes as an error, and lists it', async () => {
+      const session = await served({ '/': shell(`<main>Home</main><script>console.error('[browser-shim/dialog] save dialog stubbed →', '/x/export.csv')</script>`) }, '/');
+      const outcome = await step(session, 'expect-no-console-errors');
+      expect(failed(outcome)).toBe('The app logged 0 page errors and 1 console error so far (0 lines of known shim noise left out).');
+      expect(outcome.details).toEqual(['error: [browser-shim/dialog] save dialog stubbed → /x/export.csv']);
+    });
+
     it('hears a warning logged while the page loads, one a dedicated worker logs, and keeps counting the noise across a reload', async () => {
       const session = await served(
         {
