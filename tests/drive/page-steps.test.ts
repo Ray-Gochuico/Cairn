@@ -1,4 +1,4 @@
-import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { chromium, type Browser, type BrowserContext, type Frame, type Page } from '@playwright/test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createServer as createHttpServer, type Server } from 'node:http';
@@ -9,6 +9,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { imageSize } from '../../scripts/drive/image-size';
 import { networkLine } from '../../scripts/drive/network';
+import { ARIA_ROLES, LAYER_ATTR, mainAreasProbe } from '../../scripts/drive/page-probes';
 import { Session, contextOptionsFor, countMutations, failureShotNote, type SessionOptions, type StepOutcome } from '../../scripts/drive/session';
 import { parseStep } from '../../scripts/drive/steps';
 import { MARKS_KEY, MARKS_VERSION, afterHold, installShimMarks, written } from '../../scripts/drive/shim-hooks/marks';
@@ -619,6 +620,284 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     });
   });
 
+  describe('the driver leaves no mark in the page when a step ends', () => {
+    const CARD = '<div style="border:1px solid #999;padding:8px;margin:8px 0"><div>Gas</div><p>Partner Car · all payers</p><button>Edit gas categories</button></div>';
+    const BODY = `<h2>Vehicles</h2><p>Partner Car</p>${CARD}<label>Name <input value="Partner Car" size="30"></label> <label>Note <input></label>`;
+    const BODIES: Record<string, string> = {
+      'nothing open': shell(`<main>${BODY}</main>`),
+      'a dialog open': shell(
+        `<div aria-hidden="true"><main><h2>Behind</h2></main></div><div role="dialog" aria-modal="true" aria-label="Edit vehicle" style="position:fixed;top:10px;left:10px;right:10px;background:#fff;padding:12px;border:1px solid #999">${BODY} <button role="combobox" aria-expanded="true" aria-controls="payers">Payer</button></div><div role="listbox" id="payers" aria-label="Payers" style="position:fixed;bottom:10px;left:10px;background:#fff;border:1px solid #999;padding:8px"><div role="option" aria-selected="false">Ray</div></div>`,
+      ),
+      'a popover open': shell(`<main>${BODY}</main><div role="dialog" aria-label="Pick a payer" style="position:fixed;top:10px;right:10px;background:#fff;padding:8px;border:1px solid #999"><p>Ray</p><label>Search <input value="Ray"></label></div>`),
+    };
+    const FIELDS = '<input value="in a frame"><textarea>notes</textarea><div contenteditable="true" style="color:#333">free text</div>';
+    const SHADOW = '<div class="host"></div><script>document.querySelector(".host").attachShadow({ mode: "open" }).innerHTML = "<input><textarea></textarea>";</script>';
+    const serving = (page_: (address: string) => string): Promise<{ port: number; close: () => Promise<void> }> =>
+      new Promise((resolve) => {
+        const server = createHttpServer((request, response) => {
+          const html = page_((request.url ?? '/').split('?')[0]);
+          response.writeHead(html === '' ? 404 : 200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
+          response.end(html);
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const address = server.address();
+          resolve({
+            port: typeof address === 'object' && address !== null ? address.port : 0,
+            close: () =>
+              new Promise<void>((done) => {
+                server.closeAllConnections();
+                server.close(() => done());
+              }),
+          });
+        });
+      });
+    let own = { port: 0, close: async () => undefined as void };
+    let away = { port: 0, close: async () => undefined as void };
+    beforeAll(async () => {
+      if (!RUN) return;
+      away = await serving(() => shell(`${FIELDS}${SHADOW}`));
+      const frames = () => `<iframe src="/inner" width="300" height="90"></iframe><iframe src="http://localhost:${away.port}/away" width="300" height="90"></iframe><iframe srcdoc="<input>" width="200" height="40"></iframe>`;
+      own = await serving((address) =>
+        address === '/frames'
+          ? shell(`<main>${BODY}${frames()}${SHADOW}</main>`)
+          : address === '/inner'
+            ? shell(`${FIELDS}<iframe src="/deep" width="200" height="30"></iframe>`)
+            : address === '/deep'
+              ? shell('<input value="deep">')
+              : address === '/k8-data.json'
+                ? '{}'
+                : '',
+      );
+    });
+    afterAll(async () => {
+      await context?.close();
+      context = null;
+      await own.close();
+      await away.close();
+    });
+    const openFrames = async (extra: Partial<SessionOptions> = {}, from = browser): Promise<Session> => {
+      if (from === null) throw new Error('no browser');
+      context = await from.newContext({ viewport: VIEWPORT });
+      const opened = await context.newPage();
+      globalPage(opened);
+      const baseUrl = `http://127.0.0.1:${own.port}/`;
+      await opened.goto(`${baseUrl}frames`, { waitUntil: 'load' });
+      expect(opened.frames().map((frame) => frame.url())).toEqual([`${baseUrl}frames`, `${baseUrl}inner`, `http://localhost:${away.port}/away`, 'about:srcdoc', `${baseUrl}deep`]);
+      return Session.attach(opened, { baseUrl, out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000, allowNetwork: true, ...extra });
+    };
+    const PAGES: Record<string, () => Promise<Session>> = {
+      ...Object.fromEntries(Object.entries(BODIES).map(([state, body]) => [state, () => open(body)])),
+      'frames of every kind in it': () => openFrames(),
+    };
+    const STEPS: Array<[string, 'pass' | 'fail', string?, string[]?]> = [
+      ['expect-text "Partner Car"', 'pass'],
+      ['expect-text "Zebra crossing"', 'fail'],
+      ['expect-text "Partner Car · all payers" in "Gas"', 'pass'],
+      ['expect-text "Zebra crossing" in "Gas"', 'fail'],
+      ['expect-no-text "Zebra"', 'pass'],
+      ['expect-no-text "Partner Car"', 'fail'],
+      ['snapshot', 'pass'],
+      ['snapshot in "Gas"', 'pass'],
+      ['names', 'pass'],
+      ['expect-enabled "Edit gas categories" in "Gas"', 'pass'],
+      ['expect-disabled "Edit gas categories" in "Gas"', 'fail'],
+      ['expect-contrast "Vehicles"', 'pass'],
+      ['expect-whole-values', 'pass'],
+      ['expect-no-sideways-scroll', 'pass'],
+      ['screenshot leave.png', 'pass'],
+      ['screenshot leave-full.png full', 'pass'],
+      ['console', 'pass'],
+      ['expect-no-console-errors', 'pass'],
+      ['expect-no-console-errors', 'fail', "console.error('[browser-shim/dialog] save dialog stubbed')"],
+      ['expect-no-console-warnings', 'pass'],
+      ['expect-no-console-warnings', 'fail', "console.warn('The width(0) and height(0) of chart should be greater than 0')"],
+      ['expect-one-main-area', 'pass'],
+      ['expect-one-main-area', 'fail', "document.getElementById('root').append(Object.assign(document.createElement('main'), { textContent: 'A second main area' }))"],
+      ['hold-requests /k8-data.json', 'pass'],
+      ['hold-requests /frames', 'pass'],
+      ['expect-text "Partner Car"', 'pass', undefined, ['hold-requests /k8-data.json']],
+      ['expect-text "Zebra crossing"', 'fail', undefined, ['hold-requests /k8-data.json']],
+      ['click "Edit gas categories"', 'pass', undefined, ['hold-requests /k8-data.json']],
+      ['release-requests', 'fail'],
+      ['release-requests', 'pass', "void (window.k8 = fetch(new URL('/k8-data.json', location.protocol === 'http:' ? location.href : 'http://localhost/')).catch(() => null))", ['hold-requests /k8-data.json']],
+    ];
+    const html = async (): Promise<string> => {
+      const read = () => {
+        const roots: Array<Document | ShadowRoot> = [document];
+        const parts = [document.documentElement.outerHTML];
+        for (let i = 0; i < roots.length; i += 1) {
+          for (const el of Array.from(roots[i].querySelectorAll('*'))) {
+            if (el.shadowRoot === null) continue;
+            roots.push(el.shadowRoot);
+            parts.push(`in a shadow root: ${el.shadowRoot.innerHTML}`);
+          }
+        }
+        return parts.join('\n');
+      };
+      const frames = pageNow().frames();
+      const parts = await Promise.all(frames.map((frame) => frame.evaluate(read)));
+      return parts.map((part, i) => `${frames[i].url()}: ${part}`).join('\n');
+    };
+    const changed = (before: string, after: string): string | null => {
+      if (before === after) return null;
+      let at = 0;
+      while (at < before.length && before[at] === after[at]) at += 1;
+      return `the page differs at character ${at}: before ...${before.slice(Math.max(0, at - 80), at + 80)}... after ...${after.slice(Math.max(0, at - 80), at + 80)}...`;
+    };
+    const fresh = async (opening: () => Promise<Session>): Promise<Session> => {
+      await context?.close();
+      return opening();
+    };
+    const prepare = async (session: Session, setup: string | undefined, prelude: string[] | undefined): Promise<void> => {
+      if (prelude !== undefined) {
+        await context?.route('http://localhost/**', (route) => route.fulfill({ contentType: 'application/json', body: '{}' }));
+        for (const line of prelude) passed(await step(session, line, 1));
+      }
+      if (setup !== undefined) await pageNow().evaluate(setup);
+      for (let tries = 0; prelude !== undefined && setup !== undefined && session.heldNow().length === 0 && tries < 40; tries += 1) await pageNow().waitForTimeout(50);
+    };
+
+    const POPUP = (role: string) => `<div role="${role}" aria-label="Payer" style="position:fixed;top:10px;right:10px;background:#fff;padding:8px;border:1px solid #999">Partner</div>`;
+    const behind = (body: string) => BODIES['nothing open'].replace('<main>', '<main aria-hidden="true">').replace('</main></div>', `</main></div>${body}`);
+    const HIDE = "document.querySelector('main').setAttribute('aria-hidden', 'true')";
+    const ROWS: Array<[string, () => Promise<Session>, ...(typeof STEPS)[number]]> = [
+      ...Object.entries(PAGES).flatMap(([state, opening]) => STEPS.map((row): [string, () => Promise<Session>, ...(typeof STEPS)[number]] => [state, opening, ...row])),
+      ['the main area in a closed details', () => open(BODIES['nothing open'].replace('<main>', '<p>Partner Car</p><details><summary>More</summary><main>').replace('</main>', '</main></details>')), 'expect-one-main-area', 'fail'],
+      ['a second main area written MAIN', () => open(BODIES['nothing open'].replace('</main>', '</main><div role="MAIN">Two</div>')), 'expect-one-main-area', 'fail'],
+      ['the main area hidden and nothing open', () => open(behind('')), 'expect-one-main-area', 'fail'],
+      ['the main area hidden and a menu open beside other words', () => open(behind(`<p>Other words</p>${POPUP('menu')}`)), 'expect-one-main-area', 'fail'],
+      ['the main area hidden and frames of every kind in it', PAGES['frames of every kind in it'], 'expect-one-main-area', 'fail', HIDE],
+      ['the main area hidden behind an open menu', () => open(behind(POPUP('menu'))), 'expect-one-main-area', 'pass'],
+      ['the main area hidden behind an open list', () => open(behind(POPUP('listbox'))), 'expect-one-main-area', 'pass'],
+      ['the main area hidden behind an open popover', PAGES['a popover open'], 'expect-one-main-area', 'pass', HIDE],
+    ];
+    for (const [state, opening, line, result, setup, prelude] of ROWS) {
+      it(`${line}, with ${state}${prelude === undefined ? '' : ` after ${prelude.join(', ')}`}: the page after the step${result === 'fail' ? ' and its failure evidence' : ''} is the page before it`, async () => {
+        const session = await fresh(opening);
+        await prepare(session, setup, prelude);
+        const before = await html();
+        const outcome = await step(session, line, 2);
+        if (result === 'pass') passed(outcome);
+        else {
+          failed(outcome);
+          await session.failureEvidence(2);
+        }
+        expect(changed(before, await html())).toBeNull();
+      });
+      if (result === 'fail') {
+        it(`${line}, with ${state}: a failure whose caller takes no evidence leaves nothing either, nor does a passing step after it`, async () => {
+          const session = await fresh(opening);
+          await prepare(session, setup, prelude);
+          const before = await html();
+          failed(await step(session, line, 2));
+          expect(changed(before, await html())).toBeNull();
+          passed(await step(session, 'expect-text "Partner Car"', 3));
+          expect(changed(before, await html())).toBeNull();
+        });
+      }
+    }
+
+    it('leaves a page that open or reload loads as the server gave it, passing and failing, with and without failure evidence', async () => {
+      const session = await openFrames({ bootMs: 1_500, expectMs: 500 });
+      const given = await html();
+      passed(await step(session, 'reload', 2));
+      await pageNow().waitForLoadState('load');
+      expect(changed(given, await html())).toBeNull();
+
+      const SEARCH = '<label>Search <input value="Ray"></label>';
+      const served: Record<string, string> = {
+        '/spending': `<html><head></head><body><div id="root"><main><h1>Spending</h1><p>Green Basket Market</p><p>Top merchants</p>${SEARCH}</main></div></body></html>`,
+        '/net-worth': `<html><head></head><body><div id="root"><main><h1>Net Worth</h1>${SEARCH}</main></div></body></html>`,
+        '/roadmap': `<html><head></head><body><div id="root"></div>${SEARCH}</body></html>`,
+      };
+      await pageNow().route(
+        (url) => url.pathname in served,
+        (route) => route.fulfill({ contentType: 'text/html', body: `<!doctype html>${served[new URL(route.request().url()).pathname]}` }),
+      );
+      const asServed = async (address: string): Promise<void> => {
+        expect(await pageNow().evaluate(() => [location.pathname, document.documentElement.outerHTML])).toEqual([address, served[address]]);
+      };
+      for (const line of ['open spending', 'reload']) {
+        passed(await step(session, line, 3));
+        await asServed('/spending');
+      }
+      for (const [line, address, why] of [
+        ['open net-worth', '/net-worth', /"expect-text Breakdown" failed/],
+        ['open roadmap', '/roadmap', /the app did not start/],
+        ['reload', '/roadmap', /the app did not start/],
+      ] as const) {
+        expect(failed(await step(session, line, 4))).toMatch(why);
+        expect((await session.failureEvidence(4)).screenshot).not.toBeNull();
+        await asServed(address);
+        failed(await step(session, line, 5));
+        await asServed(address);
+        passed(await step(session, `expect-url ${address}`, 6));
+        await asServed(address);
+      }
+    }, 60_000);
+
+    const keepBusy = async (frame: Frame): Promise<void> => {
+      await frame.evaluate(() => {
+        setTimeout(() => {
+          for (;;);
+        }, 0);
+      });
+      await new Promise((done) => setTimeout(done, 100));
+    };
+
+    it('names the frame whose marks the driver could not take out, when that frame alone does not answer', async () => {
+      const apart = await chromium.launch({ args: ['--site-per-process'] });
+      try {
+        const session = await openFrames({ answerMs: 1_000 }, apart);
+        const frame = pageNow().frames()[2];
+        await keepBusy(frame);
+        const outcome = await step(session, 'expect-text "Partner Car"');
+        expect(passed(outcome)).toMatch(/^found/);
+        expect(outcome.warnings).toEqual([`the driver could not take its marks out of the frame at ${frame.url()}, because it did not answer for 1 s; they may still be in it`]);
+      } finally {
+        await apart.close();
+      }
+    }, 60_000);
+
+    it('names the page and every frame of it when none of them answers', async () => {
+      const session = await openFrames({ answerMs: 1_000 });
+      const [inner, other, written, deep] = pageNow().frames().slice(1).map((frame) => `the frame at ${frame.url()}`);
+      passed(await step(session, 'hold-requests /nothing-asks-for-this.js'));
+      await keepBusy(pageNow().mainFrame());
+      const outcome = await step(session, 'hold-requests /nor-for-this.js');
+      expect(passed(outcome)).toMatch(/^holding every request/);
+      expect(outcome.warnings).toEqual([
+        `the driver could not take its marks out of the page, ${inner}, ${other}, ${written} and ${deep}, because they did not answer for 1 s; they may still be in them`,
+      ]);
+    }, 60_000);
+  });
+
+  describe('a frame with no document of its own yet', () => {
+    it('neither holds a step up nor leaves a warning, and the frames that have one are left as they were', async () => {
+      const html = '<!doctype html><html><body><div id="root"><main><p>Partner Car</p><input><iframe srcdoc="<input>"></iframe></main></div></body></html>';
+      const session = await open(html);
+      await pageNow().waitForFunction(() => document.querySelector('iframe')?.contentDocument?.querySelector('input') !== null);
+      await pageNow().context().route('http://frame.test/never-arrives', () => undefined);
+      await pageNow().evaluate(() => document.querySelector('main')?.append(Object.assign(document.createElement('iframe'), { src: 'http://frame.test/never-arrives' })));
+      const frames = pageNow().frames();
+      expect(frames.map((frame) => frame.url())).toEqual(['about:blank', 'about:srcdoc', '']);
+      const read = () => Promise.all(frames.slice(0, 2).map((frame) => frame.evaluate(() => document.documentElement.outerHTML)));
+      const before = await read();
+      const start = performance.now();
+      for (const [line, result] of [['screenshot held-frame.png', 'pass'], ['expect-text "Partner Car"', 'pass'], ['expect-text "Zebra crossing"', 'fail']] as const) {
+        const outcome = await step(session, line, 2);
+        if (result === 'pass') passed(outcome);
+        else {
+          failed(outcome);
+          expect((await session.failureEvidence(2)).screenshot).not.toBeNull();
+        }
+        expect(outcome.warnings).toBeUndefined();
+        expect(await read()).toEqual(before);
+      }
+      expect(performance.now() - start).toBeLessThan(5_000);
+    });
+  });
+
   describe('text checks look where a person looks', () => {
     it('leaves the sidebar out unless full is given, and says where the text is instead', async () => {
       const session = await open(appShell('<h1>Settings</h1><p>Pick a theme.</p>', SIDEBAR));
@@ -626,6 +905,25 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(problem).toMatch(/"Spending" is not shown outside the sidebar; it is shown in the sidebar \(navigation "Primary"\), link "Spending"/);
       expect(passed(await step(session, 'expect-text "Spending" full'))).toMatch(/found "Spending" in the sidebar \(navigation "Primary"\), link "Spending"/);
       expect(passed(await step(session, 'expect-text Settings'))).toMatch(/found "Settings" in the main area, heading "Settings"/);
+    });
+
+    it('does with words, regions and controls inside a shadow root what Limits says', async () => {
+      const inside = (kind: string) => `<section aria-label="${kind} card"><p>${kind} words</p><button>${kind} button</button><label>${kind} field <input></label></section>`;
+      const session = await open(shell('<main><p>Light words</p><div id="open"></div><div id="closed"></div></main>'), VIEWPORT, { timeoutMs: 500, expectMs: 300 });
+      await pageNow().evaluate(([openHtml, closedHtml]) => {
+        document.getElementById('open')!.attachShadow({ mode: 'open' }).innerHTML = openHtml;
+        document.getElementById('closed')!.attachShadow({ mode: 'closed' }).innerHTML = closedHtml;
+      }, [inside('Open'), inside('Closed')]);
+      for (const kind of ['Open', 'Closed']) {
+        for (const line of [`expect-text "${kind} words"`, `wait-text "${kind} words"`]) expect(failed(await step(session, line))).toContain(`"${kind} words" is not shown in the page outside the sidebar`);
+        expect(passed(await step(session, `expect-no-text "${kind} words"`))).toBe(`"${kind} words" is not shown in the whole page`);
+        expect(failed(await step(session, `expect-text "${kind} words" in "${kind} card"`))).toContain(`is named "${kind} card" here`);
+      }
+      expect(passed(await step(session, 'click "Open button"'))).toBe('clicked button "Open button" in the main area');
+      expect(passed(await step(session, 'fill "Open field" "12"'))).toBe('textbox "Open field" holds "12" in the main area');
+      expect(failed(await step(session, 'expect-enabled "Open button"'))).toMatch(/a person cannot use it: it is covered by <div>/);
+      expect(failed(await step(session, 'click "Closed button"'))).toContain('Nothing clickable is named "Closed button" in the page.');
+      expect(failed(await step(session, 'fill "Closed field" "12"'))).toContain('has the label "Closed field" in the page.');
     });
 
     it('searches a navigation that is not the sidebar beside the main area, as on a page with no main area, and names it by its own name', async () => {
@@ -1644,6 +1942,76 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         expect(passed(await step(session, `expect-no-text "${text}"`)), text).toBe(`"${text}" is not shown in the whole page; it is present but not visible: it is covered by img (paragraph "${text}")`);
       }
     }, 90_000);
+
+    it('cannot be sure of words under any picture: an input of type image, a picture given as content, a background or border image, a layer that shows one, or an SVG shape filled with a gradient; reads the same box\'s own solid colour under its picture as hiding them, and finds words beside a picture or on one that is their ground', async () => {
+      const svg = (inner: string, w = 460) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='${w}' height='40'>${inner}</svg>`)}`;
+      const full = svg("<rect width='460' height='40' fill='#1d4ed8'/>");
+      const half = svg("<rect width='230' height='40' fill='#1d4ed8'/>");
+      const small = svg("<rect width='160' height='40' fill='#1d4ed8'/>", 160);
+      const url = (src: string) => `url(&quot;${src}&quot;)`;
+      const at = 'position:absolute;left:0;top:0;width:460px;height:40px';
+      const aside = 'position:absolute;left:300px;top:0;width:160px;height:40px';
+      const row = (words: string, cover: string, right: boolean, own = '') =>
+        `<div style="position:relative;width:460px;height:40px;margin:4px 0;isolation:isolate"><p${own} style="margin:0;line-height:40px;white-space:nowrap${right ? ';text-align:right' : ''}">${words}</p>${cover}</div>`;
+      const css = `<style>
+        .lay::before{position:absolute;left:0;top:0;width:460px;height:40px;display:block}
+        .side::before{position:absolute;left:300px;top:0;width:160px;height:40px;display:block}
+        .u::before{content:url("${full}")} .us::before{content:url("${small}")}
+        .b::before{content:"";background-image:url("${full}")} .bs::before{content:"";background-image:url("${small}")}
+        .uc::before{content:url("${half}");background:#fff} .bc::before{content:"";background:#fff url("${half}") no-repeat}
+        .ground{position:relative} .ground::before{content:"";position:absolute;inset:0;z-index:-1;background-image:url("${full}")}
+      </style>`;
+      const layer = 'a layer that <div> draws with ::before';
+      const unsure: Array<[string, string, string]> = [
+        ['Alpha image input over', `<input type="image" alt="" src="${full}" style="${at}">`, 'button'],
+        ['Bravo content picture over', `<div style="${at};content:${url(full)}"></div>`, '<div>'],
+        ['Charlie background picture over', `<div style="${at};background-image:${url(full)}"></div>`, '<div>'],
+        ['Delta background gradient over', `<div style="${at};background-image:linear-gradient(#1d4ed8,#1d4ed8)"></div>`, '<div>'],
+        ['Echo layer content picture over', `<div class="lay u" style="${at}"></div>`, layer],
+        ['Foxtrot layer background picture over', `<div class="lay b" style="${at}"></div>`, layer],
+        ['Golf border image over', `<div style="${at};box-sizing:border-box;border:solid transparent;border-width:20px 230px;border-image:${url(full)} 50% stretch"></div>`, '<div>'],
+        ['Hotel filled border image over', `<div style="${at};border-image:${url(full)} 0 fill"></div>`, '<div>'],
+        ['India border image band over', `<div style="${at};border-image:${url(full)} 50% / 20px 230px stretch"></div>`, '<div>'],
+        ['Juliet gradient shape over', `<svg style="${at}" width="460" height="40"><defs><linearGradient id="k7g"><stop offset="0" stop-color="#1d4ed8"/><stop offset="1" stop-color="#1d4ed8"/></linearGradient></defs><rect width="460" height="40" fill="url(#k7g)"/></svg>`, '<rect>'],
+      ];
+      const covered: Array<[string, string, string]> = [
+        ['Kilo picture on its own colour', `<div style="${at};background:#fff ${url(half)} no-repeat"></div>`, '<div>'],
+        ['Lima gradient on its own colour', `<div style="${at};background:#fff linear-gradient(90deg,#1d4ed8 50%,transparent 50%)"></div>`, '<div>'],
+        ['Mike image input on its own colour', `<input type="image" alt="" src="${half}" style="${at};background:#fff;object-fit:none;object-position:0 0">`, 'button'],
+        ['November content picture on its own colour', `<div style="${at};background:#fff;content:${url(half)}"></div>`, '<div>'],
+        ['Oscar layer picture on its own colour', `<div class="lay uc" style="${at}"></div>`, layer],
+        ['Papa layer background on its own colour', `<div class="lay bc" style="${at}"></div>`, layer],
+      ];
+      const shown: Array<[string, string, string?]> = [
+        ['Quebec image input beside', `<input type="image" alt="" src="${small}" style="${aside}">`],
+        ['Romeo content picture beside', `<div style="${aside};content:${url(small)}"></div>`],
+        ['Sierra background picture beside', `<div style="${aside};background-image:${url(small)}"></div>`],
+        ['Tango layer picture beside', `<div class="side us" style="position:absolute;left:0;top:0;width:0;height:0"></div>`],
+        ['Uniform layer background beside', `<div class="side bs" style="position:absolute;left:0;top:0;width:0;height:0"></div>`],
+        ['Victor words on their ground', `<div style="${at};z-index:-1;background-image:${url(full)}"></div>`],
+        ['Whiskey words over their own layer', '', ' class="ground"'],
+      ];
+      const rows = [
+        ...unsure.map(([words, cover]) => row(words, cover, true)),
+        ...covered.map(([words, cover]) => row(words, cover, true)),
+        ...shown.map(([words, cover, own]) => row(words, cover, false, own)),
+      ];
+      const session = await open(appShell(`${css}<h1>Pictures</h1>${rows.join('')}`), { width: 1024, height: 1100 });
+      await pageNow().waitForFunction(() => Array.from(document.images).every((img) => img.complete) && Array.from(document.querySelectorAll('input[type=image]')).length === 3);
+      await pageNow().waitForTimeout(300);
+      for (const [text, , what] of unsure) {
+        const why = `${what} is drawn over it, and the driver cannot read what it draws there`;
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but the driver cannot be sure a person sees it: ${why}.`);
+        expect(failed(await step(session, `expect-no-text "${text}"`)), text).toMatch(new RegExp(`^"${esc(text)}" is still shown in the main area, paragraph "${esc(text)}" after 1 s \\(at [^)]*\\); a person may still see it: ${esc(why)}\\.$`));
+      }
+      for (const [text, , what] of covered) {
+        expect(failed(await step(session, `expect-text "${text}"`)), text).toBe(`"${text}" is present in the main area, paragraph "${text}", but a person cannot see it: it is covered by ${what}.`);
+        expect(passed(await step(session, `expect-no-text "${text}"`)), text).toBe(`"${text}" is not shown in the whole page; it is present but not visible: it is covered by ${what} (paragraph "${text}")`);
+      }
+      for (const [text] of shown) {
+        expect(passed(await step(session, `expect-text "${text}"`)), text).toBe(`found "${text}" in the main area, paragraph "${text}"`);
+      }
+    }, 120_000);
 
     it('reads a box, an SVG shape or a layer at 0% opacity, its own or that of a box around it, as no cover at all', async () => {
       const row = (words: string, cover: string) => `<div style="position:relative;width:420px;height:40px;margin:8px 0"><p style="margin:0;line-height:40px">${words}</p>${cover}</div>`;
@@ -2681,6 +3049,27 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(failed(await step(session, 'expect-no-text "Enter a number" in "Joint Checking"'))).toMatch(/is still shown in card "Joint Checking"|cannot say "Enter a number" is gone/);
     });
 
+    it('says a region went away, not that it is blank, when the page takes it out after the driver found it and before it looks inside', async () => {
+      const session = await open(
+        shell(
+          `<main><div id="holder"><div style="border:1px solid"><div>Joint Checking</div><div role="alert">Enter a number</div></div></div></main><script>const make=document.createElement.bind(document);document.createElement=(tag,...rest)=>{const made=make(tag,...rest);const holder=document.getElementById('holder');const card=holder.firstElementChild;if(String(tag).toLowerCase()==='canvas'&&window.awayOnLook&&card!==null){card.remove();setTimeout(()=>holder.append(card),0)}return made};</script>`,
+        ),
+      );
+      await pageNow().evaluate(() => {
+        (window as unknown as { awayOnLook: boolean }).awayOnLook = true;
+      });
+      expect(failed(await step(session, 'expect-no-text "Enter a number" in "Joint Checking"'))).toBe(
+        'The driver cannot say "Enter a number" is gone in card "Joint Checking": card "Joint Checking" went away as the driver looked in it, for 1 s.',
+      );
+      expect(failed(await step(session, 'expect-text "Enter a number" in "Joint Checking"'))).toMatch(
+        /^"Enter a number" is not shown in card "Joint Checking" after 1 s \(at [^)]*\)\. The driver could not look: card "Joint Checking" went away as the driver looked in it\.$/,
+      );
+      await pageNow().evaluate(() => {
+        (window as unknown as { awayOnLook: boolean }).awayOnLook = false;
+      });
+      expect(failed(await step(session, 'expect-no-text "Enter a number" in "Joint Checking"'))).toMatch(/^"Enter a number" is still shown in card "Joint Checking"/);
+    });
+
     it('searches only an open modal dialog for regions', async () => {
       const session = await open(
         shell(`<main><div style="border:1px solid"><div>Behind card</div><button>Go</button></div></main><div role="dialog" aria-modal="true" aria-label="Review transactions"><table><tr><td>11/12</td><td>LAKESIDE BOOKS</td><td><input type="checkbox" aria-label="Include LAKESIDE BOOKS" checked></td></tr></table></div>`),
@@ -3229,6 +3618,970 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         delete (window as unknown as Record<string, unknown>).__cairnDriveShim;
       });
       expect(passed(await step(session, 'reload'))).toMatch(/could not tell whether pending saves had landed \(the page has no save marks from the driver\)/);
+    });
+  });
+
+  describe('expect-no-console-warnings', () => {
+    const CHART = 'The width(0) and height(0) of chart should be greater than 0';
+    const SHIM_LINES = [
+      "console.warn('[browser-shim/dialog] directory picker stubbed →', '/Users/you/Documents/Finance Statements')",
+      "console.warn('[browser-shim/dialog] save dialog stubbed →', '/Users/you/Downloads/cairn.csv')",
+      "console.warn('[browser-shim/opener] openPath not supported in browser:', '/Users/you/Documents')",
+      "console.warn('[browser-shim/opener] revealItemInDir not supported in browser:', '/Users/you/Documents/a.pdf')",
+      "console.warn('[browser-shim/http] passing through to native fetch (CORS will apply):', 'https://example.com/a.json')",
+      "console.warn('[browser-shim/api/path] appDataDir stubbed →', '/Users/you/Library/Application Support/com.raymondgochuico.cairn')",
+      "console.warn('[browser-shim/api/path] appConfigDir stubbed →', '/Users/you/Library/Application Support/com.raymondgochuico.cairn')",
+      "console.warn('[browser-shim/fs] writeFile is a no-op in browser mode. Statements archive will not write to disk.')",
+      "console.warn('[browser-shim/api/core] invoke not available in browser mode:', 'backup_now', {})",
+      "console.error(\"Access to fetch at 'https://query1.finance.yahoo.com/v8/finance/chart/VTI' has been blocked by CORS policy\")",
+    ];
+    const served = async (pages: Record<string, string>, first: string): Promise<Session> => {
+      if (browser === null) throw new Error('no browser');
+      context = await browser.newContext({ viewport: VIEWPORT });
+      await context.route('http://drive.test/**', (route) => {
+        const url = new URL(route.request().url());
+        const body = pages[url.pathname];
+        if (body === undefined) return route.fulfill({ status: 404, body: 'none' });
+        return route.fulfill({ contentType: url.pathname.endsWith('.js') ? 'text/javascript' : 'text/html', body });
+      });
+      page = await context.newPage();
+      const session = Session.attach(page, { baseUrl: 'http://drive.test/', out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000 });
+      await page.goto(`http://drive.test${first}`);
+      return session;
+    };
+    const later = (script: string) =>
+      pageNow().evaluate((code) => {
+        new Function(code)();
+      }, script);
+
+    it('fails on warnings, lists each distinct one once with its count and the address where it first came, and leaves errors to expect-no-console-errors', async () => {
+      const session = await served({ '/what-if': shell(`<main>What-If</main><script>console.warn(${JSON.stringify(CHART)})</script>`) }, '/what-if');
+      await later(`history.pushState({}, '', '/spending'); console.warn(${JSON.stringify(CHART)}); console.warn('Another warning');`);
+      const outcome = await step(session, 'expect-no-console-warnings');
+      expect(failed(outcome)).toBe('The app logged 3 console warnings so far (2 distinct). It also logged 0 console errors and 0 page errors (0 lines of known shim noise left out).');
+      expect(!outcome.ok && outcome.next).toBe('Read each warning listed below; fix the cause or, if the browser shim itself logs it and the packaged app cannot, add it to scripts/drive/console-noise.ts.');
+      expect(outcome.details).toEqual([`warning (2 times): ${CHART} (first at /what-if)`, 'warning: Another warning (first at /spending)']);
+      expect(passed(await step(session, 'expect-no-console-errors'))).toBe('no page errors and no console errors so far; 3 warnings (0 lines of known shim noise left out); check them with expect-no-console-warnings');
+    });
+
+    it('passes when only known shim noise was logged and says how many lines it left out, in every console line; the database lines are not noise', async () => {
+      const session = await served({ '/': shell(`<main>Home</main><script>${SHIM_LINES.join(';')}</script>`) }, '/');
+      expect(passed(await step(session, 'expect-no-console-warnings'))).toBe('no console warnings so far; 0 console errors and 0 page errors (10 lines of known shim noise left out)');
+      expect(passed(await step(session, 'expect-no-console-errors'))).toBe('no page errors and no console errors so far; 0 warnings (10 lines of known shim noise left out)');
+      expect(passed(await step(session, 'console'))).toBe('no app errors or warnings so far (10 lines of known shim noise left out)');
+      expect(session.consoleSummary()).toMatchObject({ errors: 0, warnings: 0, pageErrors: 0, leftOut: 10, text: '0 page errors, 0 errors and 0 warnings from the app (10 lines of known shim noise left out)' });
+      await later(`console.warn('[browser-shim/sql] IDB persist failed; data will not survive reload:', 'QuotaExceededError')`);
+      const outcome = await step(session, 'expect-no-console-warnings');
+      expect(failed(outcome)).toBe('The app logged 1 console warning so far (1 distinct). It also logged 0 console errors and 0 page errors (10 lines of known shim noise left out).');
+      expect(outcome.details).toEqual(['warning: [browser-shim/sql] IDB persist failed; data will not survive reload: QuotaExceededError (first at /)']);
+    });
+
+    it('passes on a console error alone, giving the error and page error counts and pointing at expect-no-console-errors', async () => {
+      const session = await served({ '/goals': shell(`<main>Goals</main><script>console.error('Each child in a list should have a unique "key" prop.')</script>`) }, '/goals');
+      expect(passed(await step(session, 'expect-no-console-warnings'))).toBe('no console warnings so far; 1 console error and 0 page errors (0 lines of known shim noise left out); check them with expect-no-console-errors');
+      expect(failed(await step(session, 'expect-no-console-errors'))).toBe('The app logged 0 page errors and 1 console error so far (0 lines of known shim noise left out).');
+    });
+
+    it('judges a shim stub line that comes as an error, and lists it', async () => {
+      const session = await served({ '/': shell(`<main>Home</main><script>console.error('[browser-shim/dialog] save dialog stubbed →', '/x/export.csv')</script>`) }, '/');
+      const outcome = await step(session, 'expect-no-console-errors');
+      expect(failed(outcome)).toBe('The app logged 0 page errors and 1 console error so far (0 lines of known shim noise left out).');
+      expect(outcome.details).toEqual(['error: [browser-shim/dialog] save dialog stubbed → /x/export.csv']);
+    });
+
+    it('hears a warning logged while the page loads, one a dedicated worker logs, and keeps counting the noise across a reload', async () => {
+      const session = await served(
+        {
+          '/': shell(`<main>Home</main><script>console.warn('[browser-shim/api/path] appDataDir stubbed →', '/x'); new Worker('/worker.js')</script>`),
+          '/worker.js': "console.warn('A worker warning')",
+        },
+        '/',
+      );
+      await pageNow().waitForTimeout(300);
+      const outcome = await step(session, 'expect-no-console-warnings');
+      expect(failed(outcome)).toBe('The app logged 1 console warning so far (1 distinct). It also logged 0 console errors and 0 page errors (1 line of known shim noise left out).');
+      expect(outcome.details).toEqual(['warning: A worker warning (first at /)']);
+      passed(await step(session, 'reload'));
+      await pageNow().waitForTimeout(300);
+      expect(failed(await step(session, 'expect-no-console-warnings'))).toBe('The app logged 2 console warnings so far (1 distinct). It also logged 0 console errors and 0 page errors (2 lines of known shim noise left out).');
+    });
+
+    it('hears what a frame logs, but not what a shared worker logs', async () => {
+      const session = await served(
+        {
+          '/': shell(
+            `<main>Home</main><iframe srcdoc="<script>console.warn('A frame warning')</script>"></iframe><script>const shared = new SharedWorker(URL.createObjectURL(new Blob(["console.warn('A shared worker warning'); onconnect = (e) => e.ports[0].postMessage('ready')"], { type: 'text/javascript' }))); shared.port.onmessage = () => document.body.setAttribute('data-shared', 'ready'); shared.port.start();</script>`,
+          ),
+        },
+        '/',
+      );
+      await pageNow().waitForSelector('body[data-shared="ready"]');
+      await pageNow().waitForTimeout(300);
+      const outcome = await step(session, 'expect-no-console-warnings');
+      expect(failed(outcome)).toBe('The app logged 1 console warning so far (1 distinct). It also logged 0 console errors and 0 page errors (0 lines of known shim noise left out).');
+      expect(outcome.details).toEqual(['warning: A frame warning (first at /)']);
+    });
+
+    it('does not wait: a warning logged after the step ran is seen only by a later step', async () => {
+      const session = await served({ '/': shell(`<main>Home</main><script>setTimeout(() => console.warn('Late warning'), 500)</script>`) }, '/');
+      expect(passed(await step(session, 'expect-no-console-warnings'))).toBe('no console warnings so far; 0 console errors and 0 page errors (0 lines of known shim noise left out)');
+      await pageNow().waitForTimeout(800);
+      expect(failed(await step(session, 'expect-no-console-warnings'))).toMatch(/^The app logged 1 console warning so far/);
+    });
+
+    it('never reads console.info, console.log or console.debug', async () => {
+      const session = await served({ '/': shell(`<main>Home</main><script>console.info('[browser-shim/notification] Saved'); console.log('a log line'); console.debug('a debug line')</script>`) }, '/');
+      expect(passed(await step(session, 'expect-no-console-warnings'))).toBe('no console warnings so far; 0 console errors and 0 page errors (0 lines of known shim noise left out)');
+    });
+  });
+
+  describe('expect-one-main-area', () => {
+    const site = async (html: string, address: string, expectMs = 1_000): Promise<Session> => {
+      if (browser === null) throw new Error('no browser');
+      context = await browser.newContext({ viewport: VIEWPORT });
+      await context.route('http://drive.test/**', (route) => route.fulfill({ contentType: 'text/html', body: html }));
+      page = await context.newPage();
+      const session = Session.attach(page, { baseUrl: 'http://drive.test/', out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs, bootMs: 5_000 });
+      await page.goto(`http://drive.test${address}`);
+      return session;
+    };
+    const SKELETON = '<div role="status" aria-label="Loading page">Loading page…</div>';
+    const page_ = (body: string, root = '<div id="root">') => `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;font:16px sans-serif;background:#fff;color:#111}</style></head><body>${root}${body}</div></body></html>`;
+
+    it('fails a page with no main area and names where the loading screen lies, outlined in the failure picture', async () => {
+      const session = await site(shell(SKELETON), '/setup');
+      expect(failed(await step(session, 'expect-one-main-area'))).toBe('The page has no main area (at /setup). The loading screen (status "Loading page") lies at div#root > div[role=status].');
+      const evidence = await session.failureEvidence(1);
+      expect(evidence.outlined).toBe('the loading screen');
+      expect(evidence.screenshot).not.toBeNull();
+    });
+
+    it('passes one main area and names it', async () => {
+      const session = await site(shell('<main id="main"><h1>Spending</h1></main>'), '/spending');
+      expect(passed(await step(session, 'expect-one-main-area'))).toBe('one main area (main#main) at /spending');
+    });
+
+    it('fails two main areas side by side, and a main area inside another, outlining the second', async () => {
+      const sideBySide = await site(shell('<main><h1>One</h1></main><main><h1>Two</h1></main>'), '/two');
+      expect(failed(await step(sideBySide, 'expect-one-main-area'))).toBe('The page has 2 main areas (at /two): div#root > main:nth-of-type(1) and div#root > main:nth-of-type(2).');
+      expect((await sideBySide.failureEvidence(1)).outlined).toBe('the second main area');
+      await context?.close();
+      const nested = await site(shell('<main><div><main><h1>Inner</h1></main></div></main>'), '/nested');
+      expect(failed(await step(nested, 'expect-one-main-area'))).toBe('The page has 2 main areas (at /nested): div#root > main and div#root > main > div > main.');
+      expect((await nested.failureEvidence(1)).outlined).toBe('the second main area');
+    });
+
+    it('does not count a main element whose role attribute makes it something else, nor one that is not drawn', async () => {
+      const presentation = await site(shell('<main role="presentation"><h1>Setup</h1></main>'), '/setup');
+      const outcome = await step(presentation, 'expect-one-main-area');
+      expect(failed(outcome)).toBe('The page has no main area (at /setup).');
+      expect(outcome.details).toEqual(['div#root > main[role=presentation] is not counted: its role attribute makes it presentation']);
+      await context?.close();
+      const hiddenOnes = await site(shell('<main style="visibility:hidden"><h1>A</h1></main><div hidden><main><h1>B</h1></main></div><section style="display:none"><div role="main"><h1>C</h1></div></section>'), '/x');
+      const none = await step(hiddenOnes, 'expect-one-main-area');
+      expect(failed(none)).toBe('The page has no main area (at /x).');
+      expect(none.details).toEqual([
+        'div#root > main is not counted: it is visibility hidden',
+        'div#root > div > main is not counted: div#root > div around it has the hidden attribute',
+        'div#root > section > div[role=main] is not counted: div#root > section around it is display none',
+      ]);
+      await context?.close();
+      const oneOfTwo = await site(shell('<main style="display:none"><h1>Old</h1></main><main id="now"><h1>Now</h1></main>'), '/now');
+      const one = await step(oneOfTwo, 'expect-one-main-area');
+      expect(passed(one)).toBe('one main area (main#now) at /now\ndiv#root > main:nth-of-type(1) is not counted: it is display none');
+    });
+
+    it('does not count a main area that a closed details or content-visibility hidden keeps from being drawn, and counts it once the details is open', async () => {
+      const MAIN = '<main><h1>Setup</h1></main>';
+      const KEPT = (where: string) => `${where} is not counted: a box around it keeps the browser from drawing it`;
+      const refused = async (html: string, details: string[]): Promise<void> => {
+        const outcome = await step(await site(shell(html), '/setup'), 'expect-one-main-area');
+        expect(failed(outcome)).toBe('The page has no main area (at /setup).');
+        expect(outcome.details).toEqual(details);
+        await context?.close();
+      };
+      await refused(`<details><summary>More</summary>${MAIN}</details>`, [KEPT('div#root > details > main')]);
+      await refused(`<div style="content-visibility:hidden">${MAIN}</div>`, [KEPT('div#root > div > main')]);
+      await refused('<main style="content-visibility:hidden"><h1>Setup</h1></main>', ['div#root > main is not counted: it is content-visibility hidden']);
+      const open = await site(shell(`<details open><summary>More</summary>${MAIN}</details>`), '/setup');
+      expect(passed(await step(open, 'expect-one-main-area'))).toBe('one main area (div#root > details > main) at /setup');
+      await context?.close();
+      const beside = await site(shell(`<details><summary>Old</summary>${MAIN}</details><main id="now"><h1>Now</h1></main>`), '/now');
+      expect(passed(await step(beside, 'expect-one-main-area'))).toBe(`one main area (main#now) at /now\n${KEPT('div#root > details > main')}`);
+    });
+
+    it('counts a main area shown with display contents by the box it lies in, since its words are drawn there', async () => {
+      const MAIN = '<main style="display:contents"><h1>Setup</h1></main>';
+      const shown = await site(shell(MAIN), '/setup');
+      expect(passed(await step(shown, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /setup');
+      await context?.close();
+      const closed = await site(shell(`<details><summary>More</summary><div style="display:contents">${MAIN}</div></details>`), '/setup');
+      const outcome = await step(closed, 'expect-one-main-area');
+      expect(failed(outcome)).toBe('The page has no main area (at /setup).');
+      expect(outcome.details).toEqual(['div#root > details > div > main is not counted: a box around it keeps the browser from drawing it']);
+    });
+
+    it('counts a main area by whether it is drawn as the browser tree of a screen reader does, other than in a canvas, below the window and where its own words are kept from being drawn', async () => {
+      await site(shell(''), '/drawn');
+      const MAINS = ['<main><h1>Words</h1></main>', '<main style="display:contents"><h1>Words</h1></main>', '<main style="display:contents">Words</main>', '<main style="display:contents"></main>', '<main style="display:inline">Words</main>', '<main style="width:0;height:0;overflow:hidden"><h1>Words</h1></main>'];
+      const AROUND: Array<(main: string) => string> = [
+        (main) => main,
+        (main) => `<details><summary>S</summary>${main}</details>`,
+        (main) => `<details open><summary>S</summary>${main}</details>`,
+        (main) => `<details><summary>S ${main}</summary><p>x</p></details>`,
+        (main) => `<details><summary>S</summary><summary>${main}</summary></details>`,
+        (main) => `<details><summary><details><summary>S</summary>${main}</details></summary><p>x</p></details>`,
+        (main) => `<details><summary><details open><summary>S</summary>${main}</details></summary><p>x</p></details>`,
+        (main) => `<details><summary>S</summary><details open><summary>S</summary>${main}</details></details>`,
+        (main) => `<details><summary>S</summary><div style="display:contents">${main}</div></details>`,
+        (main) => `<div style="content-visibility:hidden">${main}</div>`,
+        (main) => `<div style="content-visibility:hidden"><div>${main}</div></div>`,
+        (main) => `<span style="content-visibility:hidden">${main}</span>`,
+        (main) => `<div style="display:contents;content-visibility:hidden">${main}</div>`,
+        (main) => `<div style="display:inline-block;content-visibility:hidden">${main}</div>`,
+        (main) => `<div style="content-visibility:auto">${main}</div>`,
+        (main) => `<div hidden="until-found">${main}</div>`,
+        (main) => `<div style="display:none">${main}</div>`,
+        (main) => `<div style="visibility:hidden">${main}</div>`,
+        (main) => `<svg width="200" height="60"><foreignObject width="200" height="60">${main}</foreignObject></svg>`,
+        (main) => `<div style="opacity:0">${main}</div>`,
+        (main) => `<div style="width:0;height:0;overflow:hidden">${main}</div>`,
+      ];
+      const cdp = await context!.newCDPSession(pageNow());
+      const look = async (html: string): Promise<{ counted: number; inTree: number }> => {
+        await pageNow().evaluate(async (inner) => {
+          document.body.innerHTML = `<div id="root">${inner}</div>`;
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        }, html);
+        const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+        const inTree = nodes.filter((node) => !node.ignored && node.role?.value === 'main').length;
+        return { counted: (await pageNow().evaluate(mainAreasProbe, { roles: ARIA_ROLES, layerAttr: LAYER_ATTR })).mains.length, inTree };
+      };
+      const differ: string[] = [];
+      const counts = [0, 0];
+      for (const main of MAINS) {
+        for (const around of AROUND) {
+          const { counted, inTree } = await look(around(main));
+          counts[counted] += 1;
+          if (counted !== inTree) differ.push(`${around(main)}: ${counted} counted, ${inTree} in the tree`);
+        }
+      }
+      expect(differ).toEqual([]);
+      expect(counts[0]).toBeGreaterThan(40);
+      expect(counts[1]).toBeGreaterThan(40);
+      expect(await look(`<video>${MAINS[0]}</video>`)).toEqual({ counted: 0, inTree: 0 });
+      expect(await look(`<canvas>${MAINS[0]}</canvas>`)).toEqual({ counted: 0, inTree: 1 });
+      expect(await look(`<div style="height:9000px"></div><div style="content-visibility:auto">${MAINS[0]}</div>`)).toEqual({ counted: 1, inTree: 0 });
+      expect(await look('<main style="content-visibility:hidden"><h1>Words</h1></main>')).toEqual({ counted: 0, inTree: 1 });
+    });
+
+    it('reads a role in any case of its letters: a second main area written MAIN is counted, one written Main passes, and a main element made PRESENTATION is not one', async () => {
+      const two = await site(shell('<main><h1>One</h1></main><div role="MAIN"><h1>Two</h1></div>'), '/two');
+      expect(failed(await step(two, 'expect-one-main-area'))).toBe('The page has 2 main areas (at /two): div#root > main and div#root > div[role=MAIN].');
+      expect((await two.failureEvidence(1)).outlined).toBe('the second main area');
+      await context?.close();
+      const alone = await site(shell('<div role="Main"><h1>Goals</h1></div>'), '/goals');
+      expect(passed(await step(alone, 'expect-one-main-area'))).toBe('one main area (div#root > div[role=Main]) at /goals');
+      await context?.close();
+      const none = await site(shell('<main role="PRESENTATION"><h1>Setup</h1></main>'), '/setup');
+      const outcome = await step(none, 'expect-one-main-area');
+      expect(failed(outcome)).toBe('The page has no main area (at /setup).');
+      expect(outcome.details).toEqual(['div#root > main[role=PRESENTATION] is not counted: its role attribute makes it presentation']);
+    });
+
+    it('counts as main areas those the browser itself gives the role main, however the role is written', async () => {
+      await site(shell(''), '/roles');
+      const GIVEN = (attributes: string, tag = 'main') => `<${tag} ${attributes}><h1>Words</h1></${tag}>`;
+      const CASES = [
+        ...['', ' ', 'foo', 'foo main', 'foo none', 'main none', 'MAIN', 'PRESENTATION', 'None', 'none presentation', 'generic', 'text', 'region', 'REGION main', 'form', 'form region', 'none region', 'application', 'doc-abstract', 'Graphics-Document', 'dialog'].map((role) =>
+          GIVEN(`role="${role}"`),
+        ),
+        ...['main', 'MAIN', 'Main', ' main ', 'foo&#9;main', '&nbsp;main', 'main presentation', 'presentation main', 'region main', 'form main', 'region form main', 'region none main', 'navigation main', 'foo'].map((role) => GIVEN(`role="${role}"`, 'div')),
+        ...['aria-label="N"', 'aria-label=""', 'aria-label="  "', 'title="N"', 'title=""', 'aria-labelledby="named"', 'aria-labeledby="named"', 'aria-labelledby="nothing"', 'aria-labelledby="nothing named"', 'aria-description="d"'].flatMap((more) => [
+          GIVEN(`role="region" ${more}`),
+          GIVEN(`role="form main" ${more}`, 'div'),
+        ]),
+        ...['aria-atomic', 'aria-braillelabel', 'aria-brailleroledescription', 'aria-busy', 'aria-controls', 'aria-current', 'aria-describedby', 'aria-description', 'aria-details', 'aria-flowto', 'aria-keyshortcuts', 'aria-label', 'aria-labeledby', 'aria-labelledby', 'aria-live', 'aria-owns', 'aria-relevant', 'aria-roledescription', 'aria-disabled', 'aria-expanded', 'aria-haspopup', 'aria-hidden', 'aria-invalid', 'aria-errormessage', 'title', 'tabindex', 'contenteditable'].map((name) =>
+          GIVEN(`role="none" ${name}=""`),
+        ),
+        ...['tabindex="0"', 'tabindex="-1"', 'tabindex="x"', 'contenteditable="true"', 'contenteditable="false"', 'contenteditable="plaintext-only"'].map((more) => GIVEN(`role="presentation" ${more}`)),
+        GIVEN('role="none main" aria-label="N"', 'div'),
+        GIVEN('role="main"', 'section'),
+        '<ul><li role="main">Words</li></ul>',
+        '<img role="main" alt="N" width="20" height="20">',
+        '<svg role="main" width="20" height="20"><text y="15">W</text></svg>',
+        '<button><main>Words</main></button>',
+        '<main><h1>One</h1></main><div role="Main">Two</div><section role="region main">Three</section>',
+      ];
+      const cdp = await context!.newCDPSession(pageNow());
+      const counted: Array<[string, number]> = [];
+      const inTree: Array<[string, number]> = [];
+      for (const html of CASES) {
+        await pageNow().evaluate((inner) => {
+          document.body.innerHTML = `<div id="root">${inner}</div><p id="named">A name</p>`;
+        }, html);
+        const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+        inTree.push([html, nodes.filter((node) => !node.ignored && node.role?.value === 'main').length]);
+        counted.push([html, (await pageNow().evaluate(mainAreasProbe, { roles: ARIA_ROLES, layerAttr: LAYER_ATTR })).mains.length]);
+      }
+      expect(counted).toEqual(inTree);
+      expect(inTree.filter(([, count]) => count > 0).length).toBeGreaterThan(40);
+      expect(inTree.filter(([, count]) => count === 0).length).toBeGreaterThan(30);
+    });
+
+    it('counts an element with role main, a main area that holds nothing, and the body when its role is main', async () => {
+      const byRole = await site(shell('<div role="main" id="content"><h1>Goals</h1></div>'), '/goals');
+      expect(passed(await step(byRole, 'expect-one-main-area'))).toBe('one main area (div#content) at /goals');
+      await context?.close();
+      const empty = await site(shell('<main></main><p>Words outside it</p>'), '/empty');
+      expect(passed(await step(empty, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /empty; it holds nothing');
+      await context?.close();
+      const body = await site(page_('<h1>Hi</h1>', '<div id="root">').replace('<body>', '<body role="main">'), '/body');
+      expect(passed(await step(body, 'expect-one-main-area'))).toBe('one main area (body[role=main]) at /body');
+    });
+
+    it('passes when the loading screen is up inside the one main area, and fails when it lies outside it, outlining it', async () => {
+      const inside = await site(shell(`<main><h1>Setup</h1>${SKELETON}</main>`), '/setup');
+      expect(passed(await step(inside, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /setup; the loading screen is up inside it');
+      await context?.close();
+      const outside = await site(shell(`${SKELETON}<main><h1>Setup</h1></main>`), '/setup');
+      expect(failed(await step(outside, 'expect-one-main-area'))).toBe(
+        'The loading screen lies outside the one main area (at /setup): the main area is div#root > main, and the loading screen (status "Loading page") lies at div#root > div[role=status].',
+      );
+      expect((await outside.failureEvidence(1)).outlined).toBe('the loading screen');
+    });
+
+    const MENU = '<div role="menu" aria-label="Row actions" data-state="open" style="position:fixed;left:40px;top:120px;background:#fff;border:1px solid #999;padding:8px"><div role="menuitem" tabindex="-1">Rename</div></div>';
+    const LIST = MENU.replace('role="menu" aria-label="Row actions"', 'role="listbox" aria-label="Month"').replace('<div role="menuitem" tabindex="-1">Rename</div>', '<div role="option" aria-selected="true">March</div>');
+    const DIALOG = '<div role="dialog" aria-modal="true" aria-label="Add goal" data-state="open" style="position:fixed;top:40px;left:40px;background:#fff;border:1px solid #000;padding:16px"><button>Save</button></div>';
+    const TIP = '<div role="tooltip" style="position:fixed;left:40px;top:120px">A tip</div>';
+    const beside = (inRoot: string, afterRoot: string) => page_(`${inRoot}</div>${afterRoot}`);
+    const UNREACHED = (main: string, hiddenBy: string, aside = '') =>
+      `The one main area (${main}) cannot be reached by a screen reader (at /x): ${hiddenBy}, and no dialog, menu or list is open over the page that would hide it for the moment${aside}.`;
+    const TAKE_IT_OFF = 'Take aria-hidden or inert off the main area, or off the box around it, while nothing is open over the page.';
+    const closeFirst = (open_: string) => `Close the ${open_} and run the step again. If it still fails, take aria-hidden or inert off the main area, or off the box around it.`;
+
+    it('counts a main area a modal dialog hides from assistive technology, and says so', async () => {
+      const radix = await site(
+        page_(
+          '<main><h1>Goals</h1></main></div><div role="dialog" aria-modal="true" aria-labelledby="t" style="position:fixed;top:40px;left:40px;background:#fff;border:1px solid #000;padding:16px"><h2 id="t">Add goal</h2><button>Save</button>',
+          '<div id="root" aria-hidden="true">',
+        ),
+        '/goals',
+      );
+      expect(passed(await step(radix, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /goals; hidden behind dialog "Add goal" for now');
+      await context?.close();
+      const native = await site(shell('<main><h1>Page</h1></main><dialog id="d" aria-label="Note"><p>A note</p></dialog><script>document.getElementById("d").showModal()</script>'), '/page');
+      expect(passed(await step(native, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /page; hidden behind dialog "Note" for now');
+      await context?.close();
+    });
+
+    it('fails a main area no screen reader can reach while nothing is open over the page, names where it is hidden and outlines it', async () => {
+      const CASES: Array<[string, string, string]> = [
+        ['<main aria-hidden="true"><h1>Hidden main</h1></main>', 'div#root > main', 'aria-hidden on div#root > main'],
+        ['<main inert><h1>Inert main</h1></main>', 'div#root > main', 'inert on div#root > main'],
+        ['<div aria-hidden="true"><main><h1>Wrapped main</h1></main></div>', 'div#root > div > main', 'aria-hidden on div#root > div'],
+        ['<div inert><section aria-hidden="false"><main><h1>Wrapped main</h1></main></section></div>', 'div#root > div > section > main', 'inert on div#root > div'],
+      ];
+      for (const [html, main, hiddenBy] of CASES) {
+        const session = await site(shell(html), '/x', 100);
+        const outcome = await step(session, 'expect-one-main-area');
+        expect(failed(outcome)).toBe(UNREACHED(main, hiddenBy));
+        expect(outcome).toMatchObject({ next: TAKE_IT_OFF, details: undefined });
+        const evidence = await session.failureEvidence(1);
+        expect(evidence.outlined).toBe('the main area');
+        expect(evidence.screenshot).not.toBeNull();
+        await context?.close();
+      }
+    });
+
+    it('passes a main area hidden behind an open menu or list, and names it', async () => {
+      const HIDDEN = '<main aria-hidden="true" data-aria-hidden="true"><h1>Accounts</h1><button aria-haspopup="menu" aria-expanded="true" id="more">More for Joint Checking</button></main>';
+      const CASES: Array<[string, string]> = [
+        [MENU, 'the open menu "Row actions"'],
+        [LIST, 'the open list "Month"'],
+        [LIST.replace(' aria-label="Month"', ''), 'the open list'],
+        [MENU.replace('aria-label="Row actions"', 'aria-labelledby="more"'), 'the open menu "More for Joint Checking"'],
+        [MENU.replace(' data-state="open"', '').replace('role="menu"', 'role="MENU"'), 'the open menu "Row actions"'],
+        [`<div aria-live="polite" role="status" style="position:fixed;right:8px;top:8px">Saved</div>${TIP}${MENU}<div role="menu" aria-label="Move to" data-state="open" style="position:fixed;left:200px;top:120px">Savings</div>`, 'the open menu "Move to"'],
+      ];
+      for (const [open_, name] of CASES) {
+        const session = await site(beside(HIDDEN, open_), '/x');
+        expect(passed(await step(session, 'expect-one-main-area'))).toBe(`one main area (div#root > main) at /x; hidden behind ${name} for now`);
+        await context?.close();
+      }
+      const root = await site(page_(`<nav><a href="#">Home</a></nav><main><h1>Accounts</h1></main></div>${LIST}`, '<div id="root" aria-hidden="true">'), '/x');
+      expect(passed(await step(root, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /x; hidden behind the open list "Month" for now');
+    });
+
+    it('does not take a tooltip, a closing or hidden menu, or a menu inside the main area for what hides it, nor a menu or dialog the rest of the page is not hidden behind', async () => {
+      const HIDDEN = '<main aria-hidden="true"><h1>Accounts</h1></main>';
+      const BY = 'aria-hidden on div#root > main';
+      const CASES: Array<[string, string, string]> = [
+        [beside(HIDDEN, TIP), '', TAKE_IT_OFF],
+        [beside(HIDDEN, MENU.replace('data-state="open"', 'data-state="closed"')), '', TAKE_IT_OFF],
+        [beside(HIDDEN, `<div aria-hidden="true">${MENU}</div>`), '', TAKE_IT_OFF],
+        [beside(HIDDEN, `<div inert>${LIST}</div>`), '', TAKE_IT_OFF],
+        [beside(HIDDEN, `<div style="display:none">${MENU}</div>`), '', TAKE_IT_OFF],
+        [beside(HIDDEN, `<div style="opacity:0">${MENU}</div>`), '', TAKE_IT_OFF],
+        [shell(`<main aria-hidden="true"><h1>Accounts</h1>${MENU.replace('position:fixed', 'position:static')}</main>`), '', TAKE_IT_OFF],
+        [beside(`<nav><a href="#">Home</a></nav>${HIDDEN}`, MENU), ' (the menu "Row actions" is open, but the rest of the page is not hidden behind it)', closeFirst('menu')],
+        [beside(`<div role="listbox" aria-label="Accounts"><div role="option" aria-selected="true">Joint Checking</div></div><p>Pick one</p>${HIDDEN}`, ''), ' (the list "Accounts" is open, but the rest of the page is not hidden behind it)', closeFirst('list')],
+        [beside(`<nav><a href="#">Home</a></nav>${HIDDEN}`, MENU.replace(' aria-label="Row actions"', '')), ' (a menu is open, but the rest of the page is not hidden behind it)', closeFirst('menu')],
+        [beside(`<p>Filters</p>${HIDDEN}`, DIALOG.replace(' aria-modal="true"', '')), ' (dialog "Add goal" is open, but the rest of the page is not hidden behind it)', TAKE_IT_OFF],
+        [beside(`<p>Filters</p>${HIDDEN}`, DIALOG.replace(' aria-modal="true" aria-label="Add goal"', '')), ' (a dialog is open, but the rest of the page is not hidden behind it)', TAKE_IT_OFF],
+        [shell(`<main aria-hidden="true"><h1>Accounts</h1>${DIALOG}</main>`), ' (dialog "Add goal" is open, but it is hidden with the main area)', TAKE_IT_OFF],
+      ];
+      for (const [html, aside, next] of CASES) {
+        const session = await site(html, '/x', 100);
+        const outcome = await step(session, 'expect-one-main-area');
+        expect(failed(outcome)).toBe(UNREACHED('div#root > main', BY, aside));
+        expect(outcome).toMatchObject({ next });
+        expect((await session.failureEvidence(1)).outlined).toBe('the main area');
+        await context?.close();
+      }
+    });
+
+    it('names a dialog behind an open list as what hides the main area, and the list where the dialog lies in the main area', async () => {
+      const behind = await site(page_(`<main><h1>Goals</h1></main></div><div aria-hidden="true">${DIALOG}</div>${LIST}`, '<div id="root" aria-hidden="true">'), '/goals');
+      expect(passed(await step(behind, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /goals; hidden behind dialog "Add goal" for now');
+      await context?.close();
+      const gate = await site(page_(`<main><h1>Before you begin</h1>${DIALOG}</main></div>${LIST}`, '<div id="root" aria-hidden="true">'), '/goals');
+      expect(passed(await step(gate, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /goals; hidden behind the open list "Month" for now');
+    });
+
+    it('names the dialog opened with showModal that hides the main area, and fails when that dialog draws nothing', async () => {
+      const note = (style: string) => `<dialog id="d" aria-label="Note" style="${style}"><p>A note</p></dialog><script>document.getElementById("d").showModal()</script>`;
+      const inside = await site(shell(`<main><h1>Page</h1>${note('')}</main>`), '/x');
+      expect(passed(await step(inside, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /x; hidden behind dialog "Note" for now');
+      await context?.close();
+      const older = await site(shell(`<main><h1>Page</h1></main>${note('')}${DIALOG}`), '/x');
+      expect(passed(await step(older, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /x; hidden behind the modal dialog#d for now');
+      await context?.close();
+      const blank = await site(shell(`<main><h1>Page</h1></main>${note('width:0;height:0;border:0;padding:0;overflow:hidden')}`), '/x', 100);
+      const outcome = await step(blank, 'expect-one-main-area');
+      expect(failed(outcome)).toBe('The one main area (div#root > main) cannot be reached by a screen reader (at /x): the modal dialog#d is open over the page, but draws nothing.');
+      expect(outcome).toMatchObject({ next: 'Close that dialog, or give it something to show.' });
+    });
+
+    it('does not count a main area hidden with nothing open beside one a screen reader can reach, and says where it is hidden', async () => {
+      const LEFT_OUT = 'div#root > div > main is not counted: aria-hidden on div#root > div hides it from a screen reader, and no dialog, menu or list is open over the page that would hide it for the moment';
+      const old = '<div aria-hidden="true"><main><h1>Old</h1></main></div>';
+      const one = await site(shell(`${old}<main id="now"><h1>Now</h1></main>`), '/x');
+      expect(passed(await step(one, 'expect-one-main-area'))).toBe(`one main area (main#now) at /x\n${LEFT_OUT}`);
+      await context?.close();
+      const loading = await site(shell(`${old}<main id="now"><h1>Now</h1>${SKELETON}</main>`), '/x');
+      expect(passed(await step(loading, 'expect-one-main-area'))).toBe(`one main area (main#now) at /x; the loading screen is up inside it\n${LEFT_OUT}`);
+      await context?.close();
+      const two = await site(shell(`${old}<main id="now"><h1>Now</h1></main><main id="too"><h1>Too</h1></main>`), '/x');
+      const many = await step(two, 'expect-one-main-area');
+      expect(failed(many)).toBe('The page has 2 main areas (at /x): main#now and main#too.');
+      expect(many).toMatchObject({ details: [LEFT_OUT] });
+      await context?.close();
+      const none = await site(shell(`${old}<main inert><h1>Now</h1></main>`), '/x');
+      const unreached = await step(none, 'expect-one-main-area');
+      expect(failed(unreached)).toBe(
+        'None of the 2 main areas (div#root > div > main and div#root > main) can be reached by a screen reader (at /x): aria-hidden on div#root > div and inert on div#root > main, and no dialog, menu or list is open over the page that would hide them for the moment.',
+      );
+      expect((await none.failureEvidence(1)).outlined).toBe('the first main area');
+      await context?.close();
+      const behind = await site(page_(`<main><h1>One</h1></main><main><h1>Two</h1></main></div>${DIALOG}`, '<div id="root" aria-hidden="true">'), '/x');
+      expect(failed(await step(behind, 'expect-one-main-area'))).toBe('The page has 2 main areas (at /x): div#root > main:nth-of-type(1) and div#root > main:nth-of-type(2).');
+    });
+
+    it('looks again while a dialog that is closing still hides the page, and fails once the time is up', async () => {
+      const CLOSING = page_(`<main><h1>Goals</h1></main></div>${DIALOG.replace('data-state="open"', 'data-state="closed"')}`, '<div id="root" aria-hidden="true">');
+      const session = await site(CLOSING, '/x');
+      await pageNow().evaluate(() => {
+        setTimeout(() => {
+          document.querySelector('[role="dialog"]')?.remove();
+          document.getElementById('root')?.removeAttribute('aria-hidden');
+        }, 900);
+      });
+      expect(passed(await step(session, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /x');
+      await context?.close();
+      const stuck = await site(CLOSING, '/x');
+      const start = performance.now();
+      expect(failed(await step(stuck, 'expect-one-main-area'))).toBe(UNREACHED('div#root > main', 'aria-hidden on div#root'));
+      expect(performance.now() - start).toBeGreaterThan(1_000);
+    });
+
+    it('reads aria-hidden and inert as the browser does, whatever their value is', async () => {
+      await site(shell(''), '/hidden');
+      const cdp = await context!.newCDPSession(pageNow());
+      const reached: string[] = [];
+      const inTree: string[] = [];
+      for (const name of ['aria-hidden', 'inert']) {
+        for (const value of ['true', 'TRUE', ' true ', '1', '0', 'yes', 'null', ' ', '', 'false', 'FALSE', ' false ', 'undefined', 'Undefined']) {
+          for (const html of [`<main ${name}="${value}"><h1>Words</h1></main>`, `<div ${name}="${value}"><main><h1>Words</h1></main></div>`]) {
+            await pageNow().evaluate((inner) => {
+              document.body.innerHTML = inner;
+            }, html);
+            const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+            if (nodes.some((node) => !node.ignored && node.role?.value === 'main')) inTree.push(html);
+            const areas = await pageNow().evaluate(mainAreasProbe, { roles: ARIA_ROLES, layerAttr: LAYER_ATTR });
+            if (areas.mains[0].hidden === null) reached.push(html);
+          }
+        }
+      }
+      expect(reached).toEqual(inTree);
+      expect(inTree).toHaveLength(10);
+    });
+
+    it('fails the disclaimer gate of r8 at eaddcefe: a dialog in a portal and no main area anywhere', async () => {
+      const gate = await site(
+        page_(
+          '</div><div data-state="open" aria-hidden="true" style="position:fixed;inset:0;background:rgba(0,0,0,.8)"></div><div role="dialog" aria-modal="true" aria-labelledby="r2" aria-describedby="r3" data-state="open" tabindex="-1" style="position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:#fff;padding:24px"><div><h2 id="r2">Disclaimer</h2><p id="r3">Version 1.5</p></div><div><p>This app is an educational and personal-tracking tool.</p></div><label><input type="checkbox" aria-label="I have read and understand the above."> I have read and understand the above.</label><button>Accept and continue</button>',
+          '<div id="root" aria-hidden="true" data-aria-hidden="true">',
+        ),
+        '/',
+      );
+      expect(failed(await step(gate, 'expect-one-main-area'))).toBe('The page has no main area (at /).');
+    });
+
+    it('does not look into shadow roots or frames', async () => {
+      const shadow = await site(shell('<div id="host"></div><script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = "<main><h1>In the shadow</h1></main>";</script>'), '/shadow');
+      expect(failed(await step(shadow, 'expect-one-main-area'))).toBe('The page has no main area (at /shadow).');
+      await context?.close();
+      const framed = await site(shell('<iframe srcdoc="<main><h1>In the frame</h1></main>"></iframe>'), '/framed');
+      expect(failed(await step(framed, 'expect-one-main-area'))).toBe('The page has no main area (at /framed).');
+    });
+  });
+
+  describe('hold-requests and release-requests', () => {
+    interface HoldServer {
+      base: string;
+      host: string;
+      seen: string[];
+      upgrades: () => number;
+      close: () => Promise<void>;
+    }
+    const LOADER = `<script>
+      document.getElementById('load').addEventListener('click', () => {
+        const status = document.createElement('div');
+        status.setAttribute('role', 'status');
+        status.setAttribute('aria-label', 'Loading page');
+        status.textContent = 'Loading';
+        document.querySelector('main').append(status);
+        import('/late.js').then((m) => { status.remove(); document.getElementById('out').textContent = m.text; });
+      });
+    </script>`;
+    const PAGES: Record<string, string> = {
+      '/': shell(`<main><h1>Home</h1><button id="load">Load</button><p id="out">Nothing loaded</p></main>${LOADER}`),
+      '/boot': shell(`<main><h1>Boot</h1><div role="status" aria-label="Loading page">Loading</div><p id="out"></p></main><script>import('/late.js').then((m) => { document.querySelector('[role=status]').remove(); document.getElementById('out').textContent = m.text; });</script>`),
+      '/crash': shell(`<main><h1>Crash</h1><button id="go">Start</button></main><script>document.getElementById('go').addEventListener('click', () => { document.getElementById('root').replaceChildren(); import('/late.js').then((m) => { document.getElementById('root').textContent = m.text; }); });</script>`),
+      '/own': shell(`<main><h1>Own</h1><button id="go">Hooks</button></main><script>document.getElementById('go').addEventListener('click', () => { import('/scripts/drive/shim-hooks/marks.ts'); });</script>`),
+      '/stall': shell(`<main><h1>Stall</h1><button id="go">Ask</button></main><script>document.getElementById('go').addEventListener('click', () => { fetch('/never-answered.json'); });</script>`),
+      '/page': shell('<main><h1>Page</h1><p>Words on the page</p><label>Name <input value="Ray"></label></main>'),
+      '/setup': shell(
+        `<main><h1>Setup</h1><div role="status" aria-label="Loading page">Loading</div><p id="out"></p></main><script>import('/src/pages/setup/Wizard.js').then((m) => { document.querySelector('[role=status]').remove(); document.getElementById('out').textContent = m.text; });</script>`,
+      ),
+      '/blank-boot':
+        '<!doctype html><html><body><div id="root"></div><script>import("/src/blank-boot/main.js").then((m) => { document.getElementById("root").innerHTML = "<main>" + m.text + "</main>"; });</script></body></html>',
+      '/sent-on': shell(
+        `<main><h1>Sent on</h1><button id="go">Load</button><p id="out"></p></main><script>document.getElementById('go').addEventListener('click', () => { import('/moved.js').then((m) => { document.getElementById('out').textContent = m.text; }); });</script>`,
+      ),
+      '/framed': shell('<main><h1>Framed</h1><iframe src="/inside-page"></iframe></main>'),
+      '/inside-page': shell('<main><p>Words in the frame</p></main>'),
+      '/workers': shell(`<main><h1>Workers</h1><p id="out"></p></main><script>
+        window.startWorkers = () => {
+          new Worker('/worker.js');
+          const shared = new SharedWorker('/shared.js');
+          shared.port.onmessage = (event) => { document.getElementById('out').textContent = event.data; };
+          shared.port.start();
+          window.socket = new WebSocket('ws://' + location.host + '/data.json?from=socket');
+        };
+      </script>`),
+    };
+    const FILES: Record<string, [string, string]> = {
+      '/late.js': ['text/javascript', "export const text = 'Loaded the late part';"],
+      '/src/pages/setup/Wizard.js': ['text/javascript', "export const text = 'Step one of the wizard';"],
+      '/src/blank-boot/main.js': ['text/javascript', "export const text = 'Started';"],
+      '/data.json': ['application/json', '{"ok":true}'],
+      '/worker.js': ['text/javascript', "fetch('/data.json?from=worker').then((r) => r.text()).then((t) => postMessage(t));"],
+      '/shared.js': ['text/javascript', "onconnect = (event) => { const port = event.ports[0]; fetch('/data.json?from=shared').then((r) => r.text()).then((t) => port.postMessage('shared worker got ' + t)); };"],
+      '/scripts/drive/shim-hooks/marks.ts': ['text/javascript', 'export const marks = 1;'],
+    };
+    const SENT_ON: Record<string, string> = { '/moved.js': '/late.js', '/moved-page': '/page' };
+    const holdServer = (): Promise<HoldServer> =>
+      new Promise((resolve) => {
+        const seen: string[] = [];
+        let upgrades = 0;
+        const sockets: Duplex[] = [];
+        const server = createHttpServer((request, response) => {
+          const url = request.url ?? '/';
+          seen.push(url);
+          if (url.startsWith('/never-answered')) return;
+          const sentOn = SENT_ON[url];
+          if (sentOn !== undefined) {
+            response.writeHead(302, { location: sentOn, 'cache-control': 'no-store' });
+            response.end();
+            return;
+          }
+          const file = FILES[url.split('?')[0]];
+          if (file !== undefined) {
+            response.writeHead(200, { 'content-type': file[0], 'cache-control': 'no-store' });
+            response.end(file[1]);
+            return;
+          }
+          const html = PAGES[url.split('?')[0]];
+          response.writeHead(html === undefined ? 404 : 200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
+          response.end(html ?? 'none');
+        });
+        server.on('upgrade', (request, socket) => {
+          upgrades += 1;
+          sockets.push(socket);
+          const accept = createHash('sha1').update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+          socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+          socket.on('error', () => undefined);
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const address = server.address();
+          const port = typeof address === 'object' && address !== null ? address.port : 0;
+          resolve({
+            base: `http://127.0.0.1:${port}/`,
+            host: `127.0.0.1:${port}`,
+            seen,
+            upgrades: () => upgrades,
+            close: () =>
+              new Promise<void>((done) => {
+                for (const socket of sockets) socket.destroy();
+                server.closeAllConnections();
+                server.close(() => done());
+              }),
+          });
+        });
+      });
+    let servers: HoldServer[] = [];
+    afterEach(async () => {
+      await context?.close();
+      context = null;
+      for (const server of servers) await server.close();
+      servers = [];
+    });
+    const holding = async (first: string | null, extra: Partial<SessionOptions> = {}): Promise<{ session: Session; server: HoldServer }> => {
+      if (browser === null) throw new Error('no browser');
+      const server = await holdServer();
+      servers.push(server);
+      context = await browser.newContext({ viewport: VIEWPORT });
+      const opened = await context.newPage();
+      globalPage(opened);
+      const session = Session.attach(opened, { baseUrl: server.base, out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000, ...extra });
+      if (first !== null) await opened.goto(`${server.base.slice(0, -1)}${first}`);
+      return { session, server };
+    };
+    const until = async (check: () => boolean | Promise<boolean>) => {
+      for (let tries = 0; !(await check()); tries += 1) {
+        if (tries >= 60) throw new Error('waited 60 times 50 ms');
+        await pageNow().waitForTimeout(50);
+      }
+    };
+    const firstOpen = async (extra: Partial<SessionOptions> = {}): Promise<{ session: Session; server: HoldServer }> => {
+      const made = await holding(null, extra);
+      (made.session as unknown as { loaded: boolean }).loaded = false;
+      return made;
+    };
+    const within = async <T>(ms: number, work: Promise<T>): Promise<T> => {
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`still running after ${ms / 1000} s`)), ms);
+      });
+      try {
+        return await Promise.race([work, late]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const keepBusy = async (ms: number): Promise<void> => {
+      await pageNow().evaluate((length) => {
+        setTimeout(() => {
+          const end = performance.now() + length;
+          while (performance.now() < end);
+        }, 0);
+      }, ms);
+      await new Promise((done) => setTimeout(done, 100));
+    };
+    const itself = (address: string, ...texts: string[]) => `; the page's own address ${address} also holds ${texts.map((text) => `"${text}"`).join(' and ')}; the driver does not hold the page itself`;
+    const UNMARKED = 'the driver could not take its marks out of the page, because it did not answer for 1 s; they may still be in it';
+
+    it('holds the module a click asks for, so the click and a snapshot show the loading screen, and release-requests lets it load; a module loaded already makes no request', async () => {
+      const { session } = await holding('/');
+      expect(passed(await step(session, 'hold-requests /late.js'))).toBe(
+        'holding every request the page makes to the dev server whose address holds "/late.js", until release-requests or the end of the run',
+      );
+      expect(passed(await step(session, 'click Load'))).toBe('clicked button "Load" in the main area; held 1 request (/late.js); the page shows its loading screen');
+      expect(passed(await step(session, 'snapshot'))).toMatch(/status "Loading page"/);
+      expect(passed(await step(session, 'release-requests'))).toBe('released 1 held request (/late.js); the page settled at /');
+      expect(passed(await step(session, 'expect-text "Loaded the late part"'))).toMatch(/^found "Loaded the late part"/);
+      expect(passed(await step(session, 'hold-requests /late.js'))).toMatch(/^holding every request/);
+      expect(passed(await step(session, 'click Load'))).toBe('clicked button "Load" in the main area; nothing held yet; the page shows no loading screen');
+      expect(failed(await step(session, 'release-requests'))).toBe('hold-requests held nothing: no address the page asked for had "/late.js" in it.');
+      expect(session.holdsRecord()).toEqual({
+        texts: ['/late.js'],
+        requests: [{ address: '/late.js', heldAt: 1, end: 'released', endedAt: 1 }],
+        endedWithRun: false,
+      });
+    });
+
+    it('says which request to the dev server it had not seen end when the page did not settle after a step, with no hold on', async () => {
+      const { session } = await holding('/stall');
+      expect(passed(await step(session, 'click Ask'))).toBe(
+        'clicked button "Ask" in the main area; the page did not settle within 2 s after this step (the driver had not seen 1 request to the dev server end: /never-answered.json)',
+      );
+    });
+
+    it('fails release-requests when the hold held nothing, and never holds the driver\'s own requests', async () => {
+      const { session } = await holding('/own');
+      passed(await step(session, 'hold-requests /nothing-asks-for-this.js'));
+      passed(await step(session, 'hold-requests shim-hooks'));
+      expect(passed(await step(session, 'click Hooks'))).toBe('clicked button "Hooks" in the main area; nothing held yet; the page shows no loading screen');
+      const outcome = await step(session, 'release-requests');
+      expect(failed(outcome)).toBe(
+        'hold-requests held nothing: no address the page asked for had "/nothing-asks-for-this.js" or "shim-hooks" in it, apart from the driver\'s own (/scripts/drive/shim-hooks/marks.ts), which it never holds.',
+      );
+      expect(!outcome.ok && outcome.next).toBe('Hold a request before the step that makes it: a module the page has loaded already is not asked for again. Give part of the address as the dev server has it, such as /src/pages/setup/SetupWizard.tsx.');
+      expect(failed(await step(session, 'release-requests'))).toBe('release-requests found no hold to end: no hold-requests step came since the run started or since the last release-requests.');
+    });
+
+    it('adds a second hold while a request is held, counts a request the page gives up on, and lets every held request go at once', async () => {
+      const { session } = await holding('/');
+      passed(await step(session, 'hold-requests /late.js'));
+      passed(await step(session, 'click Load'));
+      expect(passed(await step(session, 'hold-requests /data.json'))).toBe(
+        'holding every request the page makes to the dev server whose address holds "/late.js" or "/data.json", until release-requests or the end of the run; 1 request is held now (/late.js)',
+      );
+      await pageNow().evaluate(() => {
+        const w = window as unknown as Record<string, unknown>;
+        const stop = new AbortController();
+        w.stop = stop;
+        w.kept = fetch('/data.json?kept=1').then((r) => r.json());
+        w.dropped = fetch('/data.json?dropped=1', { signal: stop.signal }).catch((e: Error) => e.name);
+      });
+      await until(() => session.heldNow().length === 3);
+      await pageNow().evaluate(() => ((window as unknown as Record<string, AbortController>).stop).abort());
+      await until(() => session.heldNow().length === 2);
+      expect(passed(await step(session, 'release-requests'))).toBe(
+        'released 2 held requests (/late.js, /data.json?kept=1); the page gave up on 1 held request (/data.json?dropped=1); the page settled at /',
+      );
+      expect(await pageNow().evaluate(() => (window as unknown as Record<string, Promise<unknown>>).kept)).toEqual({ ok: true });
+      expect(await pageNow().evaluate(() => (window as unknown as Record<string, Promise<unknown>>).dropped)).toBe('AbortError');
+    });
+
+    it('holds what a dedicated worker asks for, but not what a shared worker asks for, nor a WebSocket', async () => {
+      const { session, server } = await holding('/workers');
+      passed(await step(session, 'hold-requests /data.json'));
+      await pageNow().evaluate(() => (window as unknown as Record<string, () => void>).startWorkers());
+      await until(() => session.heldNow().length === 1 && server.upgrades() === 1 && server.seen.includes('/data.json?from=shared'));
+      expect(session.heldNow()).toEqual(['/data.json?from=worker']);
+      expect(server.seen).not.toContain('/data.json?from=worker');
+      expect(passed(await step(session, 'expect-text "shared worker got"'))).toMatch(/^found/);
+      expect(passed(await step(session, 'release-requests'))).toBe(
+        'released 1 held request (/data.json?from=worker); the page did not settle within 2 s at /workers (the driver had not seen 1 request to the dev server end: /shared.js)',
+      );
+      await until(() => server.seen.includes('/data.json?from=worker'));
+    });
+
+    it('leaves a held request behind when the page loads again, holds the new one, and says the reload shows the loading screen', async () => {
+      const { session, server } = await holding(null);
+      passed(await step(session, 'hold-requests /late.js'));
+      await pageNow().goto(`${server.base}boot`, { waitUntil: 'commit' });
+      await until(() => session.heldNow().length === 1);
+      expect(passed(await step(session, 'reload'))).toMatch(/^reloaded at \/boot .*; held 1 request \(\/late\.js\); the page shows its loading screen$/);
+      expect(passed(await step(session, 'release-requests'))).toBe(
+        'released 1 held request (/late.js); 1 held request was left behind when the page loaded again (/late.js); the page settled at /boot',
+      );
+      expect(passed(await step(session, 'expect-text "Loaded the late part"'))).toMatch(/^found/);
+    });
+
+    it('fails an action that leaves the app root empty while a request is held, as a crash does, and names the held request', async () => {
+      const { session } = await holding('/crash');
+      passed(await step(session, 'hold-requests /late.js'));
+      const outcome = await step(session, 'click Start');
+      expect(failed(outcome)).toBe(
+        'The app went blank after clicking button "Start": its root element holds nothing, which is how a crash looks (at /crash). 1 request is held (/late.js).',
+      );
+    });
+
+    it('keeps blocking another origin while a hold is on, without --allow-network', async () => {
+      if (browser === null) throw new Error('no browser');
+      const other = await holdServer();
+      servers.push(other);
+      const { session, server } = await holding(null);
+      await session.guardNetwork(pageNow().context());
+      await pageNow().goto(server.base);
+      passed(await step(session, 'hold-requests /data.json'));
+      await pageNow().evaluate((otherBase) => {
+        const w = window as unknown as Record<string, unknown>;
+        w.own = fetch('/data.json?own=1').then((r) => r.json());
+        w.away = fetch(`${otherBase}data.json?away=1`).then(() => 'reached', () => 'blocked');
+      }, other.base);
+      await until(() => session.heldNow().length === 1);
+      expect(await pageNow().evaluate(() => (window as unknown as Record<string, Promise<string>>).away)).toBe('blocked');
+      expect(other.seen).toEqual([]);
+      expect(session.networkSummary().outside).toEqual([{ host: other.host, count: 1 }]);
+      expect(passed(await step(session, 'release-requests'))).toBe('released 1 held request (/data.json?own=1); the page settled at /');
+    });
+
+    it('lets the page itself load when its own address holds the text, says so where the page loads and where a hold is set, and still holds the code whose address holds it', async () => {
+      const { session } = await firstOpen();
+      expect(passed(await step(session, 'hold-requests /setup', 1))).toBe(
+        'holding every request the page makes to the dev server whose address holds "/setup", until release-requests or the end of the run',
+      );
+      expect(passed(await within(15_000, step(session, 'open /setup', 2)))).toBe(
+        `at /setup; held 1 request (/src/pages/setup/Wizard.js); the page shows its loading screen${itself('/setup', '/setup')}`,
+      );
+      expect(passed(await within(15_000, step(session, 'snapshot', 3)))).toMatch(/status "Loading page"/);
+      const reloaded = passed(await within(15_000, step(session, 'reload', 4)));
+      expect(reloaded).toMatch(/^reloaded at \/setup /);
+      expect(reloaded.endsWith(`; held 1 request (/src/pages/setup/Wizard.js); the page shows its loading screen${itself('/setup', '/setup')}`)).toBe(true);
+      expect(passed(await step(session, 'hold-requests /set', 5))).toBe(
+        `holding every request the page makes to the dev server whose address holds "/setup" or "/set", until release-requests or the end of the run; 1 request is held now (/src/pages/setup/Wizard.js)${itself('/setup', '/setup', '/set')}`,
+      );
+      expect(passed(await step(session, 'release-requests', 6))).toBe(
+        'released 1 held request (/src/pages/setup/Wizard.js); 1 held request was left behind when the page loaded again (/src/pages/setup/Wizard.js); the page settled at /setup',
+      );
+      expect(passed(await step(session, 'expect-text "Step one of the wizard"', 7))).toMatch(/^found/);
+      expect(session.holdsRecord()).toEqual({
+        texts: ['/setup', '/set'],
+        requests: [
+          { address: '/src/pages/setup/Wizard.js', heldAt: 2, end: 'left behind', endedAt: 4 },
+          { address: '/src/pages/setup/Wizard.js', heldAt: 4, end: 'released', endedAt: 6 },
+        ],
+        endedWithRun: false,
+      });
+    }, 60_000);
+
+    it('opens and reloads a page when only its own address holds the text, leaves it as it was served, and release-requests counts the page as not held', async () => {
+      const { session } = await firstOpen();
+      passed(await step(session, 'hold-requests /page'));
+      expect(passed(await within(15_000, step(session, 'open /page')))).toBe(`at /page; nothing held yet; the page shows no loading screen${itself('/page', '/page')}`);
+      expect(passed(await step(session, 'expect-text "Words on the page"'))).toMatch(/^found/);
+      const before = await pageNow().evaluate(() => document.documentElement.outerHTML);
+      expect(passed(await within(15_000, step(session, 'reload'))).endsWith(`; nothing held yet; the page shows no loading screen${itself('/page', '/page')}`)).toBe(true);
+      expect(await pageNow().evaluate(() => document.documentElement.outerHTML)).toBe(before);
+      expect(passed(await step(session, 'expect-enabled Name'))).not.toMatch(/own address/);
+      expect(failed(await step(session, 'release-requests'))).toBe(
+        'hold-requests held nothing: no address the page asked for had "/page" in it, apart from the page itself (/page), which the driver never holds.',
+      );
+    }, 60_000);
+
+    it('matches a module the server sends on to another address by the address asked for', async () => {
+      const { session } = await holding('/sent-on');
+      passed(await step(session, 'hold-requests /late.js'));
+      expect(passed(await step(session, 'click Load'))).toBe('clicked button "Load" in the main area; nothing held yet; the page shows no loading screen');
+      expect(passed(await step(session, 'expect-text "Loaded the late part"'))).toMatch(/^found/);
+      expect(failed(await step(session, 'release-requests'))).toBe('hold-requests held nothing: no address the page asked for had "/late.js" in it.');
+      await pageNow().reload();
+      passed(await step(session, 'hold-requests /moved.js'));
+      expect(passed(await step(session, 'click Load'))).toMatch(/; held 1 request \(\/moved\.js\)/);
+      expect(passed(await step(session, 'release-requests'))).toMatch(/^released 1 held request \(\/moved\.js\)/);
+      expect(passed(await step(session, 'expect-text "Loaded the late part"'))).toMatch(/^found/);
+    });
+
+    it('matches a page the server sends on to another address by the address asked for', async () => {
+      const { session } = await firstOpen();
+      passed(await step(session, 'hold-requests /page'));
+      expect(passed(await within(15_000, step(session, 'open /moved-page')))).toBe('at /page; nothing held yet; the page shows no loading screen');
+      expect(failed(await step(session, 'release-requests'))).toBe('hold-requests held nothing: no address the page asked for had "/page" in it.');
+    }, 60_000);
+
+    it('names the driver\'s own requests and the page itself together when nothing else was asked for', async () => {
+      const { session } = await firstOpen();
+      passed(await step(session, 'hold-requests /own'));
+      passed(await step(session, 'hold-requests shim-hooks'));
+      passed(await within(15_000, step(session, 'open /own')));
+      expect(passed(await step(session, 'click Hooks'))).toBe('clicked button "Hooks" in the main area; nothing held yet; the page shows no loading screen');
+      expect(failed(await step(session, 'release-requests'))).toBe(
+        'hold-requests held nothing: no address the page asked for had "/own" or "shim-hooks" in it, apart from the driver\'s own (/scripts/drive/shim-hooks/marks.ts) and the page itself (/own), which the driver never holds.',
+      );
+    }, 60_000);
+
+    it('says whose address it is on an open that fails too', async () => {
+      const { session } = await firstOpen();
+      passed(await step(session, 'hold-requests blank-boot'));
+      expect(failed(await within(15_000, step(session, 'open /blank-boot')))).toBe(
+        'The page did not settle: it still shows the loading skeleton, or the app did not start (at /blank-boot). 1 request is held (/src/blank-boot/main.js). The page\'s own address /blank-boot also holds "blank-boot"; the driver does not hold the page itself.',
+      );
+    }, 60_000);
+
+    it('still holds the document of a frame inside the page', async () => {
+      const { session } = await firstOpen();
+      passed(await step(session, 'hold-requests /inside-page'));
+      expect(passed(await within(15_000, step(session, 'open /framed')))).toBe('at /framed; held 1 request (/inside-page); the page shows no loading screen');
+      expect(passed(await step(session, 'release-requests'))).toBe('released 1 held request (/inside-page); the page settled at /framed');
+      await until(() => pageNow().frames()[1]?.url().endsWith('/inside-page') === true);
+    }, 60_000);
+
+    it('ends a step whose page never arrives, and its failure evidence, and says the marks could not be taken out', async () => {
+      const { session } = await firstOpen({ bootMs: 2_000, answerMs: 1_000 });
+      const outcome = await within(15_000, step(session, 'open /never-answered.html', 3));
+      expect(failed(outcome)).toMatch(/Timeout 2000ms exceeded/);
+      expect(outcome.warnings).toEqual([UNMARKED]);
+      expect(await within(15_000, session.failureEvidence(3))).toEqual({
+        at: 'blank',
+        where: 'the page',
+        excerpt: ['(the page did not answer, so it could not be read)'],
+        screenshot: null,
+        snapshotFile: null,
+        outlined: null,
+      });
+    }, 60_000);
+
+    it('waits for a page whose script goes on only as long as its limit, before a step under a hold and after it, and warns', async () => {
+      const { session } = await holding('/', { answerMs: 1_000 });
+      passed(await step(session, 'hold-requests /late.js'));
+      await keepBusy(20_000);
+      const outcome = await within(8_000, step(session, 'hold-requests /data.json'));
+      expect(passed(outcome)).toMatch(/^holding every request/);
+      expect(outcome.warnings).toEqual([UNMARKED]);
+    }, 60_000);
+
+    it('ends a hold on a page that does not answer, so the run can end and write its record', async () => {
+      const { session } = await holding('/', { answerMs: 1_000 });
+      passed(await step(session, 'hold-requests /late.js'));
+      await keepBusy(20_000);
+      expect(await within(8_000, session.endHolds())).toEqual({ texts: ['/late.js'], released: [] });
+    }, 60_000);
+
+    it('takes no failure picture of a page that stopped answering after the step failed, and gives the warning with the evidence', async () => {
+      const { session } = await holding('/page', { answerMs: 1_000 });
+      const outcome = await step(session, 'expect-no-text "Words on the page"', 4);
+      failed(outcome);
+      expect(outcome.warnings).toBeUndefined();
+      await keepBusy(20_000);
+      expect(await within(8_000, session.failureEvidence(4))).toEqual({
+        at: '/page',
+        where: 'the page',
+        excerpt: ['(the page did not answer, so it could not be read)'],
+        screenshot: null,
+        snapshotFile: null,
+        outlined: null,
+        warnings: [UNMARKED],
+      });
+    }, 60_000);
+
+    it('leaves every field as it was after a screenshot of a page that answers only once the limit is past', async () => {
+      const { session } = await holding('/page', { answerMs: 1_000 });
+      const before = await pageNow().evaluate(() => document.documentElement.outerHTML);
+      await keepBusy(2_500);
+      const outcome = await within(20_000, step(session, 'screenshot late.png'));
+      expect(passed(outcome)).toMatch(/late\.png/);
+      expect(outcome.warnings).toBeUndefined();
+      expect(await pageNow().evaluate(() => document.documentElement.outerHTML)).toBe(before);
+    }, 60_000);
+
+    it('lets every held request go when the run ends with a hold on, and the record lists each held address', async () => {
+      const { session } = await holding('/');
+      passed(await step(session, 'hold-requests /late.js', 2));
+      passed(await step(session, 'click Load', 3));
+      expect(await session.endHolds()).toEqual({ texts: ['/late.js'], released: ['/late.js'] });
+      expect(session.holdsRecord()).toEqual({
+        texts: ['/late.js'],
+        requests: [{ address: '/late.js', heldAt: 3, end: 'released when the run ended', endedAt: null }],
+        endedWithRun: true,
+      });
+      await until(async () => (await pageNow().textContent('#out')) === 'Loaded the late part');
+      expect(await session.endHolds()).toBeNull();
     });
   });
 

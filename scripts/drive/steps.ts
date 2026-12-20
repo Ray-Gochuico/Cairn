@@ -75,6 +75,11 @@ export const STEP_GUIDE = [
     does: 'Check that the page, the main area and an open dialog cannot scroll sideways, and nothing shown is cut off at the right edge of the window.',
   },
   {
+    name: 'expect-one-main-area',
+    usage: 'expect-one-main-area',
+    does: 'Check that the page has exactly one main area and that the loading screen, when it is up, lies inside it.',
+  },
+  {
     name: 'expect-whole-values',
     usage: 'expect-whole-values',
     does: 'Check that every text field shown in the open dialog, the main area or a region shows its whole value, with nothing past its right edge.',
@@ -126,7 +131,22 @@ export const STEP_GUIDE = [
     usage: 'expect-no-console-errors',
     does: 'Check that the app has logged no console errors and thrown no page errors so far, leaving out the known browser-shim noise.',
   },
+  {
+    name: 'expect-no-console-warnings',
+    usage: 'expect-no-console-warnings',
+    does: 'Check that the app has logged no console warnings so far, leaving out the known browser-shim noise; errors are for expect-no-console-errors.',
+  },
   { name: 'reload', usage: 'reload', does: 'Wait until every write the app made has reached its saved copy, then reload the page.' },
+  {
+    name: 'hold-requests',
+    usage: 'hold-requests <part of address>',
+    does: 'Hold every request the page makes to the dev server whose address holds the text, so a step can look at the screen shown while that code loads; it lasts until release-requests or the end of the run.',
+  },
+  {
+    name: 'release-requests',
+    usage: 'release-requests',
+    does: 'Let the held requests go on, end every hold and wait for the page to settle; it fails when nothing was held.',
+  },
   {
     name: 'delay-writes',
     usage: 'delay-writes <ms>',
@@ -168,7 +188,11 @@ export type Step =
   | { kind: 'theme'; scheme: 'light' | 'dark' }
   | { kind: 'console' }
   | { kind: 'expect-no-console-errors' }
+  | { kind: 'expect-no-console-warnings' }
+  | { kind: 'expect-one-main-area' }
   | { kind: 'reload' }
+  | { kind: 'hold-requests'; text: string }
+  | { kind: 'release-requests' }
   | { kind: 'delay-writes'; ms: number };
 
 export type TextStepName = 'wait-text' | 'expect-text' | 'expect-no-text';
@@ -211,7 +235,9 @@ export const EXPECTATION_STEPS: ReadonlySet<string> = new Set([
   'expect-enabled',
   'expect-contrast',
   'expect-no-sideways-scroll',
+  'expect-one-main-area',
   'expect-no-console-errors',
+  'expect-no-console-warnings',
   'expect-db',
   'expect-rows',
   'expect-same-rows',
@@ -644,7 +670,10 @@ function dropStep(rest: string, region: string | undefined): ParsedStep {
   };
 }
 
-function noArguments(name: 'console' | 'reload' | 'expect-no-sideways-scroll' | 'expect-no-console-errors', rest: string): ParsedStep {
+function noArguments(
+  name: 'console' | 'reload' | 'expect-no-sideways-scroll' | 'expect-one-main-area' | 'expect-no-console-errors' | 'expect-no-console-warnings' | 'release-requests',
+  rest: string,
+): ParsedStep {
   if (rest.trim() !== '') return { ok: false, error: `${name} takes no arguments. Write it as: ${name}` };
   return { ok: true, step: { kind: name } };
 }
@@ -788,8 +817,23 @@ export function parseStep(line: string): ParsedStep {
     case 'console':
     case 'reload':
     case 'expect-no-sideways-scroll':
+    case 'expect-one-main-area':
     case 'expect-no-console-errors':
+    case 'expect-no-console-warnings':
+    case 'release-requests':
       return noArguments(name, rest);
+    case 'hold-requests': {
+      const read = restText(rest);
+      if (!read.ok) return read;
+      if (read.text === '') return needs('hold-requests', 'a part of an address, such as /src/pages/setup/SetupWizard.tsx');
+      if (/\s/.test(read.text)) {
+        return {
+          ok: false,
+          error: `hold-requests takes one part of an address with no space in it, such as /src/pages/setup/SetupWizard.tsx (got "${read.text}"); an address holds a space as %20.`,
+        };
+      }
+      return { ok: true, step: { kind: 'hold-requests', text: read.text } };
+    }
     case 'delay-writes': {
       const value = rest.trim();
       if (value === '') return needs('delay-writes', 'a number of milliseconds');

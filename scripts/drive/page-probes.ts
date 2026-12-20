@@ -361,6 +361,153 @@ export interface SidewaysResult {
   checked: string[];
 }
 
+export const ARIA_ROLES: readonly string[] = [
+  'alert alertdialog application article banner blockquote button caption cell checkbox code columnheader combobox comment complementary contentinfo definition deletion dialog',
+  'directory document emphasis feed figure form generic grid gridcell group heading image img insertion link list listbox listitem log main mark marquee math menu menubar menuitem',
+  'menuitemcheckbox menuitemradio meter navigation none note option paragraph presentation progressbar radio radiogroup region row rowgroup rowheader scrollbar search searchbox',
+  'sectionfooter sectionheader separator slider spinbutton status strong subscript suggestion superscript switch tab table tablist tabpanel term textbox time timer toolbar tooltip',
+  'tree treegrid treeitem',
+  'doc-abstract doc-acknowledgments doc-afterword doc-appendix doc-backlink doc-biblioentry doc-bibliography doc-biblioref doc-chapter doc-colophon doc-conclusion doc-cover doc-credit',
+  'doc-credits doc-dedication doc-endnote doc-endnotes doc-epigraph doc-epilogue doc-errata doc-example doc-footnote doc-foreword doc-glossary doc-glossref doc-index doc-introduction',
+  'doc-noteref doc-notice doc-pagebreak doc-pagefooter doc-pageheader doc-pagelist doc-part doc-preface doc-prologue doc-pullquote doc-qna doc-subtitle doc-tip doc-toc',
+  'graphics-document graphics-object graphics-symbol',
+].flatMap((line) => line.split(' '));
+
+export interface MainArea {
+  path: string;
+  selector: string;
+  hidden: string | null;
+  empty: boolean;
+}
+
+export interface MainAreas {
+  mains: MainArea[];
+  skipped: string[];
+  loading: Array<{ path: string; selector: string; inside: number[] }>;
+  open: { kind: 'menu' | 'list'; name: string; hidesRest: boolean } | null;
+  dialogOver: boolean;
+  modal: { path: string; drawn: boolean } | null;
+}
+
+export function mainAreasProbe(args: { roles: readonly string[]; layerAttr: string }): MainAreas {
+  const RESTORES =
+    'atomic braillelabel brailleroledescription busy controls current describedby description details flowto keyshortcuts label labeledby labelledby live owns relevant roledescription'.split(' ');
+  const pathOf = (el: Element): string => {
+    const parts: string[] = [];
+    for (let node: Element | null = el; node !== null && node !== document.documentElement; node = node.parentElement) {
+      const tag = node.tagName.toLowerCase();
+      const role = node.getAttribute('role');
+      const here = node;
+      const kin = here.parentElement === null ? [] : Array.from(here.parentElement.children).filter((other) => other.tagName === here.tagName);
+      const nth = kin.length > 1 ? `:nth-of-type(${kin.indexOf(here) + 1})` : '';
+      parts.unshift(node.id !== '' ? `${tag}#${node.id}` : role !== null && role.trim() !== '' ? `${tag}[role=${role.trim()}]${nth}` : `${tag}${nth}`);
+      if (node.id !== '' || tag === 'body') break;
+    }
+    return parts.length === 0 ? 'html' : parts.join(' > ');
+  };
+  const selectorOf = (el: Element): string => {
+    const parts: string[] = [];
+    for (let node: Element = el; node.parentElement !== null; node = node.parentElement) {
+      parts.unshift(`${node.tagName.toLowerCase()}:nth-child(${Array.prototype.indexOf.call(node.parentElement.children, node) + 1})`);
+    }
+    return ['html', ...parts].join(' > ');
+  };
+  const keepsItsWords = (el: Element): boolean => {
+    const style = getComputedStyle(el);
+    return style.contentVisibility === 'hidden' && style.display !== 'inline' && style.display !== 'contents';
+  };
+  const keptBack = (el: Element): boolean => {
+    let box = el;
+    while (box.parentElement !== null && getComputedStyle(box).display === 'contents') box = box.parentElement;
+    if (!box.checkVisibility()) return true;
+    if (box === el) return false;
+    if (box instanceof HTMLDetailsElement && !box.open) return !(box.querySelector(':scope > summary')?.contains(el) ?? false);
+    return keepsItsWords(box);
+  };
+  const notDrawn = (el: Element): string | null => {
+    const marked = el.closest('[hidden]');
+    if (marked !== null) return marked === el ? 'it has the hidden attribute' : `${pathOf(marked)} around it has the hidden attribute`;
+    for (let node: Element | null = el; node !== null; node = node.parentElement) {
+      if (getComputedStyle(node).display === 'none') return node === el ? 'it is display none' : `${pathOf(node)} around it is display none`;
+    }
+    const visibility = getComputedStyle(el).visibility;
+    if (visibility === 'hidden' || visibility === 'collapse') return `it is visibility ${visibility}`;
+    if (keptBack(el)) return 'a box around it keeps the browser from drawing it';
+    return keepsItsWords(el) ? 'it is content-visibility hidden' : null;
+  };
+  const modal = document.querySelector('dialog:modal');
+  const quiet = (el: Element): boolean => !['', 'false', 'undefined'].includes((el.getAttribute('aria-hidden') ?? '').toLowerCase());
+  const hiddenBy = (el: Element): string | null => {
+    if (modal !== null && !modal.contains(el)) return `the modal ${pathOf(modal)}`;
+    for (let node: Element | null = el; node !== null; node = node.parentElement) if (quiet(node)) return `aria-hidden on ${pathOf(node)}`;
+    const inert = el.closest('[inert]');
+    return inert === null ? null : `inert on ${pathOf(inert)}`;
+  };
+  const shown = (el: Element): boolean => {
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  };
+  const keepsItsRole = (el: Element): boolean =>
+    RESTORES.some((name) => el.hasAttribute(`aria-${name}`)) ||
+    !Number.isNaN(parseInt(el.getAttribute('tabindex') ?? '', 10)) ||
+    ['true', 'plaintext-only'].includes((el as HTMLElement).contentEditable);
+  const named = (el: Element): boolean =>
+    el.hasAttribute('title') ||
+    (el.getAttribute('aria-label') ?? '').trim() !== '' ||
+    `${el.getAttribute('aria-labelledby') ?? ''} ${el.getAttribute('aria-labeledby') ?? ''}`.split(/\s+/).some((id) => id !== '' && document.getElementById(id) !== null);
+  const roleOf = (el: Element): { main: boolean; by: string | null } => {
+    const own = el instanceof HTMLElement && el.localName === 'main';
+    for (const token of (el.getAttribute('role') ?? '').toLowerCase().split(/[ \t\n\f\r]+/)) {
+      if (!args.roles.includes(token)) continue;
+      if ((token === 'region' || token === 'form') && !named(el)) continue;
+      if (token === 'none' || token === 'presentation') return { main: own && keepsItsRole(el), by: token };
+      return { main: token === 'main', by: token };
+    }
+    return { main: own, by: null };
+  };
+  const mains: Element[] = [];
+  const skipped: string[] = [];
+  for (const el of Array.from(document.querySelectorAll('main, [role]'))) {
+    const { main, by } = roleOf(el);
+    if (main) {
+      const why = notDrawn(el);
+      if (why === null) mains.push(el);
+      else skipped.push(`${pathOf(el)} is not counted: ${why}`);
+    } else if (el.localName === 'main') skipped.push(`${pathOf(el)} is not counted: its role attribute makes it ${by}`);
+    else if (/(^|[ \t\n\f\r])main([ \t\n\f\r]|$)/i.test(el.getAttribute('role') ?? '')) skipped.push(`${pathOf(el)} is not counted: its role is ${by}`);
+  }
+  const loading = Array.from(document.querySelectorAll('[role="status"][aria-label="Loading page"]')).map((el) => ({
+    path: pathOf(el),
+    selector: selectorOf(el),
+    inside: mains.flatMap((main, i) => (main.contains(el) ? [i] : [])),
+  }));
+  const LAYERS = ['dialog', 'alertdialog', 'menu', 'listbox', 'tooltip'];
+  const reachable = (el: Element): boolean => {
+    if (quiet(el) || el.matches('[inert], [aria-live], [role="status"], [role="alert"], [role="log"], script, style, template, noscript') || LAYERS.includes(roleOf(el).by ?? '')) return false;
+    const words = Array.from(el.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? '').trim() !== '');
+    if ((words || el.matches('a[href], button, input, select, textarea, img:not([alt=""]), iframe')) && el.checkVisibility({ visibilityProperty: true })) return true;
+    return Array.from(el.children).some(reachable);
+  };
+  const nameOf = (el: Element): string => {
+    const label = (el.getAttribute('aria-label') ?? '').trim();
+    const ids = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/);
+    return (label !== '' ? label : ids.map((id) => document.getElementById(id)?.textContent ?? '').join(' ')).replace(/\s+/g, ' ').trim();
+  };
+  const layers = Array.from(document.querySelectorAll('[role]')).filter(
+    (el) => ['menu', 'listbox'].includes(roleOf(el).by ?? '') && shown(el) && el.getAttribute('data-state') !== 'closed' && hiddenBy(el) === null && !mains.some((main) => main.contains(el)),
+  );
+  const open = layers.at(-1);
+  const dialog = document.querySelector(`[${args.layerAttr}="modal"]`);
+  return {
+    mains: mains.map((el) => ({ path: pathOf(el), selector: selectorOf(el), hidden: hiddenBy(el), empty: el.childElementCount === 0 && (el.textContent ?? '').trim() === '' })),
+    skipped,
+    loading,
+    open: open === undefined ? null : { kind: roleOf(open).by === 'menu' ? 'menu' : 'list', name: nameOf(open), hidesRest: !reachable(document.body) },
+    dialogOver: dialog !== null && (dialog === modal || (!mains.some((main) => main.contains(dialog)) && (hiddenBy(dialog) === null || open !== undefined))),
+    modal: modal === null ? null : { path: pathOf(modal), drawn: shown(modal) },
+  };
+}
+
 export function partialFieldsIn(scope: Element): { checked: number; partial: PartialField[] } {
   const norm = (text: string | null | undefined): string => (text ?? '').replace(/\s+/g, ' ').trim();
   const clip = (text: string, max = 40): string => (text.length > max ? `${text.slice(0, max - 3)}...` : text);
@@ -877,9 +1024,11 @@ export function armClicks(target: Element, key: string): void {
 }
 
 export function readClicks(key: string): ClickRecord | null {
-  const record = (window as unknown as Record<string, { target: Element; landed: number; refused: number; elsewhere: string[]; stop: () => void } | undefined>)[key];
+  const holder = window as unknown as Record<string, { target: Element; landed: number; refused: number; elsewhere: string[]; stop: () => void } | undefined>;
+  const record = holder[key];
   if (record === undefined) return null;
   record.stop();
+  delete holder[key];
   const target = record.target;
   const gone = !target.isConnected;
   let covered: string | null = null;
@@ -1019,6 +1168,7 @@ export interface DatedField {
 
 export interface TextProbeResult {
   root: 'ready' | 'loading' | 'empty' | 'missing';
+  away: boolean;
   blank: boolean;
   found: TextFound[];
   dated: DatedField[];
@@ -1086,9 +1236,10 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     a: 'link', button: 'button', p: 'paragraph', li: 'listitem', td: 'cell', th: 'columnheader', label: 'label', table: 'table', nav: 'navigation',
     h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', h5: 'heading', h6: 'heading', select: 'combobox', textarea: 'textbox', input: 'textbox', img: 'img',
   };
+  const INPUT_ROLES: Record<string, string> = { image: 'button', button: 'button', submit: 'button', reset: 'button', checkbox: 'checkbox', radio: 'radio' };
   const describe = (el: Element, text?: string): string => {
     const tag = el.tagName.toLowerCase();
-    const role = el.getAttribute('role') ?? implicit[tag] ?? `<${tag}>`;
+    const role = el.getAttribute('role') ?? (el instanceof HTMLInputElement ? INPUT_ROLES[el.type] : undefined) ?? implicit[tag] ?? `<${tag}>`;
     const name = text ?? (norm(el.getAttribute('aria-label')) || norm((el as HTMLElement).innerText ?? el.textContent));
     return name !== '' ? `${role} "${clip(name)}"` : role;
   };
@@ -1239,6 +1390,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       walk(el);
     }
   };
+  if (!scope.isConnected) return { root: rootState, away: true, blank: false, found: [], dated: [], judged: 0, left: 0, leftExact: 0 };
   collect();
   const blank = norm(flat) === '' && named.length === 0;
 
@@ -1488,7 +1640,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   const SHAPE_TEXT = new Set(['text', 'tspan', 'textpath', 'use']);
   const fillOf = (paint: string, opacity: string): Paint => {
     if (paint === '' || paint === 'none') return 'none';
-    if (paint.includes('url(')) return 'partial';
+    if (paint.includes('url(')) return 'unread';
     const alpha = alphaOf(paint);
     const amount = parseFloat(opacity);
     if (alpha === 0 || amount === 0) return 'none';
@@ -1500,17 +1652,109 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (tag === 'image') return 'unread';
     const parts = [fillOf(style.fill, style.fillOpacity), fillOf(style.stroke, style.strokeOpacity)].filter((part) => part !== 'none');
     if (parts.length === 0) return 'none';
+    if (parts.includes('unread')) return 'unread';
     return SHAPE_TEXT.has(tag) || parts.includes('partial') ? 'partial' : 'opaque';
   };
   const MEDIA = new Set(['img', 'video', 'canvas']);
   const FRAMES = new Set(['iframe', 'frame', 'embed', 'object']);
+  const PICTURE_CALLS = new Set([
+    'url',
+    'image',
+    'image-set',
+    '-webkit-image-set',
+    'cross-fade',
+    '-webkit-cross-fade',
+    'element',
+    'paint',
+    'linear-gradient',
+    'radial-gradient',
+    'conic-gradient',
+    'repeating-linear-gradient',
+    'repeating-radial-gradient',
+    'repeating-conic-gradient',
+    '-webkit-linear-gradient',
+    '-webkit-radial-gradient',
+    '-webkit-repeating-linear-gradient',
+    '-webkit-repeating-radial-gradient',
+    '-webkit-gradient',
+  ]);
+  const topLevel = (value: string): string[] => {
+    const parts: string[] = [];
+    let depth = 0;
+    let quote = '';
+    let start = 0;
+    for (let i = 0; i < value.length; i += 1) {
+      const c = value[i];
+      if (quote !== '') {
+        if (c === '\\') i += 1;
+        else if (c === quote) quote = '';
+      } else if (c === '"' || c === "'") quote = c;
+      else if (c === '(') depth += 1;
+      else if (c === ')') depth -= 1;
+      else if (c === ',' && depth === 0) {
+        parts.push(value.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    parts.push(value.slice(start).trim());
+    return parts;
+  };
+  const pictured = (value: string | undefined): boolean => topLevel(value ?? 'none').some((part) => part !== '' && part !== 'none');
+  const contentOf = (value: string): { text: boolean; picture: boolean } => {
+    let text = false;
+    let picture = false;
+    let i = 0;
+    while (i < value.length) {
+      const c = value[i];
+      if (c === '/') break;
+      if (c === '"' || c === "'") {
+        let j = i + 1;
+        let said = '';
+        while (j < value.length && value[j] !== c) {
+          if (value[j] === '\\') j += 1;
+          said += value[j] ?? '';
+          j += 1;
+        }
+        if (said.trim() !== '') text = true;
+        i = j + 1;
+        continue;
+      }
+      const word = /^[\w-]+/.exec(value.slice(i))?.[0] ?? '';
+      if (word === '') {
+        i += 1;
+        continue;
+      }
+      let j = i + word.length;
+      if (value[j] === '(') {
+        let depth = 0;
+        let quote = '';
+        for (; j < value.length; j += 1) {
+          const d = value[j];
+          if (quote !== '') {
+            if (d === '\\') j += 1;
+            else if (d === quote) quote = '';
+          } else if (d === '"' || d === "'") quote = d;
+          else if (d === '(') depth += 1;
+          else if (d === ')') {
+            depth -= 1;
+            if (depth === 0) break;
+          }
+        }
+        j += 1;
+        if (PICTURE_CALLS.has(word.toLowerCase())) picture = true;
+        else text = true;
+      } else if (/^(open|close)-quote$/i.test(word)) text = true;
+      i = j;
+    }
+    return { text, picture };
+  };
   const paintAt = (el: Element, x: number, y: number): Paint => {
     const tag = el.tagName.toLowerCase();
     const style = styleOf(el);
     if (el instanceof SVGElement && tag !== 'svg' && tag !== 'foreignobject') return shapePaint(el, style);
     const box = boxPaint(el, style, x, y);
     if (box === 'opaque') return box;
-    if (FRAMES.has(tag) || MEDIA.has(tag)) return 'unread';
+    if (FRAMES.has(tag) || MEDIA.has(tag) || (el instanceof HTMLInputElement && el.type === 'image') || contentOf(style.content).picture) return 'unread';
     return box;
   };
   const clipOf = (style: CSSStyleDeclaration): string => {
@@ -1525,22 +1769,51 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
   };
   const paintsWhole = (style: CSSStyleDeclaration): boolean =>
     clipOf(style) === 'border-box' || (fillsPadding(style) && SIDES.every((side) => parseFloat(style.getPropertyValue(`border-${side}-width`)) === 0 || borderShows(style, side)));
+  const KNOWN_CLIPS = ['border-box', 'padding-box', 'content-box', 'text'];
+  const clipsOf = (style: CSSStyleDeclaration): string[] => {
+    const s = style as CSSStyleDeclaration & { webkitBackgroundClip?: string };
+    const plain = topLevel(s.backgroundClip ?? '');
+    const webkit = topLevel(s.webkitBackgroundClip ?? '');
+    return plain.map((clip, i) => (webkit[i % webkit.length] === 'text' ? 'text' : clip || 'border-box'));
+  };
+  const frameOf = (style: CSSStyleDeclaration, r: DOMRect): Record<(typeof SIDES)[number], number> => {
+    const given = style.borderImageWidth.trim().split(/\s+/);
+    const at = [given[0], given[1] ?? given[0], given[2] ?? given[0], given[3] ?? given[1] ?? given[0]];
+    const band = { top: 0, right: 0, bottom: 0, left: 0 };
+    SIDES.forEach((side, i) => {
+      const value = at[i] ?? '1';
+      const across = side === 'top' || side === 'bottom' ? r.height : r.width;
+      band[side] = /^[\d.]+$/.test(value)
+        ? parseFloat(value) * parseFloat(style.getPropertyValue(`border-${side}-width`))
+        : value.endsWith('px')
+          ? parseFloat(value)
+          : value.endsWith('%')
+            ? (parseFloat(value) / 100) * across
+            : Infinity;
+    });
+    return band;
+  };
   const boxPaint = (el: Element, style: CSSStyleDeclaration, x: number, y: number): Paint => {
     const r = el.getBoundingClientRect();
     const width = (side: (typeof SIDES)[number]) => parseFloat(style.getPropertyValue(`border-${side}-width`));
     const inset = (side: (typeof SIDES)[number]) => width(side) + parseFloat(style.getPropertyValue(`padding-${side}`));
     const from = { top: y - r.top, right: r.right - x, bottom: r.bottom - y, left: x - r.left };
     const inBand = SIDES.filter((side) => from[side] < width(side));
+    const paints = (clip: string): boolean =>
+      clip === 'border-box' || (clip === 'padding-box' && inBand.length === 0) || (clip === 'content-box' && SIDES.every((side) => from[side] >= inset(side))) || !KNOWN_CLIPS.includes(clip);
+    const clip = clipOf(style);
+    const painted = paints(clip);
+    const alpha = painted ? alphaOf(style.backgroundColor) : 0;
+    const solid = alpha === 255 && KNOWN_CLIPS.includes(clip);
+    const framed = pictured(style.borderImageSource) && (/\bfill\b/.test(style.borderImageSlice) || SIDES.some((side) => from[side] < frameOf(style, r)[side]));
+    if (framed) return solid ? 'opaque' : 'unread';
     const edges = inBand.filter((side) => borderShows(style, side));
     if (edges.length > 0) return edges.every((side) => borderSolid(style, side)) ? 'opaque' : 'partial';
-    const clip = clipOf(style);
-    const known = ['border-box', 'padding-box', 'content-box', 'text'].includes(clip);
-    const painted =
-      clip === 'border-box' || (clip === 'padding-box' && inBand.length === 0) || (clip === 'content-box' && SIDES.every((side) => from[side] >= inset(side))) || !known;
-    const alpha = painted ? alphaOf(style.backgroundColor) : 0;
-    const image = painted && style.backgroundImage !== 'none';
-    if (alpha === 255 && !image && known) return 'opaque';
-    if (image || alpha > 0 || (style.backdropFilter ?? 'none') !== 'none') return 'partial';
+    if (solid) return 'opaque';
+    const clips = clipsOf(style);
+    const image = topLevel(style.backgroundImage).some((layer, i) => layer !== '' && layer !== 'none' && paints(clips[i % clips.length] ?? 'border-box'));
+    if (image) return 'unread';
+    if (alpha > 0 || (style.backdropFilter ?? 'none') !== 'none') return 'partial';
     return 'none';
   };
   const layerStyles = new Map<string, CSSStyleDeclaration>();
@@ -1566,14 +1839,20 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     if (!hasLayer(el, which)) return 'none';
     const style = layerStyle(el, which);
     if (style.visibility !== 'visible' || parseFloat(style.opacity) === 0) return 'none';
-    const text = !/^"\s*"$/.test(style.content);
+    const content = contentOf(style.content);
     const edges = SIDES.filter((side) => borderShows(style, side));
     const ground = clipOf(style) !== 'text';
     const alpha = ground ? alphaOf(style.backgroundColor) : 0;
-    const image = ground && style.backgroundImage !== 'none';
-    if (!image && alpha === 0 && edges.length === 0 && !text && style.boxShadow === 'none' && (style.backdropFilter ?? 'none') === 'none') return 'none';
-    const solid = !image && alpha === 255 && paintsWhole(style) && !text && !(parseFloat(style.opacity) < 1) && edges.every((side) => borderSolid(style, side));
-    return solid ? 'opaque' : 'partial';
+    const framed = pictured(style.borderImageSource);
+    const picture = (ground && pictured(style.backgroundImage)) || content.picture || framed;
+    if (!picture && alpha === 0 && edges.length === 0 && !content.text && style.boxShadow === 'none' && (style.backdropFilter ?? 'none') === 'none') return 'none';
+    const solid =
+      alpha === 255 &&
+      !content.text &&
+      !(parseFloat(style.opacity) < 1) &&
+      (framed ? clipOf(style) === 'border-box' : paintsWhole(style) && edges.every((side) => borderSolid(style, side)));
+    if (solid) return 'opaque';
+    return picture ? 'unread' : 'partial';
   };
   const PART_ATTR = `data-${args.styleId}-part`;
   const partAt = (el: Element, part: 'own' | 'before' | 'after', x: number, y: number, over: Element | null): boolean => {
@@ -1633,6 +1912,7 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
       if (!partAt(target, which === '::after' ? 'after' : 'before', x, y, null)) continue;
       const effect = effectOf(style);
       if (effect !== null) return { state: 'unsure', by: target, layer: which, effect };
+      if (paint === 'unread') return { state: 'unsure', by: target, layer: which, unread: true };
       return { state: paint === 'opaque' ? 'hidden' : 'unsure', by: target, layer: which };
     }
     return CLEAR;
@@ -1937,9 +2217,9 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     const hiddenAt = (x: number, y: number): boolean => coversAt(x, y, el, asName).some((cover) => cover.state === 'hidden');
     const fills = (cover: Cover): boolean => {
       const by = cover.by;
-      if (!(by instanceof HTMLElement) || MEDIA.has(by.tagName.toLowerCase())) return false;
+      if (!(by instanceof HTMLElement) || MEDIA.has(by.tagName.toLowerCase()) || (by instanceof HTMLInputElement && by.type === 'image')) return false;
       const style = cover.layer === undefined ? styleOf(by) : layerStyle(by, cover.layer);
-      if (style.display === 'inline' || style.backgroundImage !== 'none' || alphaOf(style.backgroundColor) !== 255 || !fillsPadding(style)) return false;
+      if (style.display === 'inline' || alphaOf(style.backgroundColor) !== 255 || !fillsPadding(style)) return false;
       if (cover.layer !== undefined && style.clipPath !== '' && style.clipPath !== 'none') return false;
       for (let a: Element | null = by; a !== null && !a.contains(el); a = a.parentElement) {
         const shape = styleOf(a).clipPath;
@@ -2316,24 +2596,18 @@ export async function textProbe(scope: Element, args: TextArgs): Promise<TextPro
     holder.setAttribute(args.markAttr, [...marks, String(index)].join(' '));
   });
   const datedHits = needle === '' ? [] : dated.filter((d) => d.value.toLowerCase().includes(lowerNeedle)).map((d) => ({ name: fieldName(d.el), value: d.value }));
-  return { root: rootState, blank, found, dated: datedHits, judged: found.length, left, leftExact };
+  return { root: rootState, away: false, blank, found, dated: datedHits, judged: found.length, left, leftExact };
 }
 
 export const textProbeInPage = inPage(textProbe, [wholeWordsAt, touchingAt]);
 
-export interface WordsArgs {
-  attr: string;
-  index: number;
+export interface WordsShotArgs {
   key: string;
-}
-
-export interface WordsShotArgs extends WordsArgs {
   broughtToMiddle: boolean;
 }
 
-export async function wordsIntoView(args: WordsShotArgs): Promise<{ box: { x: number; y: number; width: number; height: number }; scrolled: boolean } | null> {
-  const el = document.querySelector(`[${args.attr}~="${args.index}"]`);
-  if (el === null) return null;
+export async function wordsIntoView(el: Element, args: WordsShotArgs): Promise<{ box: { x: number; y: number; width: number; height: number }; scrolled: boolean } | null> {
+  if (!el.isConnected) return null;
   const HOVER_EVENTS = ['pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointermove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'mousemove'];
   const drawnAgainWithin = (limitMs: number): Promise<void> =>
     new Promise((resolve) => {
@@ -2376,10 +2650,10 @@ export async function wordsIntoView(args: WordsShotArgs): Promise<{ box: { x: nu
   return { box: measured(), scrolled: kept.some(([box, left, top]) => box.scrollLeft !== left || box.scrollTop !== top) };
 }
 
-export async function wordsScrollBack(args: WordsArgs): Promise<void> {
+export async function wordsScrollBack(key: string): Promise<void> {
   const holder = window as unknown as Record<string, unknown>;
-  const held = holder[args.key] as { kept: Array<[Element, number, number]>; stopHover: (event: Event) => void } | undefined;
-  delete holder[args.key];
+  const held = holder[key] as { kept: Array<[Element, number, number]>; stopHover: (event: Event) => void } | undefined;
+  delete holder[key];
   const HOVER_EVENTS = ['pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointermove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'mousemove'];
   const drawnAgainWithin = (limitMs: number): Promise<void> =>
     new Promise((resolve) => {
@@ -2393,7 +2667,6 @@ export async function wordsScrollBack(args: WordsArgs): Promise<void> {
         ),
       );
     });
-  for (const marked of Array.from(document.querySelectorAll(`[${args.attr}]`))) marked.removeAttribute(args.attr);
   if (held === undefined) return;
   let moved = false;
   for (const [box, left, top] of held.kept) {
@@ -2406,6 +2679,33 @@ export async function wordsScrollBack(args: WordsArgs): Promise<void> {
   for (const type of HOVER_EVENTS) window.removeEventListener(type, held.stopHover, true);
 }
 
-export function clearMarks(attr: string): void {
-  for (const marked of Array.from(document.querySelectorAll(`[${attr}]`))) marked.removeAttribute(attr);
+export function clearMarks(args: { attrs: readonly string[]; outline: string }): void {
+  for (const attr of args.attrs) for (const marked of Array.from(document.querySelectorAll(`[${attr}]`))) marked.removeAttribute(attr);
+  for (const ring of Array.from(document.querySelectorAll(`[${args.outline}]`))) ring.remove();
+}
+
+export function fieldStyles(): Array<[Element, string | null]> {
+  const roots: Array<Document | ShadowRoot> = [document];
+  const fields: Array<[Element, string | null]> = [];
+  for (let i = 0; i < roots.length; i += 1) {
+    for (const el of Array.from(roots[i].querySelectorAll('*'))) {
+      if (el.shadowRoot !== null) roots.push(el.shadowRoot);
+      if (el.matches('input, textarea, [contenteditable]')) fields.push([el, el.getAttribute('style')]);
+    }
+  }
+  return fields;
+}
+
+export function restoreFieldStyles(fields: Array<[Element, string | null]>): void {
+  const same = document.createElement('div');
+  for (const [el, style] of fields) {
+    const now = el.getAttribute('style');
+    if (now === style) continue;
+    if (style === null) {
+      if (now === '') el.removeAttribute('style');
+      continue;
+    }
+    same.setAttribute('style', style);
+    if (now !== null && (el as HTMLElement).style.cssText === same.style.cssText) el.setAttribute('style', style);
+  }
 }

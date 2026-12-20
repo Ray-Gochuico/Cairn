@@ -1,8 +1,8 @@
-import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Locator, type Page } from '@playwright/test';
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type ElementHandle, type Frame, type Locator, type Page, type Request, type Route } from '@playwright/test';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Profile } from './args';
-import { appConsole, formatConsole, type ConsoleEntry } from './console-noise';
+import { appConsole, firstSeen, formatConsole, leftOut, leftOutText, type ConsoleEntry } from './console-noise';
 import { findFeature } from './feature-format';
 import type { Feature } from './feature-map';
 import { imageSize, smallerThan } from './image-size';
@@ -16,6 +16,7 @@ import {
   clickables,
   controlLines,
   findOne,
+  markLayer,
   namesNear,
   partialCandidates,
   resolveRegion,
@@ -29,8 +30,10 @@ import {
   type Tier,
 } from './locate';
 import {
+  ARIA_ROLES,
   CLICKS_KEY,
   LAYER_ATTR,
+  REGION_ATTR,
   armClicks,
   caretToEnd,
   contrastProbe,
@@ -39,18 +42,24 @@ import {
   dragDrop,
   extentProbe,
   fieldValue,
+  mainAreasProbe,
   partialFieldsIn,
   readClicks,
   selectAllIn,
   sidewaysProbe,
   textProbeInPage,
   clearMarks,
+  fieldStyles,
+  restoreFieldStyles,
   wordsIntoView,
   wordsScrollBack,
   NAME_CAP,
   PLACE_CAP,
+  type ClickRecord,
   type ContrastPiece,
   type Extent,
+  type LayerResult,
+  type MainAreas,
   type PartialField,
   type DatedField,
   type TextFound,
@@ -60,6 +69,7 @@ import { DEV_STAMP_PATH } from '../dev-servers';
 import { BLOCKED_BY_DRIVER, outsideMatcher, outsideSocket, type NetworkSummary } from './network';
 import { DriveEnvironmentError } from './server';
 import { oneValue, rowsDifference, sameValue, showExpected, showValue, type Row } from './db-checks';
+import type { HeldRequest, HoldsRecord } from './report';
 import { formatRows, queryCopy, readSavedDatabase, type SaveMarks } from './shim-db';
 import { MARKS_KEY, MARKS_VERSION } from './shim-hooks/marks';
 import { collapseChoices, snapshotLinesWith } from './snapshot-text';
@@ -68,6 +78,7 @@ import { DRIVE_TREE, invocationDir, shown } from './tree';
 
 export const EXPECT_TIMEOUT_MS = 5_000;
 export const BOOT_TIMEOUT_MS = 90_000;
+export const ANSWER_TIMEOUT_MS = 5_000;
 export const DEFAULT_VIEWPORT = { width: 1280, height: 800 } as const;
 export const MAX_SHOT_HEIGHT = 16_000;
 export const MAX_DROP_BYTES = 25 * 1024 * 1024;
@@ -92,6 +103,7 @@ export interface SessionOptions {
   timeoutMs: number;
   expectMs?: number;
   bootMs?: number;
+  answerMs?: number;
   maxDropBytes?: number;
   allowNetwork?: boolean;
 }
@@ -104,6 +116,7 @@ export interface ConsoleSummary {
   errors: number;
   warnings: number;
   pageErrors: number;
+  leftOut: number;
   lines: string[];
   text: string;
 }
@@ -116,6 +129,7 @@ export interface FailureEvidence {
   snapshotFile: string | null;
   outlined: string | null;
   scrolledForShot?: boolean;
+  warnings?: string[];
 }
 
 export function failureShotNote(evidence: { outlined: string | null; scrolledForShot?: boolean }): string {
@@ -131,7 +145,20 @@ const fail = (problem: string, next: string, files?: string[], details?: string[
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 const quote = (text: string) => `"${text}"`;
+const allOf = (names: readonly string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
 const seconds = (ms: number) => `${Math.round(ms / 100) / 10} s`;
+
+const whatHidesThePage = ({ open, dialogOver, modal }: MainAreas, layer: LayerResult | null): { over: string | null; aside: string } => {
+  const dialog = layer === null || layer.name === '' ? null : `dialog ${quote(layer.name)}`;
+  const popup = open === null || open.name === '' ? null : `${open.kind} ${quote(open.name)}`;
+  if (dialogOver) return { over: dialog ?? 'the open dialog', aside: '' };
+  if (open?.hidesRest === true) return { over: `the open ${popup ?? open.kind}`, aside: '' };
+  if (modal?.drawn === true) return { over: `the modal ${modal.path}`, aside: '' };
+  const notBehind = 'is open, but the rest of the page is not hidden behind it';
+  if (open !== null) return { over: null, aside: ` (${popup === null ? `a ${open.kind}` : `the ${popup}`} ${notBehind})` };
+  if (layer?.dialog !== true) return { over: null, aside: '' };
+  return { over: null, aside: ` (${dialog ?? 'a dialog'} ${layer.modal ? 'is open, but it is hidden with the main area' : notBehind})` };
+};
 const grouped = (n: number) => n.toLocaleString('en-US');
 
 const MIME: Record<string, string> = {
@@ -154,6 +181,15 @@ function ordinalWord(n: number): string {
 
 function pad(index: number): string {
   return String(index).padStart(2, '0');
+}
+
+function addressOf(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? `${parsed.pathname}${parsed.search}` : url;
+  } catch {
+    return url;
+  }
 }
 
 function pushRoute(target: string): void {
@@ -197,6 +233,29 @@ function settled(): boolean {
   const root = document.getElementById('root');
   return !!root && root.childElementCount > 0 && !document.querySelector('[role="status"][aria-label="Loading page"]');
 }
+
+function rootText(): string | null {
+  const root = document.getElementById('root');
+  return root === null ? null : root.innerText;
+}
+
+class PageNotSettled extends Error {}
+
+const NO_ANSWER: unique symbol = Symbol('no answer');
+
+async function answered<T>(ask: Promise<T>, ms: number): Promise<T | typeof NO_ANSWER> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<typeof NO_ANSWER>((resolve) => {
+    timer = setTimeout(() => resolve(NO_ANSWER), ms);
+  });
+  try {
+    return await Promise.race([ask, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const OWN_REQUESTS = '/scripts/drive/shim-hooks/';
 
 function appRootState(): 'ready' | 'loading' | 'empty' | 'missing' {
   const root = document.getElementById('root');
@@ -326,12 +385,15 @@ function drawOutline(args: { box: { x: number; y: number; width: number; height:
   const ring = document.createElement('div');
   ring.setAttribute(args.attr, '');
   ring.setAttribute('aria-hidden', 'true');
+  const around = { left: args.box.x - 4, top: args.box.y - 4, right: args.box.x + args.box.width + 4, bottom: args.box.y + args.box.height + 4 };
+  const seen = { left: Math.max(0, around.left), top: Math.max(0, around.top), right: Math.min(window.innerWidth, around.right), bottom: Math.min(window.innerHeight, around.bottom) };
+  const edge = seen.right > seen.left && seen.bottom > seen.top ? seen : around;
   Object.assign(ring.style, {
     position: 'fixed',
-    left: `${args.box.x - 4}px`,
-    top: `${args.box.y - 4}px`,
-    width: `${args.box.width + 8}px`,
-    height: `${args.box.height + 8}px`,
+    left: `${edge.left}px`,
+    top: `${edge.top}px`,
+    width: `${edge.right - edge.left}px`,
+    height: `${edge.bottom - edge.top}px`,
     border: '3px solid #d0021b',
     boxShadow: '0 0 0 2px #ffffff',
     borderRadius: '4px',
@@ -466,6 +528,13 @@ function mergePieces(pieces: readonly ContrastPiece[]): ContrastPiece[] {
 
 const POPUP_SELECTOR = `[${LAYER_ATTR}="popup"]`;
 
+const MARKS = { attrs: [FOUND_ATTR, REGION_ATTR, LAYER_ATTR], outline: OUTLINE_ATTR } as const;
+
+interface Kept {
+  words: { el: ElementHandle<Element> | null; label: string; broughtToMiddle: boolean } | null;
+  focus: { el: ElementHandle<Element>; label: string } | null;
+}
+
 export function contextOptionsFor(options: Pick<SessionOptions, 'video' | 'out'>): BrowserContextOptions {
   return {
     viewport: { ...DEFAULT_VIEWPORT },
@@ -482,12 +551,25 @@ export class Session {
   private page: Page | null = null;
   private loaded = false;
   private readonly consoleEntries: ConsoleEntry[] = [];
-  private readonly inflight = new Set<unknown>();
+  private readonly inflight = new Set<Request>();
+  private restless = '';
+  private holds: string[] = [];
+  private readonly holdTexts: string[] = [];
+  private readonly held = new Map<Request, { route: Route; entry: HeldRequest }>();
+  private readonly heldLog: HeldRequest[] = [];
+  private holdStart = 0;
+  private ownMatched: string[] = [];
+  private pageMatched: string[] = [];
+  private pageMatchedNow: string[] = [];
+  private holdRoute: { matcher: (url: URL) => boolean; handler: (route: Route) => Promise<void> } | null = null;
+  private endedWithRun = false;
+  private stepIndex = 0;
+  private textBefore: string | null = null;
   private readonly dbResults = new Map<string, { step: number; name: string | undefined; sql: string; rows: Row[] }>();
   private readonly outside = new Map<string, { count: number; sockets: number }>();
   private focus: { locator: Locator; label: string } | null = null;
   private words: { index: number; label: string; broughtToMiddle: boolean } | null = null;
-  private marked = false;
+  private kept: Kept | null = null;
   private warnings: string[] = [];
   private depth = 0;
   private readonly blockedUrls = new Set<string>();
@@ -519,19 +601,40 @@ export class Session {
     return this.options.bootMs ?? BOOT_TIMEOUT_MS;
   }
 
+  private get answerMs(): number {
+    return this.options.answerMs ?? ANSWER_TIMEOUT_MS;
+  }
+
+  private loadsThePage(request: Request): boolean {
+    if (!request.isNavigationRequest()) return false;
+    try {
+      return request.frame() === this.p.mainFrame();
+    } catch {
+      return false;
+    }
+  }
+
   private listen(page: Page): void {
     const origin = new URL(this.options.baseUrl).origin;
     page.on('request', (request) => {
       if (new URL(request.url()).origin === origin) this.inflight.add(request);
+      if (this.held.size > 0 && this.loadsThePage(request)) this.leaveHeld();
     });
     page.on('requestfinished', (request) => this.inflight.delete(request));
-    page.on('requestfailed', (request) => this.inflight.delete(request));
+    page.on('requestfailed', (request) => {
+      this.inflight.delete(request);
+      const item = this.held.get(request);
+      if (item === undefined) return;
+      this.held.delete(request);
+      item.entry.end = 'given up';
+      item.entry.endedAt = this.stepIndex;
+    });
     page.on('console', (message) => {
       const type = message.type();
       if (type !== 'error' && type !== 'warning') return;
       const url = message.location().url ?? '';
       if (BLOCKED_BY_DRIVER.test(message.text()) && this.blockedUrls.has(url)) return;
-      this.consoleEntries.push({ level: type, text: message.text(), url });
+      this.consoleEntries.push({ level: type, text: message.text(), url, at: addressOf(page.url()) });
     });
     if (this.options.allowNetwork === true) {
       const outside = outsideMatcher(this.options.baseUrl);
@@ -551,7 +654,7 @@ export class Session {
       });
     }
     page.on('pageerror', (error) => {
-      this.consoleEntries.push({ level: 'pageerror', text: error.message, url: '' });
+      this.consoleEntries.push({ level: 'pageerror', text: error.message, url: '', at: addressOf(page.url()) });
     });
   }
 
@@ -643,25 +746,73 @@ export class Session {
   }
 
   private async settle(timeoutMs: number): Promise<boolean> {
+    if (this.holds.length > 0) return this.settleHeld(timeoutMs);
+    this.restless = 'its app root was empty or showed the loading skeleton until the time ran out';
     await this.p.waitForFunction(settled, undefined, { timeout: timeoutMs, polling: POLL_MS });
     return this.quiet(Math.min(timeoutMs, QUIET_CAP_MS));
+  }
+
+  private async settleHeld(timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    this.restless = 'its app root was empty until the time ran out';
+    for (;;) {
+      const root = await this.p.evaluate(appRootState).catch(() => 'missing' as const);
+      if (root === 'ready' || root === 'loading' || (this.held.size > 0 && this.busy() === 0)) break;
+      if (Date.now() >= deadline) throw new PageNotSettled();
+      await this.p.waitForTimeout(POLL_MS);
+    }
+    return this.quiet(Math.max(Math.min(timeoutMs, QUIET_CAP_MS), deadline - Date.now()));
+  }
+
+  private busy(): number {
+    let count = 0;
+    for (const request of this.inflight) if (!this.held.has(request)) count += 1;
+    return count;
+  }
+
+  private waitingOn(): string[] {
+    const open: string[] = [];
+    for (const request of this.inflight) if (!this.held.has(request)) open.push(addressOf(request.url()));
+    return open;
   }
 
   private async quiet(capMs: number): Promise<boolean> {
     const deadline = Date.now() + capMs;
     let seen = -1;
     let quietSince = Date.now();
+    let changedAt = -Infinity;
+    let waitedAt = -Infinity;
+    let waiting: string[] = [];
     while (Date.now() < deadline) {
       const now = await this.p.evaluate(mutationsSoFar, MUTATIONS).catch(() => -1);
-      if (now !== seen || this.inflight.size > 0) {
+      const open = this.waitingOn();
+      const at = Date.now();
+      if (seen !== -1 && now !== seen) changedAt = at;
+      if (open.length > 0) {
+        waitedAt = at;
+        waiting = open;
+      }
+      if (now !== seen || open.length > 0) {
         seen = now;
-        quietSince = Date.now();
-      } else if (Date.now() - quietSince >= QUIET_MS) {
+        quietSince = at;
+      } else if (at - quietSince >= QUIET_MS) {
+        this.restless = '';
         return true;
       }
       await this.p.waitForTimeout(POLL_MS);
     }
+    const end = Date.now();
+    const reasons: string[] = [];
+    if (end - changedAt <= QUIET_MS + POLL_MS) reasons.push('it kept changing');
+    if (end - waitedAt <= QUIET_MS + POLL_MS) reasons.push(`the driver had not seen ${plural(waiting.length, 'request')} to the dev server end: ${waiting.join(', ')}`);
+    this.restless = reasons.length > 0 ? reasons.join(', and ') : `the time ran out before it had been still for ${QUIET_MS} ms`;
     return false;
+  }
+
+  private unsettledWhy(root: 'ready' | 'loading' | 'empty' | 'missing'): string {
+    if (root === 'missing') return 'the page has no app root';
+    if (root === 'loading' && this.holds.length === 0) return 'it still shows the loading skeleton';
+    return this.restless;
   }
 
   private async afterAction(): Promise<After> {
@@ -669,9 +820,172 @@ export class Session {
     const calm = await this.settle(timeoutMs).catch(() => false);
     const root = await this.p.evaluate(appRootState).catch(() => 'missing' as const);
     if (root === 'empty') return { blank: true, note: '' };
-    if (calm) return { blank: false, note: '' };
-    const why = root === 'loading' ? 'it still shows the loading skeleton' : 'it kept changing';
-    return { blank: false, note: `; the page did not settle within ${seconds(timeoutMs)} after this step (${why})` };
+    const hold = await this.holdNote();
+    if (calm) return { blank: false, note: hold };
+    return { blank: false, note: `; the page did not settle within ${seconds(timeoutMs)} after this step (${this.unsettledWhy(root)})${hold}` };
+  }
+
+  heldNow(): string[] {
+    return [...this.held.values()].map((item) => item.entry.address);
+  }
+
+  private pageItself(addresses: readonly string[]): string | null {
+    const parts = addresses.flatMap((address) => {
+      const texts = this.holds.filter((text) => address.includes(text));
+      return texts.length === 0 ? [] : [`the page's own address ${address} also holds ${texts.map(quote).join(' and ')}`];
+    });
+    return parts.length === 0 ? null : `${parts.join('; ')}; the driver does not hold the page itself`;
+  }
+
+  private async holdNote(): Promise<string> {
+    if (this.holds.length === 0) return '';
+    const itself = this.pageItself(this.pageMatchedNow);
+    return `${await this.heldNote()}${itself === null ? '' : `; ${itself}`}`;
+  }
+
+  private async heldNote(): Promise<string> {
+    const now = this.heldNow();
+    const heldText = now.length > 0 ? `held ${plural(now.length, 'request')} (${now.join(', ')})` : this.heldLog.length > this.holdStart ? 'nothing held now' : 'nothing held yet';
+    const root = await this.p.evaluate(appRootState).catch(() => 'missing' as const);
+    if (root === 'loading') return `; ${heldText}; the page shows its loading screen`;
+    if (root === 'missing') return `; ${heldText}; the page has no app root`;
+    if (root === 'empty') return `; ${heldText}; the app root holds nothing`;
+    const same = now.length > 0 && this.textBefore !== null && (await this.p.evaluate(rootText).catch(() => null)) === this.textBefore;
+    return `; ${heldText}; the page shows no loading screen${same ? ' (the app kept the page it had)' : ''}`;
+  }
+
+  private heldSentence(): string {
+    const now = this.heldNow();
+    const itself = this.pageItself(this.pageMatchedNow);
+    const page = itself === null ? '' : ` ${itself[0].toUpperCase()}${itself.slice(1)}.`;
+    if (now.length > 0) return ` ${plural(now.length, 'request')} ${now.length === 1 ? 'is' : 'are'} held (${now.join(', ')}).${page}`;
+    return `${this.heldLog.length > this.holdStart ? ' A hold is on, but nothing is held now.' : ' A hold is on, but nothing is held yet.'}${page}`;
+  }
+
+  private leaveHeld(): void {
+    for (const [request, item] of [...this.held]) {
+      this.held.delete(request);
+      item.entry.end = 'left behind';
+      item.entry.endedAt = this.stepIndex;
+    }
+  }
+
+  private async onHoldRoute(route: Route): Promise<void> {
+    const request = route.request();
+    const url = new URL(request.url());
+    const address = `${url.pathname}${url.search}`;
+    if (!this.holds.some((text) => address.includes(text))) {
+      await route.fallback().catch(() => undefined);
+      return;
+    }
+    if (url.pathname === DEV_STAMP_PATH || url.pathname.startsWith(OWN_REQUESTS)) {
+      if (!this.ownMatched.includes(address)) this.ownMatched.push(address);
+      await route.fallback().catch(() => undefined);
+      return;
+    }
+    if (this.loadsThePage(request)) {
+      for (const list of [this.pageMatched, this.pageMatchedNow]) if (!list.includes(address)) list.push(address);
+      await route.fallback().catch(() => undefined);
+      return;
+    }
+    const entry: HeldRequest = { address, heldAt: this.stepIndex, end: 'held', endedAt: null };
+    this.heldLog.push(entry);
+    this.held.set(request, { route, entry });
+  }
+
+  private async letHeldGo(end: 'released' | 'released when the run ended'): Promise<string[]> {
+    const items = [...this.held.values()];
+    this.held.clear();
+    for (const item of items) {
+      item.entry.end = end;
+      item.entry.endedAt = end === 'released' ? this.stepIndex : null;
+    }
+    await Promise.all(items.map((item) => item.route.fallback().catch(() => undefined)));
+    return items.map((item) => item.entry.address);
+  }
+
+  private async unhold(): Promise<void> {
+    this.holds = [];
+    this.ownMatched = [];
+    this.pageMatched = [];
+    const hold = this.holdRoute;
+    this.holdRoute = null;
+    if (hold !== null && this.page !== null) await answered(this.page.context().unroute(hold.matcher, hold.handler).catch(() => undefined), this.answerMs);
+  }
+
+  private async holdRequests(text: string): Promise<StepOutcome> {
+    if (this.holds.length === 0) {
+      this.holdStart = this.heldLog.length;
+      this.ownMatched = [];
+      this.pageMatched = [];
+    }
+    if (!this.holds.includes(text)) this.holds.push(text);
+    if (!this.holdTexts.includes(text)) this.holdTexts.push(text);
+    if (this.holdRoute === null) {
+      const origin = new URL(this.options.baseUrl).origin;
+      const hold = { matcher: (url: URL) => url.origin === origin, handler: (route: Route) => this.onHoldRoute(route) };
+      this.holdRoute = hold;
+      await this.p.context().route(hold.matcher, hold.handler);
+    }
+    const now = this.heldNow();
+    const already = now.length > 0 ? `; ${plural(now.length, 'request')} ${now.length === 1 ? 'is' : 'are'} held now (${now.join(', ')})` : '';
+    const here = new URL(this.p.url());
+    const itself = this.pageItself(here.origin === new URL(this.options.baseUrl).origin ? [`${here.pathname}${here.search}`] : []);
+    return pass(
+      `holding every request the page makes to the dev server whose address holds ${this.holds.map(quote).join(' or ')}, until release-requests or the end of the run${already}${itself === null ? '' : `; ${itself}`}`,
+    );
+  }
+
+  private async releaseRequests(): Promise<StepOutcome> {
+    if (this.holds.length === 0) {
+      return fail(
+        'release-requests found no hold to end: no hold-requests step came since the run started or since the last release-requests.',
+        'Put hold-requests <part of address> before the step that makes the request.',
+      );
+    }
+    const texts = this.holds;
+    const own = this.ownMatched;
+    const itself = this.pageMatched;
+    const released = await this.letHeldGo('released');
+    await this.unhold();
+    const period = this.heldLog.slice(this.holdStart);
+    if (period.length === 0) {
+      const apart = [...(own.length > 0 ? [`the driver's own (${own.join(', ')})`] : []), ...(itself.length > 0 ? [`the page itself (${itself.join(', ')})`] : [])];
+      const apartNote = apart.length > 0 ? `, apart from ${apart.join(' and ')}, which ${itself.length > 0 ? 'the driver' : 'it'} never holds` : '';
+      return fail(
+        `hold-requests held nothing: no address the page asked for had ${texts.map(quote).join(' or ')} in it${apartNote}.`,
+        'Hold a request before the step that makes it: a module the page has loaded already is not asked for again. Give part of the address as the dev server has it, such as /src/pages/setup/SetupWizard.tsx.',
+      );
+    }
+    const timeoutMs = this.options.timeoutMs;
+    const calm = await this.settle(timeoutMs).catch(() => false);
+    const root = await this.p.evaluate(appRootState).catch(() => 'missing' as const);
+    if (root === 'empty') return this.blank('the held requests were let go');
+    const gaveUp = period.filter((entry) => entry.end === 'given up').map((entry) => entry.address);
+    const left = period.filter((entry) => entry.end === 'left behind').map((entry) => entry.address);
+    const parts = [released.length > 0 ? `released ${plural(released.length, 'held request')} (${released.join(', ')})` : 'released no request'];
+    if (gaveUp.length > 0) parts.push(`the page gave up on ${plural(gaveUp.length, 'held request')} (${gaveUp.join(', ')})`);
+    if (left.length > 0) parts.push(`${plural(left.length, 'held request')} ${left.length === 1 ? 'was' : 'were'} left behind when the page loaded again (${left.join(', ')})`);
+    parts.push(
+      calm
+        ? `the page settled at ${this.where()}`
+        : `the page did not settle within ${seconds(timeoutMs)} at ${this.where()} (${this.unsettledWhy(root)})`,
+    );
+    return pass(parts.join('; '));
+  }
+
+  async endHolds(): Promise<{ texts: string[]; released: string[] } | null> {
+    if (this.holds.length === 0) return null;
+    const texts = [...this.holds];
+    const released = await this.letHeldGo('released when the run ended');
+    this.endedWithRun = true;
+    await this.unhold();
+    return { texts, released };
+  }
+
+  holdsRecord(): HoldsRecord | null {
+    if (this.holdTexts.length === 0) return null;
+    return { texts: [...this.holdTexts], requests: this.heldLog.map((entry) => ({ ...entry })), endedWithRun: this.endedWithRun };
   }
 
   private blank(what: string): StepOutcome {
@@ -690,10 +1004,11 @@ export class Session {
   }
 
   private async navigate(target: string): Promise<string> {
+    const holding = this.holds.length > 0;
     if (!this.loaded) {
       this.inflight.clear();
       await this.p.goto(new URL(target, this.options.baseUrl).toString(), {
-        waitUntil: 'domcontentloaded',
+        waitUntil: holding ? 'commit' : 'domcontentloaded',
         timeout: this.bootMs,
       });
       this.loaded = true;
@@ -702,6 +1017,7 @@ export class Session {
       await this.p.evaluate(pushRoute, target);
       await this.settle(this.options.timeoutMs);
     }
+    if (holding && (await this.p.evaluate(appRootState).catch(() => 'missing' as const)) === 'empty') throw new PageNotSettled();
     return this.where();
   }
 
@@ -715,29 +1031,114 @@ export class Session {
   }
 
   async run(step: Step, index: number, fileBase: string = invocationDir()): Promise<StepOutcome> {
+    const top = this.depth === 0;
+    if (top) {
+      this.warnings = [];
+      await this.letGo(this.kept);
+      this.kept = null;
+      this.stepIndex = index;
+      this.pageMatchedNow = [];
+      this.textBefore = this.holds.length > 0 && this.page !== null ? await this.wordsNow(this.page) : null;
+    }
     this.focus = null;
     this.words = null;
-    const top = this.depth === 0;
-    if (top) this.warnings = [];
     this.depth += 1;
+    let outcome: StepOutcome | null = null;
     try {
-      const outcome = await this.runOnce(step, index, fileBase);
-      if (outcome.ok && this.marked) {
-        this.marked = false;
-        await this.p.evaluate(clearMarks, FOUND_ATTR).catch(() => undefined);
-      }
-      return top && this.warnings.length > 0 ? { ...outcome, warnings: [...this.warnings] } : outcome;
+      outcome = await this.runOnce(step, index, fileBase);
+      if (top && !outcome.ok && this.holds.length > 0) outcome = { ...outcome, problem: `${outcome.problem}${this.heldSentence()}` };
     } finally {
       this.depth -= 1;
+      if (top) {
+        if (outcome !== null && !outcome.ok) this.kept = await this.keepForEvidence();
+        await this.unmark();
+      }
+    }
+    return top && this.warnings.length > 0 ? { ...outcome, warnings: [...this.warnings] } : outcome;
+  }
+
+  private async wordsNow(page: Page): Promise<string | null> {
+    const words = await answered(page.evaluate(rootText).catch(() => null), this.answerMs);
+    return words === NO_ANSWER ? null : words;
+  }
+
+  private framesWithDocument(): Array<{ frame: Frame; name: string }> {
+    const top = this.p.mainFrame();
+    return this.p
+      .frames()
+      .filter((frame) => frame === top || frame.url() !== '')
+      .map((frame) => ({ frame, name: frame === top ? 'the page' : `the frame at ${frame.url()}` }));
+  }
+
+  private async unmark(): Promise<void> {
+    if (this.page === null) return;
+    const silent = await Promise.all(
+      this.framesWithDocument().map(async ({ frame, name }) => {
+        const cleared = await answered(frame.evaluate(clearMarks, MARKS).catch(() => undefined), this.answerMs);
+        return cleared === NO_ANSWER ? [name] : [];
+      }),
+    );
+    this.warnOfMarks(silent.flat());
+  }
+
+  private warnOfMarks(silent: readonly string[]): void {
+    if (silent.length === 0) return;
+    const [it, inIt] = silent.length === 1 ? ['it', 'it'] : ['they', 'them'];
+    const said = `the driver could not take its marks out of ${allOf(silent)}, because ${it} did not answer for ${seconds(this.answerMs)}; they may still be in ${inIt}`;
+    if (!this.warnings.includes(said)) this.warnings.push(said);
+  }
+
+  private async keepForEvidence(): Promise<Kept> {
+    const words = this.words;
+    const focus = this.focus;
+    this.words = null;
+    this.focus = null;
+    if (words !== null) {
+      const el = await answered(this.p.$(`[${FOUND_ATTR}~="${words.index}"]`).catch(() => null), this.answerMs);
+      return { words: { el: el === NO_ANSWER ? null : el, label: words.label, broughtToMiddle: words.broughtToMiddle }, focus: null };
+    }
+    if (focus === null) return { words: null, focus: null };
+    const el = await focus.locator.elementHandle({ timeout: 1000 }).catch(() => null);
+    return { words: null, focus: el === null ? null : { el, label: focus.label } };
+  }
+
+  private async letGo(kept: Kept | null): Promise<void> {
+    await kept?.words?.el?.dispose().catch(() => undefined);
+    await kept?.focus?.el.dispose().catch(() => undefined);
+  }
+
+  private async shoot(options: { path: string; type?: 'png' | 'jpeg'; fullPage?: boolean }): Promise<void> {
+    const inFrames = this.framesWithDocument().map(({ frame, name }) => ({ name, reading: frame.evaluateHandle(fieldStyles).catch(() => null) }));
+    await Promise.all(inFrames.map(({ reading }) => answered(reading, this.answerMs)));
+    try {
+      await this.p.screenshot(options);
+    } finally {
+      const silent = await Promise.all(
+        inFrames.map(async ({ name, reading }) => {
+          const fields = await answered(reading, this.answerMs);
+          if (fields === NO_ANSWER) return [name];
+          if (fields === null) return [];
+          const restored = await answered(fields.evaluate(restoreFieldStyles).catch(() => undefined), this.answerMs);
+          await fields.dispose().catch(() => undefined);
+          return restored === NO_ANSWER ? [name] : [];
+        }),
+      );
+      this.warnOfMarks(silent.flat());
     }
   }
 
   private async runOnce(step: Step, index: number, fileBase: string): Promise<StepOutcome> {
     try {
-      if (step.kind !== 'open') await this.ensureLoaded();
+      if (step.kind !== 'open' && step.kind !== 'hold-requests' && step.kind !== 'release-requests') await this.ensureLoaded();
       return await this.dispatch(step, index, fileBase);
     } catch (error) {
       const message = error instanceof Error ? error.message.split('\n')[0] : String(error);
+      if (error instanceof PageNotSettled) {
+        return fail(
+          `The page did not settle: it still shows the loading skeleton, or the app did not start (at ${this.safeWhere()}).`,
+          'If the app is slow to start, look at the failure screenshot and raise --timeout; if a held request is code the first screen needs, the app cannot start until release-requests, and there may be no picture until then.',
+        );
+      }
       if (/ERR_CONNECTION_REFUSED/.test(message)) {
         return fail(
           `The dev server at ${this.options.baseUrl} refused the connection: it went away during the run.`,
@@ -803,6 +1204,8 @@ export class Session {
         return this.expectContrast(step.text, step.ratio ?? null, step.region);
       case 'expect-no-sideways-scroll':
         return this.expectNoSidewaysScroll();
+      case 'expect-one-main-area':
+        return this.expectOneMainArea();
       case 'expect-whole-values':
         return this.expectWholeValues(step.region);
       case 'snapshot':
@@ -831,8 +1234,14 @@ export class Session {
         return this.consoleStep(index);
       case 'expect-no-console-errors':
         return this.expectNoConsoleErrors();
+      case 'expect-no-console-warnings':
+        return this.expectNoConsoleWarnings();
       case 'reload':
         return this.reload();
+      case 'hold-requests':
+        return this.holdRequests(step.text);
+      case 'release-requests':
+        return this.releaseRequests();
       case 'delay-writes':
         return this.delayWrites(step.ms);
     }
@@ -848,7 +1257,10 @@ export class Session {
   }
 
   private async open(target: string, index: number): Promise<StepOutcome> {
-    if (target.startsWith('/')) return pass(`at ${await this.navigate(target)}`);
+    if (target.startsWith('/')) {
+      const at = await this.navigate(target);
+      return pass(`at ${at}${await this.holdNote()}`);
+    }
     const lookup = findFeature(target);
     if (!lookup.ok) return fail(lookup.error, 'List the features with: npm run drive -- features');
     const feature = lookup.feature;
@@ -886,8 +1298,9 @@ export class Session {
       }
     }
     const made = feature.files && feature.files.length > 0 ? `; handed it ${feature.files.map((f) => f.name).join(', ')}, built by the driver` : '';
+    const hold = await this.holdNote();
     return pass(
-      `${feature.name} at ${this.where()}${made}; checked ${feature.checks.map((c) => c.replace(/^\S+\s+/, '')).map((c) => (c.includes('"') ? c : quote(c))).join(', ')}`,
+      `${feature.name} at ${this.where()}${made}; checked ${feature.checks.map((c) => c.replace(/^\S+\s+/, '')).map((c) => (c.includes('"') ? c : quote(c))).join(', ')}${hold}`,
       checked,
       feature.files?.map((f) => path.join(this.options.out, 'files', feature.id, f.name)),
     );
@@ -962,8 +1375,12 @@ export class Session {
     await locator.evaluate(armClicks, CLICKS_KEY);
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
-    for (let i = 0; i < times; i++) await this.p.mouse.click(x, y);
-    const record = await this.p.evaluate(readClicks, CLICKS_KEY).catch(() => null);
+    let record: ClickRecord | null = null;
+    try {
+      for (let i = 0; i < times; i++) await this.p.mouse.click(x, y);
+    } finally {
+      record = await this.p.evaluate(readClicks, CLICKS_KEY).catch(() => null);
+    }
     const after = await this.afterAction();
     if (after.blank) return this.blank(`${times} clicks on ${target}`);
     if (record === null) {
@@ -1337,11 +1754,11 @@ export class Session {
         label = target.kind === 'default' ? 'the page outside the sidebar' : 'the whole page';
       }
     }
-    this.marked = true;
     const probe = await root
       .evaluate(textProbeInPage, { needle: text, mode, styleId: FORCE_STYLE, markAttr: FOUND_ATTR, placeCap: PLACE_CAP, nameCap: NAME_CAP, ...(also !== undefined ? { also } : {}) }, { timeout: 2000 })
       .catch(() => null);
     if (probe === null) return { ok: false, reason: mode === 'region' ? `${label} went away (the page drew it again)` : 'the page could not be searched' };
+    if (probe.away) return { ok: false, reason: `${mode === 'region' ? label : (modal?.label ?? 'the page')} went away as the driver looked in it` };
     const lines = new Map<TextFound, string>();
     let snapshot: string | null = null;
     const found: TextFound[] = [];
@@ -1726,6 +2143,72 @@ export class Session {
     );
   }
 
+  private async expectOneMainArea(): Promise<StepOutcome> {
+    await this.quiet(QUIET_CAP_MS);
+    const deadline = Date.now() + this.expectMs;
+    let verdict = await this.judgeMainAreas();
+    while (verdict.unreached && Date.now() < deadline) {
+      await this.p.waitForTimeout(TEXT_POLL_MS);
+      verdict = await this.judgeMainAreas();
+    }
+    if (verdict.aim !== null) this.aim(this.p.locator(verdict.aim.selector), verdict.aim.label);
+    return verdict.outcome;
+  }
+
+  private async judgeMainAreas(): Promise<{ outcome: StepOutcome; aim: { selector: string; label: string } | null; unreached: boolean }> {
+    const look = () => this.p.evaluate(mainAreasProbe, { roles: ARIA_ROLES, layerAttr: LAYER_ATTR });
+    let areas = await look();
+    let layer: LayerResult | null = null;
+    if (areas.mains.some((main) => main.hidden !== null)) {
+      layer = await markLayer(this.p);
+      areas = await look();
+    }
+    const at = this.where();
+    const next = 'Draw what this screen shows inside one main element, so a screen reader user can jump to it.';
+    const { over, aside } = whatHidesThePage(areas, layer);
+    const noneOver = (them: string) => `no dialog, menu or list is open over the page that would hide ${them} for the moment${aside}`;
+    const counted = over === null ? areas.mains.filter((main) => main.hidden === null) : areas.mains;
+    const leftOut = counted.length === 0 ? [] : areas.mains.filter((main) => !counted.includes(main));
+    const notCounted = [...areas.skipped, ...leftOut.map((main) => `${main.path} is not counted: ${main.hidden} hides it from a screen reader, and ${noneOver('it')}`)];
+    const notes = notCounted.length > 0 ? notCounted : undefined;
+    const settled = (outcome: StepOutcome, aim: { selector: string; label: string } | null = null) => ({ outcome, aim, unreached: false });
+    if (areas.mains.length === 0) {
+      const skeleton = areas.loading[0];
+      const lies = skeleton === undefined ? '' : ` The loading screen (status "Loading page") lies at ${skeleton.path}.`;
+      return settled(fail(`The page has no main area (at ${at}).${lies}`, next, undefined, notes), skeleton === undefined ? null : { selector: skeleton.selector, label: 'the loading screen' });
+    }
+    if (counted.length > 1) {
+      return settled(fail(`The page has ${counted.length} main areas (at ${at}): ${allOf(counted.map(({ path }) => path))}.`, next, undefined, notes), { selector: counted[1].selector, label: 'the second main area' });
+    }
+    const main = counted[0] ?? areas.mains[0];
+    const several = counted.length === 0 && areas.mains.length > 1;
+    const outside = several ? undefined : areas.loading.find((item) => !item.inside.includes(areas.mains.indexOf(main)));
+    if (outside !== undefined) {
+      const problem = `The loading screen lies outside the one main area (at ${at}): the main area is ${main.path}, and the loading screen (status "Loading page") lies at ${outside.path}.`;
+      return settled(fail(problem, next, undefined, notes), { selector: outside.selector, label: 'the loading screen' });
+    }
+    if (counted.length === 0) {
+      const which = several ? `None of the ${areas.mains.length} main areas (${allOf(areas.mains.map(({ path }) => path))}) can` : `The one main area (${main.path}) cannot`;
+      const places = allOf([...new Set(areas.mains.flatMap(({ hidden }) => hidden ?? []))]);
+      const blocked = areas.modal !== null ? `the modal ${areas.modal.path} is open over the page, but draws nothing` : `${places}, and ${noneOver(several ? 'them' : 'it')}`;
+      const hint =
+        areas.modal !== null
+          ? 'Close that dialog, or give it something to show.'
+          : areas.open !== null
+            ? `Close the ${areas.open.kind} and run the step again. If it still fails, take aria-hidden or inert off the main area, or off the box around it.`
+            : 'Take aria-hidden or inert off the main area, or off the box around it, while nothing is open over the page.';
+      const outcome = fail(`${which} be reached by a screen reader (at ${at}): ${blocked}.`, hint, undefined, notes);
+      return { outcome, aim: { selector: main.selector, label: several ? 'the first main area' : 'the main area' }, unreached: true };
+    }
+    const parts = [`one main area (${main.path}) at ${at}`];
+    if (main.empty) parts.push('it holds nothing');
+    if (areas.loading.length > 0) parts.push('the loading screen is up inside it');
+    const held = this.heldNow();
+    if (held.length > 0) parts.push(`${plural(held.length, 'request')} held (${held.join(', ')})`);
+    if (main.hidden !== null) parts.push(`hidden behind ${over} for now`);
+    return settled(pass(parts.join('; '), notes));
+  }
+
   private async expectWholeValues(region: string | undefined): Promise<StepOutcome> {
     await this.quiet(QUIET_CAP_MS);
     const scoped = await this.scoping(region, this.expectMs);
@@ -1890,7 +2373,7 @@ export class Session {
       return size === null ? 'size unreadable' : `${size.width}x${size.height} px`;
     };
     if (!full) {
-      await this.p.screenshot({ path: target, type });
+      await this.shoot({ path: target, type });
       const [top] = await scopesOf(this.p);
       if (top.kind === 'dialog' && top.modal) return pass(`saved ${shown(target)} (${sizeOf()}): the window only, with ${top.label} open`, undefined, [target]);
       const extent = await this.extent();
@@ -1932,7 +2415,7 @@ export class Session {
       );
     }
     try {
-      await this.p.screenshot({ path: target, type, fullPage: true });
+      await this.shoot({ path: target, type, fullPage: true });
     } finally {
       await restore();
     }
@@ -1981,13 +2464,14 @@ export class Session {
   private async consoleStep(index: number): Promise<StepOutcome> {
     const left = appConsole(this.consoleEntries);
     const lines = formatConsole(left);
+    const noise = leftOutText(leftOut(this.consoleEntries));
     const file = path.join(this.options.out, `${pad(index)}-console.txt`);
     writeFileSync(file, lines.length > 0 ? `${lines.join('\n')}\n` : '');
     const errors = left.filter((e) => e.level !== 'warning').length;
     const warnings = left.length - errors;
-    if (left.length === 0) return pass('no app errors or warnings so far (known shim noise left out)', undefined, [file]);
+    if (left.length === 0) return pass(`no app errors or warnings so far (${noise})`, undefined, [file]);
     const distinct = lines.length < left.length ? `, ${lines.length} distinct` : '';
-    return pass(`${errors} ${errors === 1 ? 'error' : 'errors'} and ${warnings} ${warnings === 1 ? 'warning' : 'warnings'} so far${distinct}, saved ${shown(file)}`, lines, [file]);
+    return pass(`${errors} ${errors === 1 ? 'error' : 'errors'} and ${warnings} ${warnings === 1 ? 'warning' : 'warnings'} so far${distinct} (${noise}), saved ${shown(file)}`, lines, [file]);
   }
 
   consoleSummary(): ConsoleSummary {
@@ -1996,17 +2480,35 @@ export class Session {
     const pageErrors = left.filter((e) => e.level === 'pageerror').length;
     const errors = left.filter((e) => e.level === 'error').length;
     const warnings = left.length - errors - pageErrors;
-    const text = `${plural(pageErrors, 'page error')}, ${plural(errors, 'error')} and ${plural(warnings, 'warning')} from the app (known shim noise left out)`;
-    return { errors, warnings, pageErrors, lines, text };
+    const noise = leftOut(this.consoleEntries);
+    const text = `${plural(pageErrors, 'page error')}, ${plural(errors, 'error')} and ${plural(warnings, 'warning')} from the app (${leftOutText(noise)})`;
+    return { errors, warnings, pageErrors, leftOut: noise, lines, text };
   }
 
   private async expectNoConsoleErrors(): Promise<StepOutcome> {
     const summary = this.consoleSummary();
+    const noise = leftOutText(summary.leftOut);
     const bad = formatConsole(appConsole(this.consoleEntries).filter((e) => e.level !== 'warning'));
     if (summary.errors + summary.pageErrors > 0) {
-      return fail(`The app logged ${plural(summary.pageErrors, 'page error')} and ${plural(summary.errors, 'console error')} so far.`, 'Read each error listed below; fix the cause or, if it is known shim noise, add it to scripts/drive/console-noise.ts.', undefined, bad);
+      return fail(`The app logged ${plural(summary.pageErrors, 'page error')} and ${plural(summary.errors, 'console error')} so far (${noise}).`, 'Read each error listed below; fix the cause or, if it is known shim noise, add it to scripts/drive/console-noise.ts.', undefined, bad);
     }
-    return pass(`no page errors and no console errors so far; ${plural(summary.warnings, 'warning')} (known shim noise left out)`);
+    const warned = summary.warnings > 0 ? '; check them with expect-no-console-warnings' : '';
+    return pass(`no page errors and no console errors so far; ${plural(summary.warnings, 'warning')} (${noise})${warned}`);
+  }
+
+  private async expectNoConsoleWarnings(): Promise<StepOutcome> {
+    const summary = this.consoleSummary();
+    const others = `${plural(summary.errors, 'console error')} and ${plural(summary.pageErrors, 'page error')} (${leftOutText(summary.leftOut)})`;
+    const pointer = summary.errors + summary.pageErrors > 0 ? '; check them with expect-no-console-errors' : '';
+    const warnings = appConsole(this.consoleEntries).filter((e) => e.level === 'warning');
+    if (warnings.length === 0) return pass(`no console warnings so far; ${others}${pointer}`);
+    const lines = firstSeen(warnings);
+    return fail(
+      `The app logged ${plural(warnings.length, 'console warning')} so far (${lines.length} distinct). It also logged ${others}${pointer}.`,
+      'Read each warning listed below; fix the cause or, if the browser shim itself logs it and the packaged app cannot, add it to scripts/drive/console-noise.ts.',
+      undefined,
+      lines,
+    );
   }
 
   private async reload(): Promise<StepOutcome> {
@@ -2019,9 +2521,11 @@ export class Session {
           ? `though pending saves did not settle within ${seconds(this.options.timeoutMs)} (the app kept writing), so a save may have been cut off`
           : `though the driver could not tell whether pending saves had landed (${saved.why === 'no marks' ? 'the page has no save marks from the driver' : 'its save marks are broken'}), so a save may have been cut off: ${saved.reason}`;
     this.inflight.clear();
-    await this.p.reload({ waitUntil: 'domcontentloaded', timeout: this.bootMs });
+    const holding = this.holds.length > 0;
+    await this.p.reload({ waitUntil: holding ? 'commit' : 'domcontentloaded', timeout: this.bootMs });
     await this.settle(this.bootMs);
-    return pass(`reloaded at ${this.where()} ${saves}`);
+    if (holding && (await this.p.evaluate(appRootState).catch(() => 'missing' as const)) === 'empty') throw new PageNotSettled();
+    return pass(`reloaded at ${this.where()} ${saves}${await this.holdNote()}`);
   }
 
   private async delayWrites(ms: number): Promise<StepOutcome> {
@@ -2037,61 +2541,74 @@ export class Session {
     return pass(`every database write and stubbed file write now waits ${grouped(ms)} ms before it runs, until delay-writes 0, the next open of a feature or a reload; db waits for held writes`);
   }
 
-  private async outlineWords(words: { index: number; label: string; broughtToMiddle: boolean }): Promise<{ label: string; scrolled: boolean } | null> {
-    const shot = await this.p.evaluate(wordsIntoView, { attr: FOUND_ATTR, index: words.index, key: KEPT_KEY, broughtToMiddle: words.broughtToMiddle }).catch(() => null);
-    if (shot === null || shot.box.width <= 0 || shot.box.height <= 0) return null;
-    await this.p.evaluate(drawOutline, { box: shot.box, attr: OUTLINE_ATTR });
-    return { label: words.label, scrolled: shot.scrolled };
+  private async outlineWords(words: { el: ElementHandle<Element>; label: string; broughtToMiddle: boolean }): Promise<{ label: string; scrolled: boolean } | null> {
+    const shot = await answered(words.el.evaluate(wordsIntoView, { key: KEPT_KEY, broughtToMiddle: words.broughtToMiddle }).catch(() => null), this.answerMs);
+    if (shot === NO_ANSWER || shot === null || shot.box.width <= 0 || shot.box.height <= 0) return null;
+    return (await this.outlineDrawn(shot.box)) ? { label: words.label, scrolled: shot.scrolled } : null;
   }
 
-  private async outlineFocus(): Promise<{ label: string } | null> {
-    if (this.focus === null) return null;
-    const { locator, label } = this.focus;
+  private async outlineDrawn(box: { x: number; y: number; width: number; height: number }): Promise<boolean> {
+    return (await answered(this.p.evaluate(drawOutline, { box, attr: OUTLINE_ATTR }).then(() => true, () => false), this.answerMs)) === true;
+  }
+
+  private async outlineFocus(focus: { el: ElementHandle<Element>; label: string } | null): Promise<{ label: string } | null> {
+    if (focus === null) return null;
     try {
-      await locator.scrollIntoViewIfNeeded({ timeout: 1000 });
-      const box = await locator.boundingBox({ timeout: 1000 });
-      if (box === null) return null;
-      await this.p.evaluate(drawOutline, { box, attr: OUTLINE_ATTR });
-      return { label };
+      await focus.el.scrollIntoViewIfNeeded({ timeout: 1000 });
+      const box = await answered(focus.el.boundingBox(), this.answerMs);
+      if (box === NO_ANSWER || box === null) return null;
+      return (await this.outlineDrawn(box)) ? { label: focus.label } : null;
     } catch {
       return null;
     }
   }
 
   async failureEvidence(index: number): Promise<FailureEvidence> {
+    const kept = this.kept;
+    this.kept = null;
+    const warned = this.warnings.length;
+    let evidence: FailureEvidence;
+    try {
+      evidence = await this.gatherEvidence(index, kept);
+    } finally {
+      await this.unmark();
+      await this.letGo(kept);
+    }
+    const warnings = this.warnings.slice(warned);
+    return warnings.length > 0 ? { ...evidence, warnings } : evidence;
+  }
+
+  private async gatherEvidence(index: number, kept: Kept | null): Promise<FailureEvidence> {
     const at = this.safeWhere();
+    const unread = (why: string) => ({ at, where: 'the page', excerpt: [`(the page ${why})`], snapshotFile: null });
+    if ((await answered(this.p.evaluate(appRootState).catch(() => null), this.answerMs)) === NO_ANSWER) {
+      return { ...unread('did not answer, so it could not be read'), screenshot: null, outlined: null };
+    }
     const screenshot = path.join(this.options.out, `failure-step-${pad(index)}.png`);
     const snapshotFile = path.join(this.options.out, `failure-step-${pad(index)}.txt`);
+    const words = kept?.words ?? null;
+    const wordsShot = words?.el != null ? await this.outlineWords({ ...words, el: words.el }) : null;
+    const outlined = words !== null ? wordsShot : await this.outlineFocus(kept?.focus ?? null);
     let shot: string | null = null;
-    let excerpt: string[] = [];
-    let where = 'the page';
-    let savedSnapshot: string | null = null;
-    const words = this.words;
-    this.words = null;
-    const wordsShot = words !== null ? await this.outlineWords(words) : null;
-    const outlined = words !== null ? wordsShot : await this.outlineFocus();
     try {
-      await this.p.screenshot({ path: screenshot });
+      await this.shoot({ path: screenshot });
       shot = screenshot;
     } catch {
       shot = null;
     }
-    await this.p.evaluate(removeOutline, OUTLINE_ATTR).catch(() => undefined);
-    if (words !== null || this.marked) {
-      this.marked = false;
-      await this.p.evaluate(wordsScrollBack, { attr: FOUND_ATTR, index: words?.index ?? -1, key: KEPT_KEY }).catch(() => undefined);
-    }
+    await answered(this.p.evaluate(removeOutline, OUTLINE_ATTR).catch(() => undefined), this.answerMs);
+    if (words?.el != null) await answered(this.p.evaluate(wordsScrollBack, KEPT_KEY).catch(() => undefined), this.answerMs);
+    const measured = shot !== null && wordsShot !== null ? { scrolledForShot: wordsShot.scrolled } : {};
+    const picture = { screenshot: shot, outlined: shot === null ? null : (outlined?.label ?? null), ...measured };
     try {
-      const snap = await this.snapshotText('focus');
-      where = snap.where;
+      const snap = await answered(this.snapshotText('focus'), Math.max(this.answerMs, this.options.timeoutMs));
+      if (snap === NO_ANSWER) return { ...unread('could not be read'), ...picture };
       const lines = snap.text.split('\n');
       writeFileSync(snapshotFile, `${snap.text}\n`);
-      savedSnapshot = snapshotFile;
-      excerpt = lines.length > EXCERPT_LINES ? [...lines.slice(0, EXCERPT_LINES), `... ${lines.length - EXCERPT_LINES} more lines in ${shown(snapshotFile)}`] : lines;
+      const excerpt = lines.length > EXCERPT_LINES ? [...lines.slice(0, EXCERPT_LINES), `... ${lines.length - EXCERPT_LINES} more lines in ${shown(snapshotFile)}`] : lines;
+      return { at, where: snap.where, excerpt, snapshotFile, ...picture };
     } catch {
-      excerpt = ['(the page could not be read)'];
+      return { ...unread('could not be read'), ...picture };
     }
-    const measured = shot !== null && wordsShot !== null ? { scrolledForShot: wordsShot.scrolled } : {};
-    return { at, where, excerpt, screenshot: shot, snapshotFile: savedSnapshot, outlined: shot === null ? null : (outlined?.label ?? null), ...measured };
   }
 }

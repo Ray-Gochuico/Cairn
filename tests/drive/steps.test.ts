@@ -232,7 +232,9 @@ describe('parseStep, the steps added in round 2', () => {
         'expect-empty',
         'expect-enabled',
         'expect-no-console-errors',
+        'expect-no-console-warnings',
         'expect-no-sideways-scroll',
+        'expect-one-main-area',
         'expect-no-text',
         'expect-rows',
         'expect-same-rows',
@@ -317,6 +319,69 @@ describe('parseStep, expect-contrast ratios and counted clicks', () => {
   it('reads expect-no-console-errors with nothing after it', () => {
     expect(step('expect-no-console-errors')).toEqual({ kind: 'expect-no-console-errors' });
     expect(error('expect-no-console-errors now')).toMatch(/no arguments/);
+  });
+
+  it('reads expect-no-console-warnings with nothing after it, as an expectation, and says what it does', () => {
+    expect(step('expect-no-console-warnings')).toEqual({ kind: 'expect-no-console-warnings' });
+    expect(error('expect-no-console-warnings now')).toBe('expect-no-console-warnings takes no arguments. Write it as: expect-no-console-warnings');
+    expect(isExpectation(step('expect-no-console-warnings'))).toBe(true);
+    const guide = STEP_GUIDE.find((g) => g.name === 'expect-no-console-warnings');
+    expect(guide?.usage).toBe('expect-no-console-warnings');
+    expect(guide?.does).toBe('Check that the app has logged no console warnings so far, leaving out the known browser-shim noise; errors are for expect-no-console-errors.');
+  });
+});
+
+describe('parseStep, the main area', () => {
+  it('reads expect-one-main-area with nothing after it, as an expectation, and says what it does', () => {
+    expect(step('expect-one-main-area')).toEqual({ kind: 'expect-one-main-area' });
+    expect(error('expect-one-main-area main')).toBe('expect-one-main-area takes no arguments. Write it as: expect-one-main-area');
+    expect(isExpectation(step('expect-one-main-area'))).toBe(true);
+    const guide = STEP_GUIDE.find((g) => g.name === 'expect-one-main-area');
+    expect(guide?.usage).toBe('expect-one-main-area');
+    expect(guide?.does).toBe('Check that the page has exactly one main area and that the loading screen, when it is up, lies inside it.');
+    expect(groupStepArgs(['open', 'update-balance', 'expect-one-main-area', 'expect-no-console-warnings'])).toEqual({
+      ok: true,
+      lines: ['open update-balance', 'expect-one-main-area', 'expect-no-console-warnings'],
+    });
+  });
+});
+
+describe('parseStep, holding requests', () => {
+  it('reads hold-requests with a part of an address, quoted or not, and release-requests with nothing after it; neither is an expectation', () => {
+    expect(step('hold-requests /src/pages/setup/SetupWizard.tsx')).toEqual({ kind: 'hold-requests', text: '/src/pages/setup/SetupWizard.tsx' });
+    expect(step('hold-requests "SetupWizard.tsx?t=1"')).toEqual({ kind: 'hold-requests', text: 'SetupWizard.tsx?t=1' });
+    expect(step('release-requests')).toEqual({ kind: 'release-requests' });
+    expect(isExpectation(step('hold-requests /src/pages/NotFound.tsx'))).toBe(false);
+    expect(isExpectation(step('release-requests'))).toBe(false);
+  });
+
+  it('refuses hold-requests with no text or with a space in it, and release-requests with anything after it', () => {
+    expect(error('hold-requests')).toBe('hold-requests needs a part of an address, such as /src/pages/setup/SetupWizard.tsx. Write it as: hold-requests <part of address>');
+    expect(error('hold-requests ""')).toBe('hold-requests needs a part of an address, such as /src/pages/setup/SetupWizard.tsx. Write it as: hold-requests <part of address>');
+    expect(error('hold-requests "Setup Wizard"')).toBe(
+      'hold-requests takes one part of an address with no space in it, such as /src/pages/setup/SetupWizard.tsx (got "Setup Wizard"); an address holds a space as %20.',
+    );
+    expect(error('release-requests now')).toBe('release-requests takes no arguments. Write it as: release-requests');
+  });
+
+  it('says what each step does in the guide', () => {
+    expect(STEP_GUIDE.find((g) => g.name === 'hold-requests')).toEqual({
+      name: 'hold-requests',
+      usage: 'hold-requests <part of address>',
+      does: 'Hold every request the page makes to the dev server whose address holds the text, so a step can look at the screen shown while that code loads; it lasts until release-requests or the end of the run.',
+    });
+    expect(STEP_GUIDE.find((g) => g.name === 'release-requests')).toEqual({
+      name: 'release-requests',
+      usage: 'release-requests',
+      does: 'Let the held requests go on, end every hold and wait for the page to settle; it fails when nothing was held.',
+    });
+  });
+
+  it('groups a command line that holds before the first open', () => {
+    expect(groupStepArgs(['hold-requests', '/src/pages/setup/SetupWizard.tsx', 'open', '/setup', 'release-requests'])).toEqual({
+      ok: true,
+      lines: ['hold-requests /src/pages/setup/SetupWizard.tsx', 'open /setup', 'release-requests'],
+    });
   });
 });
 

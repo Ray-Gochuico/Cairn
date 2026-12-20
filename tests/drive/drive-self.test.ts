@@ -4,6 +4,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { connect } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { FEATURES } from '../../scripts/drive/feature-map';
 import { imageSize } from '../../scripts/drive/image-size';
@@ -25,11 +26,11 @@ interface Run {
   err: string;
 }
 
-function drive(args: readonly string[], timeoutMs = 300_000): Promise<Run> {
+function drive(args: readonly string[], timeoutMs = 300_000, preload: readonly string[] = []): Promise<Run> {
   return new Promise((resolve) => {
     execFile(
       process.execPath,
-      ['--import', './scripts/drive/resolve-ts.mjs', 'scripts/drive/cli.ts', ...args],
+      ['--import', './scripts/drive/resolve-ts.mjs', ...preload.flatMap((file) => ['--import', pathToFileURL(file).href]), 'scripts/drive/cli.ts', ...args],
       {
         cwd: ROOT,
         env: { ...process.env, DRIVE_PORT_BASE: PORT_BASE, INIT_CWD: ROOT },
@@ -269,6 +270,51 @@ describe.skipIf(!RUN || !STRIPS_TYPES)('npm run drive, end to end on the seeded 
     expect(existsSync(path.join(out, '03-snapshot.txt'))).toBe(false);
     expect(JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'))).toMatchObject({ result: 'failed' });
   }, 300_000);
+
+  it('ends with the record written when the page stops answering after a step failed, and prints that the marks could not be taken out', async () => {
+    const out = outDir('silent');
+    const preload = outDir('page-goes-silent.mjs');
+    writeFileSync(
+      preload,
+      [
+        `import { Session } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'scripts/drive/session.ts')).href)};`,
+        'const real = Session.prototype.failureEvidence;',
+        'Session.prototype.failureEvidence = async function (index) {',
+        '  await this.page.evaluate(() => { setTimeout(() => { for (;;); }, 0); });',
+        '  await new Promise((done) => setTimeout(done, 200));',
+        '  return real.call(this, index);',
+        '};',
+        '',
+      ].join('\n'),
+    );
+    const run = await drive(['--keep', '--out', out, 'open', '/spending', 'expect-text', 'No Such Merchant'], 90_000, [preload]);
+    expect(run.code).toBe(1);
+    const lines = run.out.split('\n');
+    const said = /^warn +2 +(the driver could not take its marks out of the page, because it did not answer for \d+ s; they may still be in it)$/;
+    const at = lines.findIndex((line) => said.test(line));
+    expect(lines[at - 1]).toMatch(/^ +failure screenshot: the page could not be captured$/);
+    expect(lines[at - 2]).toMatch(/^ +\| \(the page did not answer, so it could not be read\)$/);
+    const record = JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'));
+    expect(record.result).toBe('failed');
+    expect(record.steps[1].warnings).toEqual([said.exec(lines[at])?.[1]]);
+    expect(record.steps[1].failure).toMatchObject({ screenshot: null, snapshot: null, outlined: null });
+    expect(readFileSync(path.join(out, 'index.html'), 'utf8')).toContain('the driver could not take its marks out of the page');
+  }, 120_000);
+
+  it('opens /roadmap under a hold on /roadmap: the page itself loads, the code that bears its name is held, and the open names the page as not held', async () => {
+    const out = outDir('hold-own-address');
+    const run = await drive(['--keep', '--out', out, 'hold-requests', '/roadmap', 'open', '/roadmap', 'snapshot', 'release-requests', 'snapshot', 'as', 'released'], 100_000);
+    expect(run.code).toBe(0);
+    expect(run.out).toMatch(
+      /^ok +2 +open \/roadmap +-> +at \/roadmap; held \d+ requests? \(\/src\/.*\); the page shows its loading screen; the page's own address \/roadmap also holds "\/roadmap"; the driver does not hold the page itself$/m,
+    );
+    expect(readFileSync(path.join(out, '03-snapshot.txt'), 'utf8')).toMatch(/status "Loading page"/);
+    expect(run.out).toMatch(/^ok +4 +release-requests +-> +released \d+ held requests? \(\/src\/.*\); the page settled at \/roadmap$/m);
+    expect(readFileSync(path.join(out, 'snapshot-released.txt'), 'utf8')).not.toMatch(/Loading page/);
+    const record = JSON.parse(readFileSync(path.join(out, 'drive-run.json'), 'utf8'));
+    expect(record.result).toBe('passed');
+    expect(record.holds.requests.map((request: { address: string }) => request.address)).not.toContain('/roadmap');
+  }, 120_000);
 
   it('refuses a write in db before anything runs, with exit code 2', async () => {
     const run = await drive(['--out', outDir('refused'), 'open', 'spending', 'db', 'DELETE FROM transactions']);

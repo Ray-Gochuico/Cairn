@@ -143,6 +143,32 @@ describe('reportHtml', () => {
     expect(html).toContain('heading &quot;Spending&quot; [level=1]');
   });
 
+  it('gives console counts and how many lines it left out as known shim noise, and says only that noise was left out for a record that has no count', () => {
+    expect(reportHtml({ ...base, console: { errors: 0, warnings: 0, pageErrors: 0, leftOut: 2, file: 'console.txt' } })).toContain(
+      '<dt>Console</dt><dd>no page errors, no errors and 0 warnings, 2 lines of known shim noise left out (<a href="console.txt">console.txt</a>)</dd>',
+    );
+    expect(html).toContain('and 2 warnings, known shim noise left out (');
+  });
+
+  it('lists each held request with the step that held it and how it ended, and says when the run ended with a hold on', () => {
+    const holds = {
+      texts: ['/src/pages/NotFound.tsx'],
+      requests: [
+        { address: '/src/pages/NotFound.tsx', heldAt: 3, end: 'left behind' as const, endedAt: 4 },
+        { address: '/src/pages/NotFound.tsx', heldAt: 4, end: 'released when the run ended' as const, endedAt: null },
+      ],
+      endedWithRun: true,
+    };
+    expect(reportHtml({ ...base, holds })).toContain(
+      '<dt>Held requests</dt><dd>/src/pages/NotFound.tsx (held at step 3, left behind when the page loaded again at step 4); /src/pages/NotFound.tsx (held at step 4, released when the run ended); the run ended with a hold on, and the driver released it then</dd>',
+    );
+    expect(reportHtml({ ...base, holds: { texts: ['/a', '/b'], requests: [{ address: '/a?x=1', heldAt: 2, end: 'released', endedAt: 5 }, { address: '/b', heldAt: 2, end: 'given up', endedAt: 3 }], endedWithRun: false } })).toContain(
+      '<dt>Held requests</dt><dd>/a?x=1 (held at step 2, released at step 5); /b (held at step 2, the page gave up on it at step 3)</dd>',
+    );
+    expect(reportHtml({ ...base, holds: { texts: ['/a', '/b'], requests: [], endedWithRun: false } })).toContain('<dt>Held requests</dt><dd>the holds on &quot;/a&quot; or &quot;/b&quot; held nothing</dd>');
+    expect(reportHtml(base)).not.toContain('Held requests');
+  });
+
   it('gives console counts, page errors in the failure colour', () => {
     expect(html).toMatch(/<dt>Console<\/dt><dd><span class="bad">1 page error<\/span>, <span class="bad">1 error<\/span> and 2 warnings[\s\S]*console\.txt/);
   });
