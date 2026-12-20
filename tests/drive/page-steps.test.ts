@@ -9,6 +9,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { imageSize } from '../../scripts/drive/image-size';
 import { networkLine } from '../../scripts/drive/network';
+import { ARIA_ROLES, mainAreasProbe } from '../../scripts/drive/page-probes';
 import { Session, contextOptionsFor, countMutations, failureShotNote, type SessionOptions, type StepOutcome } from '../../scripts/drive/session';
 import { parseStep } from '../../scripts/drive/steps';
 import { MARKS_KEY, MARKS_VERSION, afterHold, installShimMarks, written } from '../../scripts/drive/shim-hooks/marks';
@@ -3711,6 +3712,60 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const oneOfTwo = await site(shell('<main style="display:none"><h1>Old</h1></main><main id="now"><h1>Now</h1></main>'), '/now');
       const one = await step(oneOfTwo, 'expect-one-main-area');
       expect(passed(one)).toBe('one main area (main#now) at /now\ndiv#root > main:nth-of-type(1) is not counted: it is display none');
+    });
+
+    it('reads a role in any case of its letters: a second main area written MAIN is counted, one written Main passes, and a main element made PRESENTATION is not one', async () => {
+      const two = await site(shell('<main><h1>One</h1></main><div role="MAIN"><h1>Two</h1></div>'), '/two');
+      expect(failed(await step(two, 'expect-one-main-area'))).toBe('The page has 2 main areas (at /two): div#root > main and div#root > div[role=MAIN].');
+      expect((await two.failureEvidence(1)).outlined).toBe('the second main area');
+      await context?.close();
+      const alone = await site(shell('<div role="Main"><h1>Goals</h1></div>'), '/goals');
+      expect(passed(await step(alone, 'expect-one-main-area'))).toBe('one main area (div#root > div[role=Main]) at /goals');
+      await context?.close();
+      const none = await site(shell('<main role="PRESENTATION"><h1>Setup</h1></main>'), '/setup');
+      const outcome = await step(none, 'expect-one-main-area');
+      expect(failed(outcome)).toBe('The page has no main area (at /setup).');
+      expect(outcome.details).toEqual(['div#root > main[role=PRESENTATION] is not counted: its role attribute makes it presentation']);
+    });
+
+    it('counts as main areas those the browser itself gives the role main, however the role is written', async () => {
+      await site(shell(''), '/roles');
+      const GIVEN = (attributes: string, tag = 'main') => `<${tag} ${attributes}><h1>Words</h1></${tag}>`;
+      const CASES = [
+        ...['', ' ', 'foo', 'foo main', 'foo none', 'main none', 'MAIN', 'PRESENTATION', 'None', 'none presentation', 'generic', 'text', 'region', 'REGION main', 'form', 'form region', 'none region', 'application', 'doc-abstract', 'Graphics-Document', 'dialog'].map((role) =>
+          GIVEN(`role="${role}"`),
+        ),
+        ...['main', 'MAIN', 'Main', ' main ', 'foo&#9;main', '&nbsp;main', 'main presentation', 'presentation main', 'region main', 'form main', 'region form main', 'region none main', 'navigation main', 'foo'].map((role) => GIVEN(`role="${role}"`, 'div')),
+        ...['aria-label="N"', 'aria-label=""', 'aria-label="  "', 'title="N"', 'title=""', 'aria-labelledby="named"', 'aria-labeledby="named"', 'aria-labelledby="nothing"', 'aria-labelledby="nothing named"', 'aria-description="d"'].flatMap((more) => [
+          GIVEN(`role="region" ${more}`),
+          GIVEN(`role="form main" ${more}`, 'div'),
+        ]),
+        ...['aria-atomic', 'aria-braillelabel', 'aria-brailleroledescription', 'aria-busy', 'aria-controls', 'aria-current', 'aria-describedby', 'aria-description', 'aria-details', 'aria-flowto', 'aria-keyshortcuts', 'aria-label', 'aria-labeledby', 'aria-labelledby', 'aria-live', 'aria-owns', 'aria-relevant', 'aria-roledescription', 'aria-disabled', 'aria-expanded', 'aria-haspopup', 'aria-hidden', 'aria-invalid', 'aria-errormessage', 'title', 'tabindex', 'contenteditable'].map((name) =>
+          GIVEN(`role="none" ${name}=""`),
+        ),
+        ...['tabindex="0"', 'tabindex="-1"', 'tabindex="x"', 'contenteditable="true"', 'contenteditable="false"', 'contenteditable="plaintext-only"'].map((more) => GIVEN(`role="presentation" ${more}`)),
+        GIVEN('role="none main" aria-label="N"', 'div'),
+        GIVEN('role="main"', 'section'),
+        '<ul><li role="main">Words</li></ul>',
+        '<img role="main" alt="N" width="20" height="20">',
+        '<svg role="main" width="20" height="20"><text y="15">W</text></svg>',
+        '<button><main>Words</main></button>',
+        '<main><h1>One</h1></main><div role="Main">Two</div><section role="region main">Three</section>',
+      ];
+      const cdp = await context!.newCDPSession(pageNow());
+      const counted: Array<[string, number]> = [];
+      const inTree: Array<[string, number]> = [];
+      for (const html of CASES) {
+        await pageNow().evaluate((inner) => {
+          document.body.innerHTML = `<div id="root">${inner}</div><p id="named">A name</p>`;
+        }, html);
+        const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+        inTree.push([html, nodes.filter((node) => !node.ignored && node.role?.value === 'main').length]);
+        counted.push([html, (await pageNow().evaluate(mainAreasProbe, { roles: ARIA_ROLES })).mains.length]);
+      }
+      expect(counted).toEqual(inTree);
+      expect(inTree.filter(([, count]) => count > 0).length).toBeGreaterThan(40);
+      expect(inTree.filter(([, count]) => count === 0).length).toBeGreaterThan(30);
     });
 
     it('counts an element with role main, a main area that holds nothing, and the body when its role is main', async () => {

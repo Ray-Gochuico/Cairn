@@ -361,6 +361,18 @@ export interface SidewaysResult {
   checked: string[];
 }
 
+export const ARIA_ROLES: readonly string[] = [
+  'alert alertdialog application article banner blockquote button caption cell checkbox code columnheader combobox comment complementary contentinfo definition deletion dialog',
+  'directory document emphasis feed figure form generic grid gridcell group heading image img insertion link list listbox listitem log main mark marquee math menu menubar menuitem',
+  'menuitemcheckbox menuitemradio meter navigation none note option paragraph presentation progressbar radio radiogroup region row rowgroup rowheader scrollbar search searchbox',
+  'sectionfooter sectionheader separator slider spinbutton status strong subscript suggestion superscript switch tab table tablist tabpanel term textbox time timer toolbar tooltip',
+  'tree treegrid treeitem',
+  'doc-abstract doc-acknowledgments doc-afterword doc-appendix doc-backlink doc-biblioentry doc-bibliography doc-biblioref doc-chapter doc-colophon doc-conclusion doc-cover doc-credit',
+  'doc-credits doc-dedication doc-endnote doc-endnotes doc-epigraph doc-epilogue doc-errata doc-example doc-footnote doc-foreword doc-glossary doc-glossref doc-index doc-introduction',
+  'doc-noteref doc-notice doc-pagebreak doc-pagefooter doc-pageheader doc-pagelist doc-part doc-preface doc-prologue doc-pullquote doc-qna doc-subtitle doc-tip doc-toc',
+  'graphics-document graphics-object graphics-symbol',
+].flatMap((line) => line.split(' '));
+
 export interface MainArea {
   path: string;
   selector: string;
@@ -374,7 +386,9 @@ export interface MainAreas {
   loading: Array<{ path: string; selector: string; inside: boolean }>;
 }
 
-export function mainAreasProbe(found: Element[]): MainAreas {
+export function mainAreasProbe(args: { roles: readonly string[] }): MainAreas {
+  const RESTORES =
+    'atomic braillelabel brailleroledescription busy controls current describedby description details flowto keyshortcuts label labeledby labelledby live owns relevant roledescription'.split(' ');
   const pathOf = (el: Element): string => {
     const parts: string[] = [];
     for (let node: Element | null = el; node !== null && node !== document.documentElement; node = node.parentElement) {
@@ -412,19 +426,34 @@ export function mainAreasProbe(found: Element[]): MainAreas {
     const modal = document.querySelector('dialog:modal');
     return modal !== null && !modal.contains(el) ? `the modal ${pathOf(modal)}` : null;
   };
-  const light = found.filter((el) => el.getRootNode() === document).sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+  const keepsItsRole = (el: Element): boolean =>
+    RESTORES.some((name) => el.hasAttribute(`aria-${name}`)) ||
+    !Number.isNaN(parseInt(el.getAttribute('tabindex') ?? '', 10)) ||
+    ['true', 'plaintext-only'].includes((el as HTMLElement).contentEditable);
+  const named = (el: Element): boolean =>
+    el.hasAttribute('title') ||
+    (el.getAttribute('aria-label') ?? '').trim() !== '' ||
+    `${el.getAttribute('aria-labelledby') ?? ''} ${el.getAttribute('aria-labeledby') ?? ''}`.split(/\s+/).some((id) => id !== '' && document.getElementById(id) !== null);
+  const roleOf = (el: Element): { main: boolean; by: string | null } => {
+    const own = el instanceof HTMLElement && el.localName === 'main';
+    for (const token of (el.getAttribute('role') ?? '').toLowerCase().split(/[ \t\n\f\r]+/)) {
+      if (!args.roles.includes(token)) continue;
+      if ((token === 'region' || token === 'form') && !named(el)) continue;
+      if (token === 'none' || token === 'presentation') return { main: own && keepsItsRole(el), by: token };
+      return { main: token === 'main', by: token };
+    }
+    return { main: own, by: null };
+  };
   const mains: Element[] = [];
   const skipped: string[] = [];
-  for (const el of light) {
-    const why = notDrawn(el);
-    if (why === null) mains.push(el);
-    else skipped.push(`${pathOf(el)} is not counted: ${why}`);
-  }
   for (const el of Array.from(document.querySelectorAll('main, [role]'))) {
-    if (light.includes(el)) continue;
-    const roles = (el.getAttribute('role') ?? '').trim().toLowerCase().split(/\s+/).filter((role) => role !== '');
-    if (el.tagName.toLowerCase() === 'main') skipped.push(`${pathOf(el)} is not counted: its role attribute makes it ${roles[0] ?? 'something else'}`);
-    else if (roles.includes('main')) skipped.push(`${pathOf(el)} is not counted: its role is ${roles[0]}`);
+    const { main, by } = roleOf(el);
+    if (main) {
+      const why = notDrawn(el);
+      if (why === null) mains.push(el);
+      else skipped.push(`${pathOf(el)} is not counted: ${why}`);
+    } else if (el.localName === 'main') skipped.push(`${pathOf(el)} is not counted: its role attribute makes it ${by}`);
+    else if (/(^|[ \t\n\f\r])main([ \t\n\f\r]|$)/i.test(el.getAttribute('role') ?? '')) skipped.push(`${pathOf(el)} is not counted: its role is ${by}`);
   }
   const loading = Array.from(document.querySelectorAll('[role="status"][aria-label="Loading page"]')).map((el) => ({
     path: pathOf(el),

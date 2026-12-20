@@ -30,6 +30,7 @@ import {
   type Tier,
 } from './locate';
 import {
+  ARIA_ROLES,
   CLICKS_KEY,
   LAYER_ATTR,
   REGION_ATTR,
@@ -2130,7 +2131,7 @@ export class Session {
 
   private async expectOneMainArea(): Promise<StepOutcome> {
     await this.quiet(QUIET_CAP_MS);
-    const areas = await this.p.getByRole('main', { includeHidden: true }).evaluateAll(mainAreasProbe);
+    const areas = await this.p.evaluate(mainAreasProbe, { roles: ARIA_ROLES });
     const at = this.where();
     const next = 'Draw what this screen shows inside one main element, so a screen reader user can jump to it.';
     const notes = areas.skipped.length > 0 ? areas.skipped : undefined;
