@@ -98,6 +98,19 @@ export class TickersRepo {
     return rowsAffected > 0;
   }
 
+  async fillUnreached(
+    ticker: string,
+    learned: Pick<Ticker, 'name' | 'assetClass' | 'leverageFactor' | 'direction' | 'sector' | 'industry'>,
+  ): Promise<boolean> {
+    const { rowsAffected } = await this.db.execute(
+      `UPDATE tickers SET name = ?, asset_class = ?, leverage_factor = ?, direction = ?,
+         sector = COALESCE(?, sector), industry = COALESCE(?, industry)
+       WHERE ticker = ? AND name IS NULL AND asset_class = 'OTHER' AND leverage_factor = 1 AND direction = 'LONG'`,
+      [learned.name, learned.assetClass, learned.leverageFactor, learned.direction, learned.sector, learned.industry, ticker],
+    );
+    return rowsAffected > 0;
+  }
+
   async setAccentColor(ticker: string, color: string | null): Promise<void> {
     await this.db.execute(
       'UPDATE tickers SET accent_color = ? WHERE ticker = ?',

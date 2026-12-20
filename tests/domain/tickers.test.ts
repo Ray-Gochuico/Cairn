@@ -262,6 +262,41 @@ describe('TickersRepo: the small writes of a market-data refresh (v1.8.0 r19, C0
     expect(await repo.setSectorIndustry('GONE', 'Energy', 'Oil & Gas')).toBe(false);
     expect(await repo.lookup('GONE')).toBeNull();
   });
+
+  const unreached = (): Ticker => ({ ...full(), name: null, assetClass: 'OTHER', leverageFactor: 1, direction: 'LONG' });
+  const learned = {
+    name: 'Large Value', assetClass: 'US_LARGE_CAP', leverageFactor: 3, direction: 'SHORT', sector: 'Energy', industry: 'Oil & Gas',
+  } as const;
+
+  it('fillUnreached writes what was learned into a row nobody has classified, and no other column (C070)', async () => {
+    await repo.upsert(unreached());
+    await repo.upsert({ ...unreached(), ticker: 'OTHR' });
+    expect(await repo.fillUnreached('VTI', learned)).toBe(true);
+    expect(await repo.lookup('VTI')).toEqual({ ...unreached(), ...learned });
+    expect(await repo.lookup('OTHR')).toEqual({ ...unreached(), ticker: 'OTHR' });
+  });
+
+  it('fillUnreached keeps a saved sector and industry where the answer had none', async () => {
+    await repo.upsert(unreached());
+    await repo.fillUnreached('VTI', { ...learned, sector: null, industry: null });
+    expect(await repo.lookup('VTI')).toEqual({ ...unreached(), ...learned, sector: 'Technology', industry: 'Software' });
+  });
+
+  it.each<[string, Partial<Ticker>]>([
+    ['name', { name: 'Named by hand' }],
+    ['class', { assetClass: 'REAL_ESTATE' }],
+    ['leverage', { leverageFactor: 2 }],
+    ['direction', { direction: 'SHORT' }],
+  ])('fillUnreached leaves a row that has a %s as it is and says so', async (_what, known) => {
+    await repo.upsert({ ...unreached(), ...known });
+    expect(await repo.fillUnreached('VTI', learned)).toBe(false);
+    expect(await repo.lookup('VTI')).toEqual({ ...unreached(), ...known });
+  });
+
+  it('fillUnreached makes no row for a ticker that is not there and says so', async () => {
+    expect(await repo.fillUnreached('GONE', learned)).toBe(false);
+    expect(await repo.lookup('GONE')).toBeNull();
+  });
 });
 
 describe('TickersRepo — 52-week (0053) + day-change (0055) fields', () => {

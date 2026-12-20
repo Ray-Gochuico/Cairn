@@ -2,7 +2,7 @@
 import type { YahooClient } from './yahoo-client';
 import type { TickersRepo } from '@/domain/tickers';
 import { detectLeverage } from '@/lib/leverage-detection';
-import type { AssetClass } from '@/types/schema';
+import type { AssetClass, Ticker } from '@/types/schema';
 
 function mapYahooCategoryToAssetClass(category: string | null, quoteType: string | null): AssetClass {
   if (quoteType === 'CRYPTOCURRENCY') return 'CRYPTO';
@@ -25,6 +25,18 @@ function mapYahooCategoryToAssetClass(category: string | null, quoteType: string
   return 'OTHER';
 }
 
+// Contract (W19): a ticker is "unclassified / needs user attention" if it
+// has no row OR (name IS NULL AND asset_class = 'OTHER') — exactly the
+// stub shape written below. name IS NULL alone is NOT a failure signal:
+// a successful equity/crypto enrichment also leaves name null (Yahoo's
+// Morningstar category is null for quoteType EQUITY) while setting a
+// real assetClass. The Investments banner mirrors this predicate.
+const UNREACHED = { name: null, assetClass: 'OTHER', leverageFactor: 1.0, direction: 'LONG' } as const;
+
+function isUnreached(row: Ticker): boolean {
+  return row.name === null && row.assetClass === 'OTHER' && row.leverageFactor === 1 && row.direction === 'LONG';
+}
+
 /**
  * Best-effort sector/industry enrichment for one ticker. Returns TRUE when
  * any tickers-table row was written (re-enrichment, first-encounter row, or
@@ -36,68 +48,43 @@ export async function enrichTickerIfMissing(
   deps: { yahoo: YahooClient; tickers: TickersRepo },
 ): Promise<boolean> {
   const existing = await deps.tickers.lookup(ticker);
-  // Skip only when the ticker exists AND already has a sector. A null
-  // sector means either (a) the ticker pre-dates migration 0016, or
+  const classified = existing !== null && !isUnreached(existing);
+  // A null sector means either (a) the ticker pre-dates migration 0016, or
   // (b) Yahoo couldn't classify it on a previous attempt — either way,
   // retry on the next refresh until something non-null comes back.
-  if (existing && existing.sector) return false;
+  if (classified && existing.sector) return false;
 
   try {
-    // For existing tickers, name/assetClass/leverage are already populated, so we
-    // only need assetProfile for the sector backfill. New tickers need both calls.
-    const [assetProfile, fundProfile] = await Promise.all([
+    // A classified ticker only needs assetProfile for the sector backfill.
+    // New and unreached tickers need both calls.
+    const [assetAnswer, fundAnswer] = await Promise.allSettled([
       deps.yahoo.assetProfile(ticker),
-      existing ? Promise.resolve(null) : deps.yahoo.fundProfile(ticker),
+      classified ? null : deps.yahoo.fundProfile(ticker),
     ]);
+    const { sector, industry } = assetAnswer.status === 'fulfilled' ? assetAnswer.value : { sector: null, industry: null };
+    const fund = fundAnswer.status === 'fulfilled' ? fundAnswer.value : null;
+    const kind = fund
+      ? {
+          name: fund.category,
+          assetClass: mapYahooCategoryToAssetClass(fund.category, fund.quoteType),
+          ...detectLeverage(ticker, fund.category),
+        }
+      : UNREACHED;
 
-    if (existing) {
-      // Re-enrich: preserve name/assetClass/leverage/direction/accentColor,
-      // overwrite only sector + industry with the fresh Yahoo values.
-      if (assetProfile.sector === null && assetProfile.industry === null) return false;
-      return await deps.tickers.setSectorIndustry(ticker, assetProfile.sector, assetProfile.industry);
-    }
-    // First encounter — derive assetClass + leverage from fundProfile.
-    const assetClass = mapYahooCategoryToAssetClass(fundProfile!.category, fundProfile!.quoteType);
-    const { leverageFactor, direction } = detectLeverage(ticker, fundProfile!.category);
-    return await deps.tickers.insertIfAbsent({
-      ticker,
-      name: fundProfile!.category,
-      assetClass,
-      leverageFactor,
-      direction,
-      userAdded: false,
-      accentColor: null,
-      sector: assetProfile.sector,
-      industry: assetProfile.industry,
-    });
-  } catch {
-    // Best-effort: if Yahoo errors, leave fields null. The next refresh will
-    // retry (since sector stays null). Concentration math falls back to OTHER.
-    // Contract (W19): a ticker is "unclassified / needs user attention" if it
-    // has no row OR (name IS NULL AND asset_class = 'OTHER') — exactly the
-    // stub shape written below. name IS NULL alone is NOT a failure signal:
-    // a successful equity/crypto enrichment also leaves name null (Yahoo's
-    // Morningstar category is null for quoteType EQUITY) while setting a
-    // real assetClass. The Investments banner mirrors this predicate.
     if (!existing) {
-      try {
-        return await deps.tickers.insertIfAbsent({
-          ticker,
-          name: null,
-          assetClass: 'OTHER',
-          leverageFactor: 1.0,
-          direction: 'LONG',
-          userAdded: false,
-          accentColor: null,
-          sector: null,
-          industry: null,
-        });
-      } catch {
-        // Swallow — function must remain best-effort.
-      }
+      return await deps.tickers.insertIfAbsent({ ticker, ...kind, userAdded: false, accentColor: null, sector, industry });
     }
+    const learned =
+      kind.name !== null || kind.assetClass !== 'OTHER' ||
+      (sector ?? existing.sector) !== existing.sector || (industry ?? existing.industry) !== existing.industry;
+    if (!learned) return false;
+    return classified
+      ? await deps.tickers.setSectorIndustry(ticker, sector, industry)
+      : await deps.tickers.fillUnreached(ticker, { ...kind, sector, industry });
+  } catch {
+    // Swallow — function must remain best-effort.
+    return false;
   }
-  return false;
 }
 
 /**

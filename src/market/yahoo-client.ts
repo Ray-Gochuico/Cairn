@@ -251,7 +251,7 @@ export class YahooClient {
    * Funds/ETFs typically lack this block — they expose category data via
    * `fundProfile` instead — so we return nulls rather than throwing when
    * either field is absent. Callers (see `enrichTickerIfMissing` in Task 5)
-   * persist whatever is returned, and the sector-classification helpers
+   * persist the non-null ones, and the sector-classification helpers
    * decide how to bucket nulls for the industry donut.
    */
   async assetProfile(ticker: string): Promise<{ sector: string | null; industry: string | null }> {

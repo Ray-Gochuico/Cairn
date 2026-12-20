@@ -102,8 +102,8 @@ export function runMarketDataRefresh(db: Database): Promise<MarketDataRefreshRes
   })();
 
   // Lazy backfill of sector/industry for each distinct held ticker.
-  // `enrichTickerIfMissing` early-exits when the ticker already has a
-  // non-null sector, so this is cheap for already-enriched tickers and
+  // `enrichTickerIfMissing` early-exits when nothing is left to learn,
+  // so this is cheap for already-enriched tickers and
   // only hits Yahoo for the ones that pre-date migration 0016 (or whose
   // previous attempt returned null). Without this loop, tickers added
   // before the industry-donut feature stay "Unclassified" forever —
@@ -123,8 +123,8 @@ export function runMarketDataRefresh(db: Database): Promise<MarketDataRefreshRes
       // retry until the next refresh, so the parallel version could
       // permanently drop sector enrichment for individual stocks. A serial
       // loop spreads the calls out so each ticker gets a real shot.
-      // enrichTickerIfMissing still short-circuits when sector is already
-      // populated and swallows its own per-ticker errors, so this stays
+      // enrichTickerIfMissing still short-circuits once everything is
+      // known and swallows its own per-ticker errors, so this stays
       // O(network calls) only for the unenriched subset and one failure can't
       // abort the rest.
       let enriched = 0;

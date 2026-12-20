@@ -296,7 +296,7 @@ const FULL_ROW: Ticker = {
   fiftyTwoWeekLow: null, fiftyTwoWeekHigh: null, regularMarketChange: null, regularMarketPreviousClose: null,
 };
 
-describe('v1.8.0 r19 (C042): a refresh writes only what it learned, into the row as it is when the answer comes', () => {
+describe('v1.8.0 r19: what a refresh writes, against the real tickers table', () => {
   let db: SqliteAdapter;
   let repo: TickersRepo;
 
@@ -328,50 +328,149 @@ describe('v1.8.0 r19 (C042): a refresh writes only what it learned, into the row
   }
 
   const technology = async () => ({ sector: 'Technology', industry: 'Software' });
+  const nothing = async () => ({ sector: null, industry: null });
+  const equity = async () => ({ category: null, quoteType: 'EQUITY' });
+  const refuse = async () => { throw new Error('yahoo quoteSummary QSTK failed: 429 Too Many Requests'); };
 
-  it('what a person saved during the wait stands; only the sector and industry are added to it', async () => {
-    await repo.upsert(FULL_ROW);
-    const saved: Ticker = {
-      ...FULL_ROW, name: 'Named by hand', assetClass: 'US_LARGE_CAP', leverageFactor: 2, direction: 'SHORT',
-      accentColor: '#54a24b', fiftyTwoWeekLow: 10, fiftyTwoWeekHigh: 20, regularMarketChange: -1, regularMarketPreviousClose: 15,
+  describe('C042: an edit made during the wait stands', () => {
+    it('what a person saved during the wait stands; only the sector and industry are added to it', async () => {
+      await repo.upsert(FULL_ROW);
+      const saved: Ticker = {
+        ...FULL_ROW, name: 'Named by hand', assetClass: 'US_LARGE_CAP', leverageFactor: 2, direction: 'SHORT',
+        accentColor: '#54a24b', fiftyTwoWeekLow: 10, fiftyTwoWeekHigh: 20, regularMarketChange: -1, regularMarketPreviousClose: 15,
+      };
+      expect(await enrichWhile({ asset: technology }, () => repo.upsert(saved))).toBe(true);
+      expect(await repo.lookup('QSTK')).toEqual({ ...saved, sector: 'Technology', industry: 'Software' });
+    });
+
+    it('a ticker deleted during the wait stays deleted', async () => {
+      await repo.upsert(FULL_ROW);
+      expect(await enrichWhile({ asset: technology }, () => repo.delete('QSTK'))).toBe(false);
+      expect(await repo.lookup('QSTK')).toBeNull();
+    });
+
+    const byHand: Ticker = { ...FULL_ROW, name: 'Made by hand', assetClass: 'INTL_DEVELOPED', userAdded: true };
+
+    it('a ticker made by hand during its first refresh stands', async () => {
+      expect(await enrichWhile({ asset: technology, fund: equity }, () => repo.upsert(byHand))).toBe(false);
+      expect(await repo.lookup('QSTK')).toEqual(byHand);
+    });
+
+    it('a ticker made by hand during its first refresh stands when the refresh fails', async () => {
+      expect(await enrichWhile({ asset: refuse, fund: refuse }, () => repo.upsert(byHand))).toBe(false);
+      expect(await repo.lookup('QSTK')).toEqual(byHand);
+    });
+
+    it('an answer without a sector writes nothing', async () => {
+      await repo.upsert(FULL_ROW);
+      const writes = vi.spyOn(db, 'execute');
+      expect(await enrichWhile({ asset: nothing }, async () => {})).toBe(false);
+      expect(writes).not.toHaveBeenCalled();
+      expect(await repo.lookup('QSTK')).toEqual(FULL_ROW);
+    });
+
+    it('with no row and nobody else writing one, the new row holds everything learned', async () => {
+      expect(await enrichWhile({ asset: technology, fund: equity }, async () => {})).toBe(true);
+      expect(await repo.lookup('QSTK')).toEqual({ ...FULL_ROW, sector: 'Technology', industry: 'Software' });
+    });
+  });
+
+  describe('C070: a ticker first added while Yahoo could not be reached is asked again in full', () => {
+    const UNREACHED: Ticker = { ...FULL_ROW, assetClass: 'OTHER' };
+    const largeValue = async () => ({ category: 'Large Value', quoteType: 'ETF' });
+
+    const enrich = async (asset: () => Promise<unknown>, fund: () => Promise<unknown>) => {
+      const yahoo = makeYahooMock({ assetProfile: vi.fn(asset), fundProfile: vi.fn(fund) });
+      const wrote = await enrichTickerIfMissing('QSTK', { yahoo, tickers: repo });
+      const asked = [
+        ...vi.mocked(yahoo.assetProfile).mock.calls.map(() => 'sector'),
+        ...vi.mocked(yahoo.fundProfile).mock.calls.map(() => 'class'),
+      ];
+      return { wrote, asked, row: await repo.lookup('QSTK') };
     };
-    expect(await enrichWhile({ asset: technology }, () => repo.upsert(saved))).toBe(true);
-    expect(await repo.lookup('QSTK')).toEqual({ ...saved, sector: 'Technology', industry: 'Software' });
-  });
 
-  it('a ticker deleted during the wait stays deleted', async () => {
-    await repo.upsert(FULL_ROW);
-    expect(await enrichWhile({ asset: technology }, () => repo.delete('QSTK'))).toBe(false);
-    expect(await repo.lookup('QSTK')).toBeNull();
-  });
+    it('a fund gets its name and class on the next refresh that is answered', async () => {
+      expect(await enrich(refuse, refuse)).toEqual({ wrote: true, asked: ['sector', 'class'], row: UNREACHED });
+      expect(await enrich(nothing, largeValue)).toEqual({
+        wrote: true, asked: ['sector', 'class'], row: { ...UNREACHED, name: 'Large Value', assetClass: 'US_LARGE_CAP' },
+      });
+    });
 
-  const byHand: Ticker = { ...FULL_ROW, name: 'Made by hand', assetClass: 'INTL_DEVELOPED', userAdded: true };
+    it('a stock that has its sector is still asked for its class', async () => {
+      await repo.upsert({ ...UNREACHED, sector: 'Technology', industry: 'Software' });
+      const classified = { ...UNREACHED, assetClass: 'SINGLE_STOCK', sector: 'Technology', industry: 'Software' };
+      expect(await enrich(technology, equity)).toEqual({ wrote: true, asked: ['sector', 'class'], row: classified });
+      expect(await enrich(technology, equity)).toEqual({ wrote: false, asked: [], row: classified });
+    });
 
-  it('a ticker made by hand during its first refresh stands', async () => {
-    const equity = async () => ({ category: null, quoteType: 'EQUITY' });
-    expect(await enrichWhile({ asset: technology, fund: equity }, () => repo.upsert(byHand))).toBe(false);
-    expect(await repo.lookup('QSTK')).toEqual(byHand);
-  });
+    it('one request failing does not throw the other answer away, the first time or later', async () => {
+      const sectorOnly = { ...UNREACHED, sector: 'Technology', industry: 'Software' };
+      const classOnly = { ...UNREACHED, name: 'Large Value', assetClass: 'US_LARGE_CAP' };
+      expect((await enrich(technology, refuse)).row).toEqual(sectorOnly);
+      await repo.delete('QSTK');
+      expect((await enrich(refuse, largeValue)).row).toEqual(classOnly);
 
-  it('a ticker made by hand during its first refresh stands when the refresh fails', async () => {
-    const refuse = async () => { throw new Error('yahoo quoteSummary QSTK failed: 429 Too Many Requests'); };
-    expect(await enrichWhile({ asset: refuse, fund: refuse }, () => repo.upsert(byHand))).toBe(false);
-    expect(await repo.lookup('QSTK')).toEqual(byHand);
-  });
+      await repo.upsert(UNREACHED);
+      expect(await enrich(technology, refuse)).toMatchObject({ wrote: true, row: sectorOnly });
+      await repo.upsert(UNREACHED);
+      expect(await enrich(refuse, largeValue)).toMatchObject({ wrote: true, row: classOnly });
+    });
 
-  it('an answer without a sector writes nothing', async () => {
-    await repo.upsert(FULL_ROW);
-    const writes = vi.spyOn(db, 'execute');
-    const nothing = async () => ({ sector: null, industry: null });
-    expect(await enrichWhile({ asset: nothing }, async () => {})).toBe(false);
-    expect(writes).not.toHaveBeenCalled();
-    expect(await repo.lookup('QSTK')).toEqual(FULL_ROW);
-  });
+    it.each<[string, Partial<Ticker>]>([
+      ['a class', { assetClass: 'REAL_ESTATE' }],
+      ['a leverage', { leverageFactor: 2 }],
+      ['a direction', { direction: 'SHORT' }],
+      ['a name', { name: 'Named by hand' }],
+    ])('%s set by a person while the app asks again wins', async (_what, edit) => {
+      await repo.upsert(UNREACHED);
+      const saved = { ...UNREACHED, ...edit };
+      expect(await enrichWhile({ asset: technology, fund: largeValue }, () => repo.upsert(saved))).toBe(false);
+      expect(await repo.lookup('QSTK')).toEqual(saved);
+    });
 
-  it('with no row and nobody else writing one, the new row holds everything learned', async () => {
-    const equity = async () => ({ category: null, quoteType: 'EQUITY' });
-    expect(await enrichWhile({ asset: technology, fund: equity }, async () => {})).toBe(true);
-    expect(await repo.lookup('QSTK')).toEqual({ ...FULL_ROW, sector: 'Technology', industry: 'Software' });
+    it('a ticker deleted while the app asks again stays deleted', async () => {
+      await repo.upsert(UNREACHED);
+      expect(await enrichWhile({ asset: technology, fund: largeValue }, () => repo.delete('QSTK'))).toBe(false);
+      expect(await repo.lookup('QSTK')).toBeNull();
+    });
+
+    it.each<[string, Partial<Ticker>]>([
+      ['a class', { assetClass: 'SINGLE_STOCK' }],
+      ['a leverage', { leverageFactor: 2 }],
+      ['a direction', { direction: 'SHORT' }],
+      ['a name', { name: 'Named by hand' }],
+    ])('a row that has %s is not asked for its class', async (_what, known) => {
+      await repo.upsert({ ...UNREACHED, ...known });
+      expect((await enrich(nothing, largeValue)).asked).toEqual(['sector']);
+    });
+
+    it.each<[string, () => Promise<unknown>, () => Promise<unknown>]>([
+      ['both requests fail', refuse, refuse],
+      ['the answers hold nothing', nothing, async () => ({ category: null, quoteType: null })],
+      ['the answers hold only what is saved', technology, refuse],
+      ['a fund comes back without a category', nothing, async () => ({ category: null, quoteType: 'ETF' })],
+    ])('nothing is written when %s', async (_what, asset, fund) => {
+      const saved = { ...UNREACHED, sector: 'Technology', industry: 'Software' };
+      await repo.upsert(saved);
+      const writes = vi.spyOn(db, 'execute');
+      expect(await enrich(asset, fund)).toEqual({ wrote: false, asked: ['sector', 'class'], row: saved });
+      expect(writes).not.toHaveBeenCalled();
+    });
+
+    it('a symbol known to be leveraged is asked again until an answer gives its class', async () => {
+      const noCategory = async () => ({ category: null, quoteType: 'ETF' });
+      const twoTimesOil = async () => ({ category: 'Trading--Leveraged Commodities', quoteType: 'ETF' });
+      const ask = (fund: () => Promise<unknown>) => enrichTickerIfMissing('UCO', {
+        yahoo: makeYahooMock({ assetProfile: vi.fn(nothing), fundProfile: vi.fn(fund) }), tickers: repo,
+      });
+      await repo.upsert({ ...UNREACHED, ticker: 'UCO' });
+      expect(await ask(noCategory)).toBe(false);
+      expect(await repo.lookup('UCO')).toEqual({ ...UNREACHED, ticker: 'UCO' });
+      expect(await ask(twoTimesOil)).toBe(true);
+      expect(await repo.lookup('UCO')).toEqual({
+        ...UNREACHED, ticker: 'UCO', name: 'Trading--Leveraged Commodities', assetClass: 'COMMODITIES', leverageFactor: 2,
+      });
+    });
   });
 });
 
