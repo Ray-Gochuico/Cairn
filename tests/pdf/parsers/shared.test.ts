@@ -105,3 +105,73 @@ describe('a row is the words its line prints, however the PDF cuts the line', ()
     expect(read(items)).toEqual([['NEW BALANCE', 120]]);
   });
 });
+
+describe('money back is negative however the statement prints it', () => {
+  it.each<[string, ...Cell[]]>([
+    ['CR joined to it', [500, '$120.00CR']],
+    ['CR after a space', [500, '120.00 CR']],
+    ['CR as the next item', [500, '120.00'], [540, 'CR']],
+    ['a true minus', [496, '\u2212120.00']],
+    ['an en dash', [496, '\u2013$120.00']],
+    ['a minus and a space', [496, '- $120.00']],
+    ['a minus as its own item', [486, '-'], [500, '120.00']],
+    ['a space and a minus after it', [500, '120.00 -']],
+  ])('%s', (_name, ...cells) => {
+    expect(read(on(1, [100, [50, '03/14'], [100, 'CORNER STORE'], ...cells], row(112, '03/15', 'TACO BAR CR 2', '18.00')))).toEqual([['CORNER STORE', -120], ['TACO BAR CR 2', 18]]);
+  });
+
+  it.each([['Credits', 'Charges'], ['Payments', 'Purchases'], ['Payments and Credits', 'Debits']])('under %s, beside %s', (credits, charges) => {
+    const items = on(
+      1, [88, [50, 'Date'], [100, 'Description'], [400, credits], [500, charges]],
+      row(100, '03/14', 'CORNER STORE', '120.00', 405), row(112, '03/15', 'RAVEN BOOKS', '18.00', 505), row(124, '03/16', 'LAKESIDE CREDIT UNION CAFE', '6.75', 511),
+    );
+    expect(read(items)).toEqual([['CORNER STORE', -120], ['RAVEN BOOKS', 18], ['LAKESIDE CREDIT UNION CAFE', 6.75]]);
+  });
+
+  it('under Credits, beside Charges, when the header names nothing else', () => {
+    const items = on(1, [80, [400, 'Credits'], [500, 'Charges']], row(100, '03/14', 'CORNER STORE', '120.00', 405), row(112, '03/15', 'RAVEN BOOKS', '18.00', 505));
+    expect(read(items)).toEqual([['CORNER STORE', -120], ['RAVEN BOOKS', 18]]);
+  });
+
+  it.each([
+    'Payments and Credits', 'PAYMENTS AND OTHER CREDITS', 'Payments, Credits and Adjustments', 'Credits', 'Payments & Credits (continued)',
+  ])('with no sign, in a section headed %s', (title) => {
+    const items = on(1, [80, [50, title]], row(100, '03/14', 'CORNER STORE', '120.00'), [120, [50, 'Purchases']], row(140, '03/15', 'RAVEN BOOKS', '18.00'));
+    expect(read(items)).toEqual([['CORNER STORE', -120], ['RAVEN BOOKS', 18]]);
+  });
+});
+
+describe('a purchase is never turned into money back', () => {
+  const REFUND = [[80, [50, 'Payments and Credits']], row(100, '03/14', 'CORNER STORE', '120.00')] as PrintedLine[];
+  const amounts = (...pages: PdfTextItem[][]) => read(...pages).map(([, amount]) => amount);
+
+  it.each<[string, PrintedLine]>([
+    ['a title the reader does not know', [120, [50, 'Everyday spending']]],
+    ['a title that carries its total', [120, [50, 'Purchases and Adjustments $18.00']]],
+    ['a total', [120, [50, 'Total payments'], [500, '120.00']]],
+    ['a second column header', [120, [50, 'Date'], [100, 'Description'], [500, 'Amount']]],
+  ])('%s ends a section', (_name, line) => {
+    expect(amounts(on(1, ...REFUND, line, row(140, '03/15', 'RAVEN BOOKS', '18.00')))).toEqual([-120, 18]);
+  });
+
+  it('a page that does not repeat the title ends a section', () => {
+    expect(amounts(on(1, ...REFUND), on(2, row(60, '03/15', 'RAVEN BOOKS', '18.00')))).toEqual([-120, 18]);
+  });
+
+  it('an amount that carries its own sign keeps it, and beside signed amounts one without a sign is a purchase', () => {
+    const items = on(1, [80, [50, 'Payments and Credits']], row(100, '03/14', 'CORNER STORE', '-120.00'), row(112, '03/15', 'REVERSED CREDIT', '7.00'));
+    expect(amounts(items)).toEqual([-120, 7]);
+  });
+
+  it.each<[string, PrintedLine]>([
+    ['with amounts under them', [72, [400, '$1,860.07'], [500, '$500.00']]],
+    ['with words under them', [72, [50, 'Pay your bill on the web'], [400, 'and save the stamp']]],
+  ])('the captions of a summary, %s, are not the columns of the rows below', (_name, line) => {
+    expect(amounts(on(1, [60, [400, 'Purchases'], [500, 'Payments']], line, row(100, '03/15', 'RAVEN BOOKS', '18.00')))).toEqual([18]);
+  });
+
+  it('a dash that fills an empty Credits column is not its minus', () => {
+    const items = on(1, [88, [50, 'Date'], [100, 'Description'], [400, 'Credits'], [500, 'Charges']], [100, [50, '03/15'], [100, 'RAVEN BOOKS'], [430, '-'], [500, '18.00']]);
+    expect(amounts(items)).toEqual([18]);
+  });
+});

@@ -50,10 +50,17 @@ describe('parseAmount', () => {
     expect(parseAmount('($50.00)')).toBe(-50);
     expect(parseAmount('50.00-')).toBe(-50);
   });
+  it('parses CR, a true minus, an en dash and a minus that stands apart as negative', () => {
+    for (const printed of ['50.00CR', '$50.00 CR', '50.00 cr.', '\u2212$50.00', '\u201350.00', '- $50.00', '$ -50.00', '50.00 -', '(50.00)']) {
+      expect([printed, parseAmount(printed)]).toEqual([printed, -50]);
+    }
+  });
   it('returns null for non-amount tokens', () => {
     expect(parseAmount('STORE123')).toBeNull();
     expect(parseAmount('03/14')).toBeNull();
     expect(parseAmount('')).toBeNull();
+    expect(parseAmount('CR 50.00')).toBeNull();
+    expect(parseAmount('-')).toBeNull();
   });
 });
 

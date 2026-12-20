@@ -70,18 +70,18 @@ export function readLines(items: PdfTextItem[]): Line[] {
 
 export const printed = (words: Word[]) => words.map((w) => w.text).join(' ');
 
-const AMOUNT_RE = /^\(?-?\$?-?[\d,]+\.\d{2}-?\)?$/;
+const AMOUNT_RE = /^\(?[-−–]?\s?\$?\s?[-−–]?[\d,]+\.\d{2}\s?[-−–]?\)?(?:\s?CR\.?)?$/i;
 
 /**
- * Loosely parse a number-with-cents token to a signed number. A leading/
- * trailing minus or surrounding parentheses mean negative (a credit/payment).
- * The `.dd` cents suffix is required so that plain store numbers like
- * "STORE123" are rejected and return null.
+ * Loosely parse a number-with-cents token to a signed number. A minus,
+ * parentheses or CR mean negative (a credit/payment). The `.dd` cents
+ * suffix is required so that plain store numbers like "STORE123" are
+ * rejected and return null.
  */
 export function parseAmount(raw: string): number | null {
   const s = raw.trim();
   if (!AMOUNT_RE.test(s)) return null;
-  const negative = /^\(.*\)$/.test(s) || s.includes('-');
+  const negative = /^\(.*\)|[-−–]|CR/i.test(s);
   const digits = s.replace(/[^\d.]/g, '');
   const n = Number.parseFloat(digits);
   if (Number.isNaN(n)) return null;

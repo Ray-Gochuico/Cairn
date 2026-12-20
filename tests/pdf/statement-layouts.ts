@@ -1,5 +1,5 @@
 import {
-  BANKS, PLAIN, ROWS, WRAPPED_ROWS, byDate, type BankName, type StatementRow, type Style,
+  BANKS, PLAIN, ROWS, WRAPPED_ROWS, byDate, type BankName, type CreditForm, type StatementRow, type Style,
 } from './made-up-statements';
 
 export interface Layout {
@@ -84,6 +84,51 @@ const ground: Layout[] = [
   },
 ];
 
+const CREDITS: [CreditForm, string][] = [
+  ['CR joined', 'CR joined to the amount'],
+  ['CR after a space', 'CR after a space'],
+  ['CR by itself', 'CR as the next item'],
+  ['true minus', 'a true minus'],
+  ['en dash', 'an en dash'],
+  ['minus and a space', 'a minus and a space'],
+  ['minus by itself', 'a minus as its own item'],
+  ['space and a minus after', 'a space and a minus after the amount'],
+];
+const CREDIT_BANKS: BankName[] = ['lakeshore', 'chase', 'citi', 'capitalOne', 'boa', 'discover', 'amex', 'wellsFargo'];
+const credits: Layout[] = CREDITS.flatMap(([credit, words], i) => [
+  { name: `lakeshore: money back is printed with ${words}`, rows: IN_ORDER, style: style('lakeshore', { credit }) },
+  {
+    name: `${CREDIT_BANKS[(i % 7) + 1]}: money back is printed with ${words}, amounts line up on the left`,
+    rows: IN_ORDER, style: style(CREDIT_BANKS[(i % 7) + 1], { credit, align: 'left', dollar: i % 2 === 0 }),
+  },
+]);
+
+const columns: Layout[] = [
+  {
+    name: 'wellsFargo: money back stands under Credits, purchases under Charges',
+    rows: IN_ORDER, style: style('wellsFargo', { credit: 'column' }),
+  },
+  {
+    name: 'wellsFargo: the header names the two columns, Credits and Charges, and nothing else',
+    rows: IN_ORDER, style: style('wellsFargo', { credit: 'column', headed: 'amounts only' }),
+  },
+  {
+    name: 'lakeshore: money back stands under Payments, purchases under Purchases, lined up on the left',
+    rows: IN_ORDER, style: style('lakeshore', { credit: 'column', columnNames: ['Payments', 'Purchases'], align: 'left' }),
+  },
+];
+
+const SECTIONS = [
+  'Payments and Credits', 'PAYMENTS AND OTHER CREDITS', 'Payments, Credits and Adjustments', 'Credits', 'Payments & Other Credits', 'Payments',
+];
+const sections: Layout[] = [
+  ...SECTIONS.map((creditTitle, i): Layout => ({
+    name: `${NAMES[i]}: money back carries no sign, under ${creditTitle}`,
+    rows: ROWS, style: style(NAMES[i], { credit: 'section', creditTitle, titles: 'margin', dollar: i % 2 === 1 }),
+  })),
+];
+
 export const LAYOUTS: Layout[] = [
   ...close, ...oneRun, ...ground,
+  ...credits, ...columns, ...sections,
 ];
