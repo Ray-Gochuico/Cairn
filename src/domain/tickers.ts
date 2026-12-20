@@ -55,9 +55,17 @@ export class TickersRepo {
   }
 
   async upsert(ticker: z.input<typeof TickerSchema>): Promise<void> {
+    await this.insertOr('REPLACE', ticker);
+  }
+
+  async insertIfAbsent(ticker: z.input<typeof TickerSchema>): Promise<boolean> {
+    return this.insertOr('IGNORE', ticker);
+  }
+
+  private async insertOr(onConflict: 'REPLACE' | 'IGNORE', ticker: z.input<typeof TickerSchema>): Promise<boolean> {
     const parsed = TickerSchema.parse(ticker);
-    await this.db.execute(
-      `INSERT OR REPLACE INTO tickers (ticker, name, asset_class, leverage_factor, direction, user_added, accent_color, sector, industry, fifty_two_week_low, fifty_two_week_high, regular_market_change, regular_market_previous_close)
+    const { rowsAffected } = await this.db.execute(
+      `INSERT OR ${onConflict} INTO tickers (ticker, name, asset_class, leverage_factor, direction, user_added, accent_color, sector, industry, fifty_two_week_low, fifty_two_week_high, regular_market_change, regular_market_previous_close)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         parsed.ticker,
@@ -75,10 +83,32 @@ export class TickersRepo {
         parsed.regularMarketPreviousClose ?? null,
       ]
     );
+    return rowsAffected > 0;
   }
 
   async delete(ticker: string): Promise<void> {
     await this.db.execute('DELETE FROM tickers WHERE ticker = ?', [ticker]);
+  }
+
+  async setSectorIndustry(ticker: string, sector: string | null, industry: string | null): Promise<boolean> {
+    const { rowsAffected } = await this.db.execute(
+      'UPDATE tickers SET sector = COALESCE(?, sector), industry = COALESCE(?, industry) WHERE ticker = ?',
+      [sector, industry, ticker],
+    );
+    return rowsAffected > 0;
+  }
+
+  async fillUnreached(
+    ticker: string,
+    learned: Pick<Ticker, 'name' | 'assetClass' | 'leverageFactor' | 'direction' | 'sector' | 'industry'>,
+  ): Promise<boolean> {
+    const { rowsAffected } = await this.db.execute(
+      `UPDATE tickers SET name = ?, asset_class = ?, leverage_factor = ?, direction = ?,
+         sector = COALESCE(?, sector), industry = COALESCE(?, industry)
+       WHERE ticker = ? AND name IS NULL AND asset_class = 'OTHER' AND leverage_factor = 1 AND direction = 'LONG'`,
+      [learned.name, learned.assetClass, learned.leverageFactor, learned.direction, learned.sector, learned.industry, ticker],
+    );
+    return rowsAffected > 0;
   }
 
   async setAccentColor(ticker: string, color: string | null): Promise<void> {

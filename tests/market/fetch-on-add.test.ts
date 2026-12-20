@@ -56,7 +56,7 @@ describe('fetchMarketDataOnAdd (burst-coalescing fetch-on-add)', () => {
     const { fetchMarketDataOnAdd, refresh } = await load();
     fetchMarketDataOnAdd(db);
     expect(refresh).toHaveBeenCalledTimes(1);
-    expect(refresh).toHaveBeenCalledWith(db);
+    expect(refresh).toHaveBeenCalledWith(db, { afterCurrent: true });
   });
 
   it('coalesces a burst of adds into one trailing refresh', async () => {
@@ -72,6 +72,7 @@ describe('fetchMarketDataOnAdd (burst-coalescing fetch-on-add)', () => {
     // ticker added during the burst (they are read from holdings.listAll()).
     vi.advanceTimersByTime(5_000);
     expect(refresh).toHaveBeenCalledTimes(2);
+    expect(refresh).toHaveBeenLastCalledWith(db, { afterCurrent: true });
     // No further stragglers.
     vi.advanceTimersByTime(60_000);
     expect(refresh).toHaveBeenCalledTimes(2);

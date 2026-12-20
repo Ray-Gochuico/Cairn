@@ -1,7 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
+import { setDatabase, type Database } from '@/db/db';
+import { loadAllMigrations, runMigrations } from '@/db/migrations';
+import { SqliteAdapter } from '@/db/sqlite-adapter';
+import { ScenariosRepo } from '@/domain/scenarios';
 import FiCards, { WHATIF_FI_BASIS_FIGURES } from '@/components/whatif/FiCards';
+import { ScenariosPanel } from '@/components/whatif/ScenariosPanel';
+import SwrLeverPill from '@/components/whatif/SwrLeverPill';
 import { expectBasisDiscipline } from '../../helpers/basis-discipline';
 import {
   WHATIF_PAGE_ID,
@@ -12,6 +19,7 @@ import { emptyLeverPayload } from '@/lib/scenarios';
 import type { MonthlyState } from '@/lib/scenarios';
 import type { Scenario } from '@/types/scenario';
 import type { Household, Person } from '@/types/schema';
+import { useScenariosStore, _resetProjectionCacheForTest } from '@/stores/scenarios-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { makeHousehold as makeBaseHousehold } from '../../factories';
 
@@ -711,5 +719,93 @@ describe("W5.1 — FI + Coast FI are PINNED today's-dollar figures (spec F10 cla
       { figures: WHATIF_FI_BASIS_FIGURES, charts: [] },
       { pageId: WHATIF_PAGE_ID },
     );
+  });
+});
+
+describe('v1.8.0 r19 (C047): a field left by a quick tap on another control of the same scenario keeps its change', () => {
+  const tick = () => new Promise<void>((r) => setTimeout(r, 0));
+  let ticksPerWrite = 1;
+  const asyncDb = (db: SqliteAdapter): Database => ({
+    execute: async (s: string, p?: unknown[]) => {
+      for (let i = 0; i < ticksPerWrite; i++) await tick();
+      return db.execute(s, p as never);
+    },
+    select: async (s: string, p?: unknown[]) => { await tick(); return db.select(s, p as never); },
+    executeBatch: async (s: never, o: never) => { await tick(); return db.executeBatch(s, o); },
+    close: () => db.close(),
+  } as unknown as Database);
+  async function settle(n = 40) {
+    for (let i = 0; i < n; i++) await act(async () => { await tick(); });
+  }
+  const household = makeHousehold();
+  const person = makePerson();
+  const seedFor = (sid: number) => new Map([[sid, seedState(100_000, 50_000)]]);
+
+  function Harness() {
+    const scenarios = useScenariosStore((s) => s.scenarios);
+    const active = scenarios.find((s) => s.isActive);
+    if (!active?.id) return null;
+    return (
+      <MemoryRouter>
+        <FiCards scenarios={scenarios} projections={seedFor(active.id)} household={household} persons={[person]} inflation={0.025} />
+        <SwrLeverPill
+          swrOverride={active.leverPayload.swrOverride}
+          householdWithdrawalRate={household.withdrawalRate}
+          onChange={(next) => { void useScenariosStore.getState().updateLever(active.id!, { swrOverride: next }); }}
+        />
+        <ScenariosPanel milestones={new Map()} onOpenManage={() => {}} />
+      </MemoryRouter>
+    );
+  }
+
+  let raw: SqliteAdapter;
+  let sid: number;
+  beforeEach(async () => {
+    ticksPerWrite = 1;
+    raw = new SqliteAdapter(':memory:');
+    await runMigrations(raw, await loadAllMigrations());
+    setDatabase(asyncDb(raw));
+    _resetProjectionCacheForTest();
+    useScenariosStore.setState({ scenarios: [], isLoading: false, error: null });
+    await useScenariosStore.getState().load();
+    sid = useScenariosStore.getState().scenarios.find((s) => s.isBaseline)!.id!;
+    await useScenariosStore.getState().updateLever(sid, { swrOverride: 0.035 });
+  });
+
+  async function typeThenTap(field: string, text: string, control: () => HTMLElement, gapMacrotasks: number) {
+    const user = userEvent.setup({ delay: null });
+    render(<Harness />);
+    await settle();
+    const box = screen.getByLabelText(field);
+    await user.click(box);
+    await user.clear(box);
+    await user.type(box, text);
+    await user.pointer({ keys: '[MouseLeft>]', target: control() });
+    if (gapMacrotasks > 0) await settle(gapMacrotasks);
+    await user.pointer({ keys: '[/MouseLeft]', target: control() });
+    await settle(60 + 2 * ticksPerWrite);
+    const row = (await new ScenariosRepo(raw as unknown as Database).findById(sid))!;
+    return { age: row.leverPayload.retirementAgeOverride, swr: row.leverPayload.swrOverride, visible: row.visible };
+  }
+  const resetSwr = () => screen.getByRole('button', { name: 'Reset SWR to household default' });
+  const visibility = () => screen.getByRole('checkbox', { name: 'Toggle visibility of Baseline' });
+
+  it('tap (mouseup before any IPC reply): the age and the SWR reset both persist', async () => {
+    expect(await typeThenTap('Retirement age', '62', resetSwr, 0)).toEqual({ age: 62, swr: null, visible: true });
+  });
+
+  it('CONTROL: press (the IPC chain settles between mousedown and mouseup): both persist', async () => {
+    expect(await typeThenTap('Retirement age', '62', resetSwr, 40)).toEqual({ age: 62, swr: null, visible: true });
+  });
+
+  it('the withdrawal rate left by a tap on the scenario\'s checkbox while the disk is busy: the new rate and the hiding both persist, and the box shows the new rate', async () => {
+    ticksPerWrite = 30;
+    expect(await typeThenTap('SWR percent', '4.5', visibility, 0)).toEqual({ age: null, swr: 0.045, visible: false });
+    expect(screen.getByLabelText('SWR percent')).toHaveValue(4.5);
+  });
+
+  it('CONTROL: the same two once the first save has landed: both persist', async () => {
+    ticksPerWrite = 30;
+    expect(await typeThenTap('SWR percent', '4.5', visibility, 80)).toEqual({ age: null, swr: 0.045, visible: false });
   });
 });

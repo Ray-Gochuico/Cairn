@@ -29,6 +29,13 @@ export function _resetProjectionCacheForTest(): void {
   projectionCache.clear();
 }
 
+let writeChain: Promise<unknown> = Promise.resolve();
+function enqueueWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const p = writeChain.then(fn, fn);
+  writeChain = p.then(() => undefined, () => undefined);
+  return p.then((value) => value);
+}
+
 interface ScenariosState {
   scenarios: Scenario[];
   isLoading: boolean;
@@ -98,47 +105,47 @@ export const useScenariosStore = create<ScenariosState>((set, get) => ({
     return scenarios;
   }),
 
-  create: async (input) => {
+  create: (input) => enqueueWrite(async () => {
     const repo = new ScenariosRepo(getDatabase());
     const id = await repo.create(input);
     invalidateProjectionFor(id);
     await get().load();
     return id;
-  },
+  }),
 
-  update: async (id, patch) => {
+  update: (id, patch) => enqueueWrite(async () => {
     const repo = new ScenariosRepo(getDatabase());
     await repo.update(id, patch);
     invalidateProjectionFor(id);
     await get().load();
-  },
+  }),
 
-  remove: async (id) => {
+  remove: (id) => enqueueWrite(async () => {
     const repo = new ScenariosRepo(getDatabase());
     await repo.delete(id);
     invalidateProjectionFor(id);
     await get().load();
-  },
+  }),
 
-  setActive: async (id) => {
+  setActive: (id) => enqueueWrite(async () => {
     const repo = new ScenariosRepo(getDatabase());
     await repo.setActive(id);
     await get().load();
-  },
+  }),
 
-  updateLever: async (id, partial) => {
+  updateLever: (id, partial) => enqueueWrite(async () => {
     const repo = new ScenariosRepo(getDatabase());
-    const existing = get().scenarios.find((s) => s.id === id);
+    const existing = await repo.findById(id);
     if (!existing) throw new Error(`Scenario ${id} not found in store`);
     const mergedPayload: LeverPayload = { ...existing.leverPayload, ...partial };
     await repo.update(id, { leverPayload: mergedPayload });
     invalidateProjectionFor(id);
     await get().load();
-  },
+  }),
 
-  duplicate: async (sourceId, newName) => {
+  duplicate: (sourceId, newName) => enqueueWrite(async () => {
     const repo = new ScenariosRepo(getDatabase());
-    const source = get().scenarios.find((s) => s.id === sourceId);
+    const source = await repo.findById(sourceId);
     if (!source) throw new Error(`Scenario ${sourceId} not found in store`);
     const copyInput: Omit<Scenario, 'id' | 'createdAt' | 'updatedAt'> = {
       name: newName ?? `${source.name} (copy)`,
@@ -155,13 +162,13 @@ export const useScenariosStore = create<ScenariosState>((set, get) => ({
     const newId = await repo.create(copyInput);
     await get().load();
     return newId;
-  },
+  }),
 
-  rename: async (id, newName) => {
+  rename: (id, newName) => enqueueWrite(async () => {
     const repo = new ScenariosRepo(getDatabase());
     await repo.update(id, { name: newName });
     await get().load();
-  },
+  }),
 
   setHorizonMonths: (months) => {
     const clamped = Math.max(60, Math.min(480, Math.round(months)));
@@ -169,17 +176,17 @@ export const useScenariosStore = create<ScenariosState>((set, get) => ({
     set({ horizonMonths: clamped });
   },
 
-  toggleVisibility: async (id) => {
+  toggleVisibility: (id) => enqueueWrite(async () => {
     const repo = new ScenariosRepo(getDatabase());
-    const existing = get().scenarios.find((s) => s.id === id);
+    const existing = await repo.findById(id);
     if (!existing) throw new Error(`Scenario ${id} not found in store`);
     await repo.update(id, { visible: !existing.visible });
     await get().load();
-  },
+  }),
 
-  saveCurrentAsScenario: async (newName) => {
+  saveCurrentAsScenario: (newName) => enqueueWrite(async () => {
     const repo = new ScenariosRepo(getDatabase());
-    const scenarios = get().scenarios;
+    const scenarios = await repo.list();
     const active = scenarios.find((s) => s.isActive) ?? scenarios.find((s) => s.isBaseline);
     if (!active) throw new Error('No active scenario to snapshot');
     const maxSort = scenarios.reduce((acc, s) => Math.max(acc, s.sortOrder), 0);
@@ -197,7 +204,7 @@ export const useScenariosStore = create<ScenariosState>((set, get) => ({
     const newId = await repo.create(input);
     await get().load();
     return newId;
-  },
+  }),
 
   projectedScenarios: (real) => {
     const state = get();

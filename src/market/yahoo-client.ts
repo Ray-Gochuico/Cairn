@@ -35,6 +35,8 @@ interface ChartResponse {
 }
 
 const YAHOO_BASE = 'https://query2.finance.yahoo.com/v8/finance/chart';
+const CONNECT_TIMEOUT_MS = 10_000;
+const ANSWER_TIMEOUT_MS = 30_000;
 
 /**
  * Convert Yahoo's snake_case sector keys (`financial_services`,
@@ -75,6 +77,8 @@ function snakeToTitleSector(key: string): string {
  *     persistent session and caches the crumb for 24h.
  */
 export class YahooClient {
+  private noAnswer: { error: unknown } | null = null;
+
   /**
    * Returns the current regular-market price for `ticker`.
    */
@@ -142,12 +146,14 @@ export class YahooClient {
    * `fundProfile`) rather than casting this directly.
    */
   async quoteSummary(ticker: string, modules: string[]): Promise<unknown> {
+    if (this.noAnswer) throw this.noAnswer.error;
     try {
       const body = await invoke<string>('yahoo_quote_summary', { ticker, modules });
       const parsed: unknown = JSON.parse(body);
       observeYahooShape('quoteSummary', parsed); // observe-only; never transforms (see yahoo-schemas.ts)
       return parsed;
     } catch (err) {
+      if (String(err).includes('network error')) this.noAnswer = { error: err };
       // Surface Tauri-side rejection (CSRF crumb stale, rate limit, network)
       // — without this, the upstream syncStaleFunds catch reduces it to a
       // one-line string in result.errors and obscures the cause.
@@ -251,7 +257,7 @@ export class YahooClient {
    * Funds/ETFs typically lack this block — they expose category data via
    * `fundProfile` instead — so we return nulls rather than throwing when
    * either field is absent. Callers (see `enrichTickerIfMissing` in Task 5)
-   * persist whatever is returned, and the sector-classification helpers
+   * persist the non-null ones, and the sector-classification helpers
    * decide how to bucket nulls for the industry donut.
    */
   async assetProfile(ticker: string): Promise<{ sector: string | null; industry: string | null }> {
@@ -297,15 +303,27 @@ export class YahooClient {
   }
 
   private async fetchChart(url: string, ticker: string): Promise<ChartResponse> {
-    const res = await fetch(url, { method: 'GET' });
-    if (!res.ok) {
-      throw new Error(`Yahoo chart fetch failed for ${ticker}: ${res.status} ${res.statusText}`);
+    if (this.noAnswer) throw this.noAnswer.error;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ANSWER_TIMEOUT_MS);
+    let answered = false;
+    try {
+      const res = await fetch(url, { method: 'GET', connectTimeout: CONNECT_TIMEOUT_MS, signal: controller.signal });
+      answered = true;
+      if (!res.ok) {
+        throw new Error(`Yahoo chart fetch failed for ${ticker}: ${res.status} ${res.statusText}`);
+      }
+      const data = (await res.json()) as ChartResponse;
+      observeYahooShape('chart', data); // observe-only; never transforms (see yahoo-schemas.ts)
+      if (data.chart.error) {
+        throw new Error(`Yahoo error for ${ticker}: ${data.chart.error.description}`);
+      }
+      return data;
+    } catch (err) {
+      if (!answered || controller.signal.aborted) this.noAnswer = { error: err };
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    const data = (await res.json()) as ChartResponse;
-    observeYahooShape('chart', data); // observe-only; never transforms (see yahoo-schemas.ts)
-    if (data.chart.error) {
-      throw new Error(`Yahoo error for ${ticker}: ${data.chart.error.description}`);
-    }
-    return data;
   }
 }

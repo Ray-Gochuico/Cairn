@@ -7,7 +7,7 @@ import type { HoldingsRepo } from '@/domain/holdings';
 import type { AssetClass } from '@/types/schema';
 import { localTodayISO } from '@/lib/dates';
 
-const FUND_ASSET_CLASSES = new Set<AssetClass>([
+export const FUND_ASSET_CLASSES = new Set<AssetClass>([
   'US_TOTAL_MARKET', 'US_LARGE_CAP', 'US_MID_CAP', 'US_SMALL_CAP',
   'INTL_DEVELOPED', 'EMERGING_MARKETS', 'US_BONDS', 'INTL_BONDS', 'TIPS',
   'REAL_ESTATE', 'COMMODITIES',

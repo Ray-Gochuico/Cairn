@@ -120,7 +120,7 @@ async function loadTickerAssetClasses(tickers: string[]): Promise<Map<string, As
 }
 
 /**
- * All cached price rows for the given tickers (Positions table, D-PT2).
+ * Each given ticker's newest two cached price rows (Positions table, D-PT2).
  * Unbounded by date: "Last price" is the latest cached price of ANY age —
  * the as-of caption carries the honesty (D-P6). Read-only; the
  * two-user-controlled-network-calls guarantee is untouched.
@@ -129,8 +129,12 @@ async function loadPriceRows(tickers: string[]): Promise<PriceCacheRow[]> {
   if (tickers.length === 0) return [];
   const placeholders = tickers.map(() => '?').join(',');
   return getDatabase().select<PriceCacheRow>(
-    `SELECT ticker, date, price, fetched_at FROM price_cache
-     WHERE ticker IN (${placeholders})
+    `SELECT ticker, date, price, fetched_at FROM (
+       SELECT ticker, date, price, fetched_at,
+              ROW_NUMBER() OVER (PARTITION BY ticker ORDER BY date DESC) AS nth
+       FROM price_cache
+       WHERE ticker IN (${placeholders})
+     ) WHERE nth <= 2
      ORDER BY ticker ASC, date ASC`,
     tickers,
   );
