@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button';
 import { NumberField } from '@/components/calculators/NumberField';
 import { validateClassTargets } from '@/lib/allocation-hierarchy';
+import { fractionToPercent, percentToFraction } from '@/lib/percent-fields';
 
 const ASSET_CLASS_LABEL: Record<AssetClass, string> = {
   US_TOTAL_MARKET: 'US Total Market',
@@ -41,7 +42,7 @@ export function AssetClassTargetsForm({ heldClasses, initial, onSave }: AssetCla
   const initialPct = useMemo(() => {
     const m = new Map<AssetClass, number | null>();
     for (const c of heldClasses) m.set(c, null);
-    for (const t of initial ?? []) m.set(t.assetClass, t.targetPct * 100);
+    for (const t of initial ?? []) m.set(t.assetClass, fractionToPercent(t.targetPct));
     return m;
   }, [heldClasses, initial]);
 
@@ -60,7 +61,10 @@ export function AssetClassTargetsForm({ heldClasses, initial, onSave }: AssetCla
   const handleSave = async () => {
     const targets: AssetClassTarget[] = [...pct.entries()]
       .filter(([, v]) => v != null && v > 0)
-      .map(([assetClass, v]) => ({ assetClass, targetPct: (v as number) / 100 }));
+      .map(([assetClass, v]) => {
+        const saved = initial?.find((t) => t.assetClass === assetClass)?.targetPct;
+        return { assetClass, targetPct: saved !== undefined && fractionToPercent(saved) === v ? saved : percentToFraction(v as number) };
+      });
     const check = validateClassTargets(targets);
     if (!check.ok) {
       setError(check.message);

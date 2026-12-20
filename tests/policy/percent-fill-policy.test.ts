@@ -15,8 +15,6 @@ const EVEN_SPLIT = 'a share the app split evenly (1/3) reads to one decimal, a s
 const EXCEPTIONS: { fill: string; why: string }[] = [
   { fill: 'src/components/whatif/levers/GapAllocationEditor.tsx: percent.toFixed(1)', why: EVEN_SPLIT },
   { fill: 'src/components/whatif/levers/GapAllocationEditor.tsx: percent.toFixed(4)', why: EVEN_SPLIT },
-  { fill: 'src/components/forms/HoldingForm.tsx: targetAllocationPct * 100', why: 'N4 (C129) puts it right' },
-  { fill: 'src/components/investments/AssetClassTargetsForm.tsx: t.targetPct * 100', why: 'N4 (C129) puts it right' },
   {
     fill: 'src/pages/calculators/PaycheckCalculator.tsx: combined.pretax401kFraction * 100',
     why: "the earners' 401(k) percentages weighted by pay, worked out on the page and never saved, read to two decimals",
