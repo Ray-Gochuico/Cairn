@@ -706,6 +706,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       ['expect-no-sideways-scroll', 'pass'],
       ['screenshot leave.png', 'pass'],
       ['screenshot leave-full.png full', 'pass'],
+      ['console', 'pass'],
       ['expect-no-console-errors', 'pass'],
       ['expect-no-console-errors', 'fail', "console.error('[browser-shim/dialog] save dialog stubbed')"],
       ['expect-no-console-warnings', 'pass'],
@@ -795,6 +796,45 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         });
       }
     }
+
+    it('leaves a page that open or reload loads as the server gave it, passing and failing, with and without failure evidence', async () => {
+      const session = await openFrames({ bootMs: 1_500, expectMs: 500 });
+      const given = await html();
+      passed(await step(session, 'reload', 2));
+      await pageNow().waitForLoadState('load');
+      expect(changed(given, await html())).toBeNull();
+
+      const SEARCH = '<label>Search <input value="Ray"></label>';
+      const served: Record<string, string> = {
+        '/spending': `<html><head></head><body><div id="root"><main><h1>Spending</h1><p>Green Basket Market</p><p>Top merchants</p>${SEARCH}</main></div></body></html>`,
+        '/net-worth': `<html><head></head><body><div id="root"><main><h1>Net Worth</h1>${SEARCH}</main></div></body></html>`,
+        '/roadmap': `<html><head></head><body><div id="root"></div>${SEARCH}</body></html>`,
+      };
+      await pageNow().route(
+        (url) => url.pathname in served,
+        (route) => route.fulfill({ contentType: 'text/html', body: `<!doctype html>${served[new URL(route.request().url()).pathname]}` }),
+      );
+      const asServed = async (address: string): Promise<void> => {
+        expect(await pageNow().evaluate(() => [location.pathname, document.documentElement.outerHTML])).toEqual([address, served[address]]);
+      };
+      for (const line of ['open spending', 'reload']) {
+        passed(await step(session, line, 3));
+        await asServed('/spending');
+      }
+      for (const [line, address, why] of [
+        ['open net-worth', '/net-worth', /"expect-text Breakdown" failed/],
+        ['open roadmap', '/roadmap', /the app did not start/],
+        ['reload', '/roadmap', /the app did not start/],
+      ] as const) {
+        expect(failed(await step(session, line, 4))).toMatch(why);
+        expect((await session.failureEvidence(4)).screenshot).not.toBeNull();
+        await asServed(address);
+        failed(await step(session, line, 5));
+        await asServed(address);
+        passed(await step(session, `expect-url ${address}`, 6));
+        await asServed(address);
+      }
+    }, 60_000);
 
     const keepBusy = async (frame: Frame): Promise<void> => {
       await frame.evaluate(() => {
