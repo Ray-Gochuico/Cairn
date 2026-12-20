@@ -1,7 +1,8 @@
 import type { PdfTextItem, ParsedTransaction } from '../types';
 import { cleanMerchant, parseAmount, printed, readLines, type Line, type Word } from '../layout';
 import {
-  columnsFrom, headsATable, isCreditColumn, isCreditTitle, isSummary, isTitle, namesColumns, splitsMoney, type Cell, type Columns,
+  columnsFrom, headsATable, isCreditColumn, isCreditTitle, isPageMark, isSummary, isTitle, namesColumns, namesCurrency, splitsMoney,
+  statesRate, type Cell, type Columns,
 } from '../headings';
 
 export interface RowShapeConfig {
@@ -32,10 +33,13 @@ interface Row extends Read {
   below: Line[];
   columns: Columns | null;
   inColumns: boolean;
+  mayBeHeaded: boolean;
   underCredits: boolean;
 }
 
-type Part = { line: Line } & ({ kind: 'row'; row: Row } | { kind: 'heading'; names: string[] } | { kind: 'text' });
+type Part = { line: Line } & (
+  { kind: 'row'; row: Row } | { kind: 'heading'; names: string[] } | { kind: 'text' | 'aside' }
+);
 
 const IN_A_YEAR = /-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
 
@@ -149,24 +153,29 @@ function partsOf(reads: Read[], column: AmountColumn | null, config: RowShapeCon
     const goesOn = open !== null && closeTo(open.last, line) && fitsDescription(line, open.row) && !ownAmount;
     if (!goesOn && date && money && isRow(read, column, config)) {
       const row: Row = {
-        line, date, money, between, below: [], columns, inColumns: column !== null, underCredits: false,
+        line, date, money, between, below: [], columns,
+        inColumns: column !== null, mayBeHeaded: false, underCredits: false,
       };
       parts.push({ line, kind: 'row', row });
       open = { row, last: line };
+    } else if (statesRate(text)) {
+      for (let k = parts.length - 1; parts[k]?.kind === 'text' && namesCurrency(printed(parts[k].line.words)); k--) {
+        parts[k] = { line: parts[k].line, kind: 'aside' };
+      }
+      parts.push({ line, kind: 'aside' });
     } else if (money && ((!date && ownAmount) || isTitle(printed(between)))) {
       parts.push({ line, kind: 'heading', names: [] });
     } else if (isTitle(text)) {
       parts.push({ line, kind: 'heading', names: [text] });
+    } else if (isPageMark(text)) {
+      parts.push({ line, kind: 'aside' });
     } else if (!goesOn && namesColumns(line.words)) {
       heading = columnsFrom(line, heading);
       if (headsATable(heading)) columns = heading;
       parts.push({ line, kind: 'heading', names: heading.cells.map((c) => c.text) });
     } else {
       parts.push({ line, kind: 'text' });
-      if (open && !(date && line.words[0].closesPiece)) {
-        open.row.below.push(line);
-        open.last = line;
-      }
+      if (goesOn) open!.last = line;
     }
     const made = parts[parts.length - 1];
     if (made.kind !== 'heading' || made.names.length === 0) heading = null;
@@ -174,7 +183,63 @@ function partsOf(reads: Read[], column: AmountColumn | null, config: RowShapeCon
   return parts;
 }
 
+interface Gap {
+  above: Row | null;
+  lines: Line[];
+  below: Row | null;
+}
+
+function gapsIn(parts: Part[]): Gap[] {
+  const gaps: Gap[] = [{ above: null, lines: [], below: null }];
+  let page = 0;
+  for (const part of parts) {
+    if (part.line.page !== page || part.kind === 'heading') gaps.push({ above: null, lines: [], below: null });
+    page = part.line.page;
+    if (part.kind === 'text') gaps[gaps.length - 1].lines.push(part.line);
+    if (part.kind === 'row') {
+      gaps[gaps.length - 1].below = part.row;
+      gaps.push({ above: part.row, lines: [], below: null });
+    }
+  }
+  return gaps;
+}
+
+function linesOf(row: Row, lines: Line[]): number {
+  let last = row.line;
+  const past = lines.findIndex((line) => {
+    const its = closeTo(last, line) && fitsDescription(line, row);
+    last = line;
+    return !its;
+  });
+  return past < 0 ? lines.length : past;
+}
+
+const distance = (a: Line, b: Line) => Math.abs(a.y - b.y);
+
+function closestRows(gaps: Gap[]): number {
+  const apart = gaps.flatMap(({ above, lines, below }) => (above && below && lines.length === 0 ? [distance(above.line, below.line)] : []));
+  return apart.length > 0 ? Math.min(...apart) : 0;
+}
+
+function setTighter(row: Row, its: Line[], than: number): boolean {
+  return its.every((line, i) => distance(line, its[i - 1] ?? row.line) + 1 < than);
+}
+
+function shareLines(gaps: Gap[]): void {
+  const pitch = closestRows(gaps);
+  for (const { above, lines, below } of gaps) {
+    if (!above) continue;
+    const its = lines.slice(0, linesOf(above, lines));
+    above.below.push(...its);
+    if (below) below.mayBeHeaded = !setTighter(above, its, pitch);
+  }
+}
+
+const linesInRows = (parts: Part[]) =>
+  new Set(parts.flatMap((p) => (p.kind === 'row' ? [p.line, ...p.row.below] : [])));
+
 function markCredits(parts: Part[]): void {
+  const taken = linesInRows(parts);
   let page = 0;
   let underCredits = false;
   let afterRow = false;
@@ -182,10 +247,11 @@ function markCredits(parts: Part[]): void {
     if (part.line.page !== page) underCredits = false;
     page = part.line.page;
     if (part.kind === 'row') {
+      underCredits = underCredits && !part.row.mayBeHeaded;
       part.row.underCredits = underCredits;
       afterRow = true;
     } else if (part.kind === 'text') {
-      underCredits = false;
+      underCredits = underCredits && taken.has(part.line);
     } else if (part.kind === 'heading') {
       const title = part.names.filter(isTitle).pop();
       underCredits = title ? isCreditTitle(title) : underCredits && part.names.length > 0 && !afterRow;
@@ -207,9 +273,8 @@ function signed({ money, columns, underCredits }: Row, creditsCarrySigns: boolea
 /**
  * Position-aware extraction shared by every issuer parser. Groups items
  * into lines of words; a line with a leading date and a trailing amount is
- * a row, with the text between as the merchant. A line that is neither a
- * row nor a heading is folded into the previous transaction as a
- * wrapped-description continuation.
+ * a row, with the text between as the merchant. A line close to a row that
+ * starts where its description does is part of that description.
  */
 export function extractRowsByShape(
   items: PdfTextItem[],
@@ -217,6 +282,7 @@ export function extractRowsByShape(
 ): ParsedTransaction[] {
   const reads = readLines(items).map((line) => readLine(line, config));
   const parts = partsOf(reads, amountColumnOf(reads), config);
+  shareLines(gapsIn(parts));
   markCredits(parts);
   const rows = parts.flatMap((p) => (p.kind === 'row' ? [p.row] : []));
   const creditsCarrySigns = rows.some((r) => r.underCredits && r.money.amount < 0);

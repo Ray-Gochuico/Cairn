@@ -35,7 +35,7 @@ describe('extractRowsByShape', () => {
       item('03/14', 50, 100),
       item('SQ *COFFEE', 100, 100),
       item('$4.50', 500, 100),
-      item('SAN FRANCISCO CA', 100, 130), // continuation
+      item('SAN FRANCISCO CA', 100, 110), // continuation
     ];
     const result = extractRowsByShape(items, config);
     expect(result).toHaveLength(1);
@@ -59,7 +59,7 @@ describe('extractRowsByShape', () => {
       { page: 2, str: '03/07', x: 50, y: 100, width: 32, height: 8 },
       { page: 2, str: 'PAGE TWO STORE', x: 95, y: 100, width: 150, height: 8 },
       { page: 2, str: '$20.00', x: 505, y: 100, width: 40, height: 8 },
-      { page: 2, str: 'WRAPPED DETAIL', x: 95, y: 124, width: 150, height: 8 },
+      { page: 2, str: 'WRAPPED DETAIL', x: 95, y: 110, width: 150, height: 8 },
     ];
     const result = extractRowsByShape(items, config);
     expect(result).toHaveLength(2);
@@ -173,5 +173,53 @@ describe('a purchase is never turned into money back', () => {
   it('a dash that fills an empty Credits column is not its minus', () => {
     const items = on(1, [88, [50, 'Date'], [100, 'Description'], [400, 'Credits'], [500, 'Charges']], [100, [50, '03/15'], [100, 'RAVEN BOOKS'], [430, '-'], [500, '18.00']]);
     expect(amounts(items)).toEqual([18]);
+  });
+});
+
+describe('a line joins the row above it only when it is the rest of the description', () => {
+  const below = (...lines: PrintedLine[]) => read(on(1, row(100, '03/14', 'CORNER STORE', '120.00'), ...lines))[0];
+
+  it('close below, starting where the description does', () => {
+    expect(below([111, [100, 'LOWER LEVEL']], [122, [100, 'SAN JOSE CA']])).toEqual(['CORNER STORE LOWER LEVEL SAN JOSE', 120]);
+  });
+
+  it.each<[string, PrintedLine]>([
+    ['at the margin', [111, [50, 'Please see the other side.']]],
+    ['too far below', [130, [100, 'Please see the other side.']]],
+    ['a page number', [111, [100, 'Page 1 of 3']]],
+    ['a section title', [111, [100, 'FEES CHARGED']]],
+    ['another section title', [111, [100, '2026 Totals Year-to-Date']]],
+    ['a page title', [111, [100, 'ACCOUNT ACTIVITY (CONTINUED)']]],
+    ['a column header', [111, [50, 'Date'], [100, 'Description'], [500, 'Amount']]],
+  ])('not %s', (_name, line) => {
+    expect(below(line)).toEqual(['CORNER STORE', 120]);
+  });
+
+  it('not the first line of the next page', () => {
+    expect(read(on(1, row(700, '03/14', 'CORNER STORE', '120.00')), on(2, [40, [100, 'Harbor Card']]))).toEqual([['CORNER STORE', 120]]);
+  });
+
+  it.each<[string, ...string[]]>([
+    ['two lines', '03/15 EURO', '95.00 X 1.087053 (EXCHG RATE)'],
+    ['three lines', '\u20ac95.00', 'EUR', '1.087053 Exchange Rate'],
+    ['one line', 'EURO 95.00 X 1.087053 (EXCHANGE RATE)'],
+  ])('not an exchange rate of %s', (_name, ...lines) => {
+    expect(below(...lines.map((words, i): PrintedLine => [111 + 11 * i, [100, words]]))).toEqual(['CORNER STORE', 120]);
+  });
+
+  it('a line that may be a title the reader does not know never turns the purchases below it', () => {
+    const items = on(
+      1, [88, [50, 'Payments and Credits']], row(100, '03/14', 'CORNER STORE', '120.00'), [112, [100, 'EVERYDAY SPENDING']],
+      row(124, '03/15', 'RAVEN BOOKS', '18.00'), row(136, '03/16', 'PINE STREET HARDWARE', '3.50'),
+    );
+    expect(read(items).map(([, amount]) => amount)).toEqual([-120, 18, 3.5]);
+  });
+
+  it('a second line set tighter than the rows leaves the section open', () => {
+    const items = on(
+      1, [84, [50, 'Payments and Credits']], row(100, '03/14', 'CORNER STORE', '120.00'), [110, [100, 'MERCHANDISE RETURN']],
+      row(126, '03/15', 'RAVEN BOOKS', '18.00'), row(142, '03/16', 'PINE STREET HARDWARE', '3.50'),
+    );
+    expect(read(items).map(([, amount]) => amount)).toEqual([-120, -18, -3.5]);
   });
 });

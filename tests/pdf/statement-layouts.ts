@@ -1,5 +1,5 @@
 import {
-  BANKS, PLAIN, ROWS, WRAPPED_ROWS, byDate, type BankName, type CreditForm, type StatementRow, type Style,
+  BANKS, FOREIGN_ROW, PLAIN, ROWS, WRAPPED_ROWS, byDate, type BankName, type CreditForm, type StatementRow, type Style,
 } from './made-up-statements';
 
 export interface Layout {
@@ -128,7 +128,39 @@ const sections: Layout[] = [
   })),
 ];
 
+const pages: Layout[] = NAMES.map((bank, i) => ({
+  name: `${bank}: three pages with headers, footers, titles and totals, descriptions of one to three lines`,
+  rows: [...WRAPPED_ROWS, FOREIGN_ROW],
+  style: style(bank, {
+    titles: i % 2 === 0 ? 'margin' : 'description', totals: i % 2 === 0 ? 'description' : 'margin', rowsPerPage: 5, footer: i % 3 === 0 ? 'right below' : 'at the foot',
+    foreign: (['two lines', 'three lines', 'one line'] as const)[i % 3], padding: i % 2 === 0 ? 0 : 4,
+    legend: ['An amount followed by a minus sign (-) is a credit or a credit balance.', 'Please see the other side for how we work out interest.'],
+  }),
+}));
+
+const joined: Layout[] = [
+  {
+    name: 'lakeshore: money back stands under Payments and Credits, purchases under Debits, on several pages',
+    rows: IN_ORDER,
+    style: style('lakeshore', { credit: 'column', columnNames: ['Payments and Credits', 'Debits'], rowsPerPage: 6 }),
+  },
+  {
+    name: 'lakeshore: money back carries no sign, under a title repeated on the next page',
+    rows: ROWS, style: style('lakeshore', { credit: 'section', titles: 'margin', rowsPerPage: 1 }),
+  },
+  {
+    name: 'citi: purchases under a title the reader does not know, right below unsigned money back, are purchases',
+    rows: ROWS, style: style('citi', { credit: 'section', titles: 'margin', chargeTitle: 'EVERYDAY SPENDING', padding: 0 }),
+  },
+  {
+    name: 'lakeshore: money back carries no sign and the first of it has two lines',
+    rows: ROWS.map((r) => (r.amount === -500 ? { ...r, lines: ['ONLINE PAYMENT THANK YOU', 'OAKMERE BRANCH'], merchant: 'ONLINE PAYMENT THANK YOU OAKMERE BRANCH' } : r)),
+    style: style('lakeshore', { credit: 'section', titles: 'margin', padding: 4 }),
+  },
+];
+
 export const LAYOUTS: Layout[] = [
   ...close, ...oneRun, ...ground,
   ...credits, ...columns, ...sections,
+  ...pages, ...joined,
 ];

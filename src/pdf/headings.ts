@@ -10,6 +10,10 @@ const CREDIT_COLUMN = /^(?:payments?|credits?|payments? and (?:other )?credits?)
 const CHARGE_COLUMN = /^(?:charges?|purchases?|debits?)$/i;
 const COLUMN_WORD =
   /^(?:dates?|of|trans\.?|transactions?|post|posted|posting|sale|merchant|name|or|description|details?|ref\.?|reference|number|no\.?|#|id|account|acct\.?|category|city|state|location|type|amounts?|\$|\(\$\)|credits?|charges?|debits?|purchases?|payments?|and|&|other|total|foreign|currency|balance)$/i;
+const PAGE_MARK = /\bpage \d+(?: of \d+)?$|^\d+ of \d+$|\bcontinued\b/i;
+const RATE = /\b(?:exchange|exchg|exch|conversion)\.? rate\b|\d [x×] \d+\.\d{3,}/i;
+const CURRENCY =
+  /^(?:\d{1,2}\/\d{1,2} )?(?:[€£¥]\s?[\d,.]+|[\d,.]+ [a-z]{3}|[a-z]{3}|[a-z. ]*\b(?:euros?|pounds?|sterling|dollars?|yen|yuan|renminbi|pesos?|francs?|kron[ae]r?|krona|rupees?|rand|real|reais|won|baht|shekels?|lira|zloty|forint|koruna|dirhams?|ringgit|rupiah)(?: [\d,.]+)?)$/i;
 const SUMMARY =
   /^(?:(?:previous|new|opening|closing|beginning|ending|statement|outstanding) balance|balance (?:brought |carried )?forward|(?:total )?(?:minimum )?(?:amount|payment)(?: amount)? due(?: date)?)$/i;
 const SHOE_SHOP = 'NEW BALANCE';
@@ -21,6 +25,9 @@ export const isTitle = (text: string) => TITLE.test(plain(text));
 export const isCreditTitle = (text: string) => CREDIT_TITLE.test(plain(text));
 export const isCreditColumn = (text: string) => CREDIT_COLUMN.test(plain(text));
 const isChargeColumn = (text: string) => CHARGE_COLUMN.test(plain(text));
+export const isPageMark = (text: string) => PAGE_MARK.test(text);
+export const statesRate = (text: string) => RATE.test(text);
+export const namesCurrency = (text: string) => CURRENCY.test(text);
 export const isSummary = (text: string) =>
   (SUMMARY.test(plain(text)) && text !== SHOE_SHOP) || (/^total /i.test(text) && isTitle(text));
 export const namesColumns = (words: Word[]) =>
