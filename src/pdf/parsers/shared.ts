@@ -302,6 +302,20 @@ function signed({ money, columns, underCredits }: Row, creditsCarrySigns: boolea
   return underCredits && !creditsCarrySigns ? -money.amount : money.amount;
 }
 
+function readParts(items: PdfTextItem[], config: RowShapeConfig): Part[] {
+  const reads = readLines(items).map((line) => readLine(line, config));
+  const parts = partsOf(reads, amountColumnOf(reads), config);
+  shareLines(gapsIn(parts));
+  markCredits(parts);
+  return parts;
+}
+
+export function linesOutsideRows(items: PdfTextItem[], config: RowShapeConfig): Line[] {
+  const parts = readParts(items, config);
+  const taken = linesInRows(parts);
+  return parts.map((p) => p.line).filter((line) => !taken.has(line));
+}
+
 /**
  * Position-aware extraction shared by every issuer parser. Groups items
  * into lines of words; a line with a leading date and a trailing amount is
@@ -312,11 +326,7 @@ export function extractRowsByShape(
   items: PdfTextItem[],
   config: RowShapeConfig,
 ): ParsedTransaction[] {
-  const reads = readLines(items).map((line) => readLine(line, config));
-  const parts = partsOf(reads, amountColumnOf(reads), config);
-  shareLines(gapsIn(parts));
-  markCredits(parts);
-  const rows = parts.flatMap((p) => (p.kind === 'row' ? [p.row] : []));
+  const rows = readParts(items, config).flatMap((p) => (p.kind === 'row' ? [p.row] : []));
   const creditsCarrySigns = rows.some((r) => r.underCredits && r.money.amount < 0);
 
   return rows.flatMap((row) => {

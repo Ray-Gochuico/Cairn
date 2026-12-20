@@ -1,13 +1,13 @@
 import type { PdfTextItem, ParsedTransaction } from '../types';
 import { inferStatementPeriod, resolveTransactionYear } from '../layout';
-import { extractRowsByShape } from './shared';
+import { extractRowsByShape, type RowShapeConfig } from './shared';
 
 /** Flexible: `M/D`, `M/D/YY`, or `M/D/YYYY`. */
 const GENERIC_DATE = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/;
 
-export function parseGeneric(items: PdfTextItem[]): ParsedTransaction[] {
+export function genericShape(items: PdfTextItem[]): RowShapeConfig {
   const period = inferStatementPeriod(items);
-  return extractRowsByShape(items, {
+  return {
     dateRe: GENERIC_DATE,
     toIso: (m) => {
       const mm = m[1].padStart(2, '0');
@@ -19,5 +19,7 @@ export function parseGeneric(items: PdfTextItem[]): ParsedTransaction[] {
         : resolveTransactionYear(Number(m[1]), period);
       return `${yr}-${mm}-${dd}`;
     },
-  });
+  };
 }
+
+export const parseGeneric = (items: PdfTextItem[]): ParsedTransaction[] => extractRowsByShape(items, genericShape(items));

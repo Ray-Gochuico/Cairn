@@ -1,6 +1,6 @@
 import type { PdfTextItem } from './types';
 
-/** Concatenate page-1 strings — the haystack for issuer detection. */
+/** Concatenate page-1 strings. */
 export function firstPageText(items: PdfTextItem[]): string {
   return items
     .filter((i) => i.page === 1)

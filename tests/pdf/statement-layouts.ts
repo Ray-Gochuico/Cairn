@@ -1,5 +1,5 @@
 import {
-  BANKS, FOREIGN_ROW, PLAIN, ROWS, WRAPPED_ROWS, byDate, type BankName, type CreditForm, type StatementRow, type Style,
+  BANKS, FOREIGN_ROW, PLAIN, RIVAL_ROW, ROWS, WRAPPED_ROWS, byDate, type BankName, type CreditForm, type StatementRow, type Style,
 } from './made-up-statements';
 
 export interface Layout {
@@ -191,9 +191,22 @@ const numbers: Layout[] = [
   },
 ];
 
+const RIVALS = byDate([...ROWS, RIVAL_ROW]);
+const issuers: Layout[] = [
+  ...NAMES.map((bank): Layout => ({
+    name: `${bank}: the first page lists a payment to another bank's card`,
+    rows: RIVALS, style: style(bank),
+  })),
+  ...(['wellsFargo', 'boa', 'lakeshore'] as BankName[]).map((bank): Layout => ({
+    name: `${bank}: the first page lists a payment to another bank's card, months and days of one digit`,
+    rows: RIVALS, style: style(bank, { dateForm: 'M/D' }),
+  })),
+];
+
 export const LAYOUTS: Layout[] = [
   ...close, ...oneRun, ...ground,
   ...credits, ...columns, ...sections,
   ...pages, ...joined,
   ...numbers,
+  ...issuers,
 ];

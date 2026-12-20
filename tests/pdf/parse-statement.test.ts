@@ -48,4 +48,19 @@ describe('parseStatement', () => {
     expect(result.issuer).toBe(Issuer.CITI);
     expect(result.transactions).toHaveLength(2);
   });
+
+  it('the fuller reading wins, with no row twice, when the bank\'s own parser finds only some rows', () => {
+    const row = (y: number, date: string, str: string): PdfTextItem[] => [
+      { page: 1, str: date, x: 50, y, width: 20, height: 8 },
+      { page: 1, str, x: 100, y, width: 90, height: 8 },
+      { page: 1, str: '$22.00', x: 500, y, width: 40, height: 8 },
+    ];
+    const items: PdfTextItem[] = [
+      { page: 1, str: 'JPMorgan Chase', x: 0, y: 0, width: 10, height: 8 },
+      ...row(100, '6/3', 'BOOKSHOP'), ...row(112, '6/9', 'CORNER STORE'), ...row(124, '06/14', 'BAKERY'),
+    ];
+    const result = parseStatement(items);
+    expect(result.issuer).toBe(Issuer.CHASE);
+    expect(result.transactions.map((t) => t.merchant)).toEqual(['BOOKSHOP', 'CORNER STORE', 'BAKERY']);
+  });
 });

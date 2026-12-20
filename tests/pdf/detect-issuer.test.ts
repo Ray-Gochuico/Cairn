@@ -31,4 +31,23 @@ describe('detectIssuer', () => {
     ];
     expect(detectIssuer(items)).toBe(Issuer.UNKNOWN);
   });
+
+  const at = (y: number, ...cells: [x: number, str: string][]): PdfTextItem[] =>
+    cells.map(([x, str]) => ({ page: 1, str, x, y, width: 4 * str.length, height: 8 }));
+
+  it('is not misled by a payment to another bank', () => {
+    const row = at(300, [50, '10/14/25'], [110, 'ONLINE PAYMENT TO CHASE CARD'], [500, '$250.00']);
+    expect(detectIssuer([...at(20, [50, 'Wells Fargo Active Cash Visa Card']), ...row])).toBe(Issuer.WELLS_FARGO);
+    expect(detectIssuer([...at(20, [50, 'Lakeshore Credit Union']), ...row])).toBe(Issuer.UNKNOWN);
+  });
+
+  it('a legal name or a web address outweighs a word', () => {
+    expect(detectIssuer(at(20, [50, 'Discover more with your card from Capital One']))).toBe(Issuer.CAPITAL_ONE);
+    expect(detectIssuer([...at(20, [50, 'Chase a better rate']), ...at(40, [50, 'Customer service: wellsfargo.com'])])).toBe(Issuer.WELLS_FARGO);
+  });
+
+  it('a bare word counts at the top of the page only', () => {
+    expect(detectIssuer(at(20, [50, 'Chase Freedom']))).toBe(Issuer.CHASE);
+    expect(detectIssuer(at(700, [50, 'Move a balance from Chase or Citi']))).toBe(Issuer.UNKNOWN);
+  });
 });

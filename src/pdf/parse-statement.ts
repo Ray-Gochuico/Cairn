@@ -28,14 +28,11 @@ export interface ParseResult {
 /**
  * Detect the issuer and route to its parser. Falls back to the generic
  * parser for an unknown issuer — and for a known issuer whose parser
- * returns zero rows, so a layout change never yields an empty import.
+ * finds fewer rows, so a layout change never yields a partial import.
  */
 export function parseStatement(items: PdfTextItem[]): ParseResult {
   const issuer = detectIssuer(items);
-  const parser = PARSERS[issuer];
-  let transactions = parser ? parser(items) : [];
-  if (transactions.length === 0) {
-    transactions = parseGeneric(items);
-  }
-  return { issuer, transactions };
+  const own = PARSERS[issuer]?.(items) ?? [];
+  const general = parseGeneric(items);
+  return { issuer, transactions: general.length > own.length ? general : own };
 }
