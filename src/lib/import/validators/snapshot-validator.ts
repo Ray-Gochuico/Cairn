@@ -2,6 +2,7 @@
 import type { CellError, PreviewRow, RawRow, RowId, ValidationContext } from '@/lib/import/types';
 import { resolveAccount } from '@/lib/import/resolver';
 import { parseImportAmount } from '@/lib/import/amount';
+import { importDateError } from '@/lib/import/dates';
 
 export interface SnapshotResolved {
   accountId?: number;
@@ -9,8 +10,6 @@ export interface SnapshotResolved {
   totalValue?: number;
   source: string;
 }
-
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
  * Validate a raw CSV row for snapshot import. Pure function — never
@@ -46,12 +45,11 @@ export function validateSnapshotRow(
   }
 
   const dateRaw = (raw.snapshot_date ?? '').trim();
+  const dateError = importDateError(dateRaw, 'Use YYYY-MM-DD format');
   if (!dateRaw) {
     errors.push({ field: 'snapshot_date', message: 'Date is required' });
-  } else if (!ISO_DATE_RE.test(dateRaw)) {
-    errors.push({ field: 'snapshot_date', message: 'Use YYYY-MM-DD format' });
-  } else if (!isRealCalendarDate(dateRaw)) {
-    errors.push({ field: 'snapshot_date', message: 'Not a valid calendar date' });
+  } else if (dateError) {
+    errors.push({ field: 'snapshot_date', message: dateError });
   } else {
     resolved.snapshotDate = dateRaw;
   }
@@ -94,10 +92,4 @@ function parseExplicitId(s: string): number | null {
   if (!trimmed) return null;
   const n = Number(trimmed);
   return Number.isInteger(n) ? n : null;
-}
-
-function isRealCalendarDate(iso: string): boolean {
-  const d = new Date(`${iso}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return false;
-  return d.toISOString().slice(0, 10) === iso;
 }

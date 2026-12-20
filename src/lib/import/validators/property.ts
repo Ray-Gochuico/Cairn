@@ -2,6 +2,7 @@
 import { PropertyType } from '@/types/enums';
 import type { Property } from '@/types/schema';
 import { carriedFields, PROPERTY_CSV_FIELDS, templateHeader } from '@/lib/import/csv-fields';
+import { importDateError } from '@/lib/import/dates';
 import type {
   CellError,
   PreviewRow,
@@ -12,7 +13,6 @@ import type {
 
 export type PropertyResolved = Omit<Property, 'id'>;
 
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const BOOLEAN_TRUE = new Set(['true', '1', 'yes', 'y']);
 const BOOLEAN_FALSE = new Set(['false', '0', 'no', 'n', '']);
 
@@ -75,8 +75,9 @@ export function validatePropertyRow(
   let purchaseDate: string | null = null;
   const pd = (raw.purchase_date ?? '').trim();
   if (pd.length > 0) {
-    if (!ISO_DATE_RE.test(pd)) {
-      errors.push({ field: 'purchase_date', message: 'Use YYYY-MM-DD format.' });
+    const dateError = importDateError(pd);
+    if (dateError) {
+      errors.push({ field: 'purchase_date', message: dateError });
     } else {
       purchaseDate = pd;
     }

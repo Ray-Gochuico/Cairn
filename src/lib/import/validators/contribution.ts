@@ -2,6 +2,7 @@
 import { ContributionSource } from '@/types/enums';
 import type { Contribution } from '@/types/schema';
 import { contributionDupKey } from '@/lib/import/conflict-detector';
+import { importDateError } from '@/lib/import/dates';
 import type {
   CellError,
   PreviewRow,
@@ -11,8 +12,6 @@ import type {
 } from '@/lib/import/types';
 
 export type ContributionResolved = Omit<Contribution, 'id'>;
-
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function isContributionSource(v: string): v is ContributionSource {
   return (Object.values(ContributionSource) as string[]).includes(v);
@@ -51,11 +50,12 @@ export function validateContributionRow(
 
   // contribution_date (required ISO)
   const dRaw = (raw.contribution_date ?? '').trim();
+  const dateError = importDateError(dRaw);
   let date = '';
   if (dRaw.length === 0) {
     errors.push({ field: 'contribution_date', message: 'Date is required.' });
-  } else if (!ISO_DATE_RE.test(dRaw)) {
-    errors.push({ field: 'contribution_date', message: 'Use YYYY-MM-DD format.' });
+  } else if (dateError) {
+    errors.push({ field: 'contribution_date', message: dateError });
   } else {
     date = dRaw;
   }

@@ -2,6 +2,7 @@
 import { LoanType } from '@/types/enums';
 import type { Loan } from '@/types/schema';
 import { carriedFields, LOAN_CSV_FIELDS, templateHeader } from '@/lib/import/csv-fields';
+import { importDateError } from '@/lib/import/dates';
 import type {
   CellError,
   PreviewRow,
@@ -11,8 +12,6 @@ import type {
 } from '@/lib/import/types';
 
 export type LoanResolved = Omit<Loan, 'id'>;
-
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function isLoanType(v: string): v is LoanType {
   return (Object.values(LoanType) as string[]).includes(v);
@@ -88,11 +87,12 @@ export function validateLoanRow(
 
   // first_payment_date (required ISO)
   const fpd = (raw.first_payment_date ?? '').trim();
+  const dateError = importDateError(fpd);
   let firstPaymentDate = '';
   if (fpd.length === 0) {
     errors.push({ field: 'first_payment_date', message: 'First-payment date is required.' });
-  } else if (!ISO_DATE_RE.test(fpd)) {
-    errors.push({ field: 'first_payment_date', message: 'Use YYYY-MM-DD format.' });
+  } else if (dateError) {
+    errors.push({ field: 'first_payment_date', message: dateError });
   } else {
     firstPaymentDate = fpd;
   }

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { EquityGrant } from '@/types/schema';
 import { GrantType } from '@/types/enums';
 import { carriedFields, EQUITY_GRANT_CSV_FIELDS, templateHeader } from '@/lib/import/csv-fields';
+import { importDateError } from '@/lib/import/dates';
 import type {
   CellError,
   PreviewRow,
@@ -13,10 +14,10 @@ import type {
 
 export type EquityGrantResolved = Omit<EquityGrant, 'id'>;
 
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const VESTING_ROW_SHAPE = 'Each row must be {date: YYYY-MM-DD, cumulativePct: 0..1}.';
 
 const VestingEntrySchema = z.object({
-  date: z.string().regex(ISO_DATE_RE, 'Each row must have date YYYY-MM-DD.'),
+  date: z.string(),
   cumulativePct: z.number().min(0).max(1),
 });
 
@@ -42,10 +43,12 @@ function parseAndValidateVestingJson(raw: string): VestingResult | string {
   }
   if (!Array.isArray(parsed)) return 'Must be a JSON array.';
   const rowResult = z.array(VestingEntrySchema).min(1).safeParse(parsed);
-  if (!rowResult.success) {
-    return 'Each row must be {date: YYYY-MM-DD, cumulativePct: 0..1}.';
-  }
+  if (!rowResult.success) return VESTING_ROW_SHAPE;
   const rows = rowResult.data;
+  for (const row of rows) {
+    const dateError = importDateError(row.date, VESTING_ROW_SHAPE);
+    if (dateError) return dateError;
+  }
   for (let i = 1; i < rows.length; i++) {
     if (rows[i].date < rows[i - 1].date) {
       return 'Dates must be monotonically increasing.';
@@ -106,11 +109,12 @@ export function validateEquityGrantRow(
 
   // grant_date (required ISO, ≤ today)
   const gdRaw = (raw.grant_date ?? '').trim();
+  const dateError = importDateError(gdRaw);
   let grantDate = '';
   if (gdRaw.length === 0) {
     errors.push({ field: 'grant_date', message: 'Grant date is required.' });
-  } else if (!ISO_DATE_RE.test(gdRaw)) {
-    errors.push({ field: 'grant_date', message: 'Use YYYY-MM-DD format.' });
+  } else if (dateError) {
+    errors.push({ field: 'grant_date', message: dateError });
   } else {
     grantDate = gdRaw;
   }

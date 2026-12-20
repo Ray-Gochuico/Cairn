@@ -1,6 +1,7 @@
 // src/lib/import/validators/asset-value-snapshot.ts
 import { AssetSnapshotOwnerType } from '@/types/enums';
 import type { AssetValueSnapshot } from '@/types/schema';
+import { importDateError } from '@/lib/import/dates';
 import type {
   CellError,
   PreviewRow,
@@ -10,8 +11,6 @@ import type {
 } from '@/lib/import/types';
 
 export type AssetValueSnapshotResolved = Omit<AssetValueSnapshot, 'id'>;
-
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function isOwnerType(v: string): v is AssetSnapshotOwnerType {
   return (Object.values(AssetSnapshotOwnerType) as string[]).includes(v);
@@ -69,11 +68,12 @@ export function validateAssetValueSnapshotRow(
 
   // snapshot_date (required ISO)
   const dRaw = (raw.snapshot_date ?? '').trim();
+  const dateError = importDateError(dRaw);
   let snapshotDate = '';
   if (dRaw.length === 0) {
     errors.push({ field: 'snapshot_date', message: 'Date is required.' });
-  } else if (!ISO_DATE_RE.test(dRaw)) {
-    errors.push({ field: 'snapshot_date', message: 'Use YYYY-MM-DD format.' });
+  } else if (dateError) {
+    errors.push({ field: 'snapshot_date', message: dateError });
   } else {
     snapshotDate = dRaw;
   }
