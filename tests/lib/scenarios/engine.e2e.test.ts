@@ -8,7 +8,7 @@ import type { Bracket } from '@/lib/tax';
 import { totalInvestments } from '@/lib/scenarios/aggregate-investments';
 
 const holdings = [
-  { id: 1, accountId: 1, ticker: 'VTI', shareCount: 1000, costBasis: 200, targetAllocationPct: null },
+  { id: 1, accountId: 1, ticker: 'VTI', shareCount: 1000, costBasis: 200000, targetAllocationPct: null },
 ] as unknown as Holding[];
 
 const loans = [
@@ -59,7 +59,7 @@ const realState: RealState = {
   persons,
   accountsByBucket: { taxAdvantaged: [], brokerage: [], cash: [] },
   initialCash: 0,
-  initialInvestmentsByAccount: { 1: 200000 }, // 1000 shares VTI @ $200 costBasis
+  initialInvestmentsByAccount: { 1: 200000 }, // 1000 shares VTI, $200,000 costBasis
   cashAccountsWithBalances: [],
   // Migration 0029 — these e2e fixtures predate the OFF default and pin
   // auto-invest behavior on the savings → investments path. Opt back in here

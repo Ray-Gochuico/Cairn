@@ -82,7 +82,7 @@ const PropertyPreviewRow = memo(function PropertyPreviewRow({ row, persons, onEd
         )}
       </td>
       <td className="px-3 py-2 text-xs">
-        {row.raw.purchase_date || '—'}
+        {(row.raw.purchase_date ?? row.resolved.purchaseDate) || '—'}
         {err('purchase_date') && (
           <div className="text-xs text-destructive-soft-foreground italic mt-0.5">
             {err('purchase_date')!.message}

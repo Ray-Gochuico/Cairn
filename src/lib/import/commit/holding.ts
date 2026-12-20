@@ -1,6 +1,7 @@
 // src/lib/import/commit/holding.ts
 import type { BatchStatement, Database } from '@/db/db';
 import type { HoldingsRepo } from '@/domain/holdings';
+import { carriedFields, HOLDING_CSV_FIELDS } from '@/lib/import/csv-fields';
 import type { CommitResult, PreviewRow } from '@/lib/import/types';
 import type { HoldingResolved } from '@/lib/import/validators/holding';
 
@@ -39,7 +40,9 @@ export async function commitHoldingImport(
       continue;
     }
     if (row.status === 'update' && row.existingId != null) {
-      statements.push(await deps.holdings.buildUpdateStatement(row.existingId, row.resolved));
+      statements.push(
+        await deps.holdings.buildUpdateStatement(row.existingId, carriedFields(HOLDING_CSV_FIELDS, row)),
+      );
       updated += 1;
     } else if (row.status === 'new') {
       statements.push(deps.holdings.buildCreateStatement(row.resolved));

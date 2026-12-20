@@ -1,6 +1,7 @@
 // src/lib/import/validators/account.ts
 import { AccountType } from '@/types/enums';
 import type { Account } from '@/types/schema';
+import { ACCOUNT_CSV_FIELDS, carriedFields, templateHeader } from '@/lib/import/csv-fields';
 import type {
   CellError,
   PreviewRow,
@@ -11,8 +12,8 @@ import type {
 
 /**
  * Resolved shape for an account row mid-import — matches `Omit<Account, 'id'>`
- * so the commit step can hand it straight to `AccountsRepo.create / update`.
- * The schema's calculator + rule-engine fields default to safe nulls — the
+ * so the commit step can hand it straight to `AccountsRepo.create`.
+ * A new row's calculator + rule-engine fields default to safe nulls — the
  * CSV importer only exposes the user-facing primary fields.
  */
 export type AccountResolved = Omit<Account, 'id'>;
@@ -129,24 +130,29 @@ export function validateAccountRow(
     apyRate,
   };
 
+  const existing = ctx.existingAccountConflicts?.get(name.toLowerCase());
   let status: PreviewRow['status'] = 'new';
   let existingId: number | undefined;
   if (errors.length > 0) {
     status = 'error';
-  } else if (ctx.existingAccountConflicts) {
-    const existing = ctx.existingAccountConflicts.get(name.toLowerCase());
-    if (existing) {
-      status = 'update';
-      existingId = existing.id;
-    }
+  } else if (existing) {
+    status = 'update';
+    existingId = existing.id;
   }
 
-  return { rowId, raw, resolved, status, errors, existingId };
+  return {
+    rowId,
+    raw,
+    resolved: existing ? { ...existing, ...carriedFields(ACCOUNT_CSV_FIELDS, { raw, resolved }) } : resolved,
+    status,
+    errors,
+    existingId,
+  };
 }
 
 export function accountTemplateCsv(): string {
   return [
-    'name,type,current_balance,owner_person_name,institution,accent_color,apy_rate',
+    templateHeader(ACCOUNT_CSV_FIELDS),
     `Chase Checking,${AccountType.ACCOUNT_CASH},2500,Alice,Chase,#2563eb,0.005`,
     `Vanguard Brokerage,${AccountType.ACCOUNT_BROKERAGE},150000,Alice,Vanguard,,`,
   ].join('\n');

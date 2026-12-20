@@ -1,5 +1,7 @@
 // src/lib/import/validators/vehicle.ts
 import type { Vehicle } from '@/types/schema';
+import { carriedFields, templateHeader, VEHICLE_CSV_FIELDS } from '@/lib/import/csv-fields';
+import { importDateError } from '@/lib/import/dates';
 import type {
   CellError,
   PreviewRow,
@@ -10,7 +12,6 @@ import type {
 
 export type VehicleResolved = Omit<Vehicle, 'id'>;
 
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const BOOLEAN_TRUE = new Set(['true', '1', 'yes', 'y']);
 const BOOLEAN_FALSE = new Set(['false', '0', 'no', 'n', '']);
 
@@ -67,8 +68,9 @@ export function validateVehicleRow(
   let purchaseDate: string | null = null;
   const pd = (raw.purchase_date ?? '').trim();
   if (pd.length > 0) {
-    if (!ISO_DATE_RE.test(pd)) {
-      errors.push({ field: 'purchase_date', message: 'Use YYYY-MM-DD format.' });
+    const dateError = importDateError(pd);
+    if (dateError) {
+      errors.push({ field: 'purchase_date', message: dateError });
     } else {
       purchaseDate = pd;
     }
@@ -126,24 +128,29 @@ export function validateVehicleRow(
     excludedFromNetWorth,
   };
 
+  const existing = ctx.existingVehicleConflicts?.get(name.toLowerCase());
   let status: PreviewRow['status'] = 'new';
   let existingId: number | undefined;
   if (errors.length > 0) {
     status = 'error';
-  } else if (ctx.existingVehicleConflicts) {
-    const existing = ctx.existingVehicleConflicts.get(name.toLowerCase());
-    if (existing) {
-      status = 'update';
-      existingId = existing.id;
-    }
+  } else if (existing) {
+    status = 'update';
+    existingId = existing.id;
   }
 
-  return { rowId, raw, resolved, status, errors, existingId };
+  return {
+    rowId,
+    raw,
+    resolved: existing ? { ...existing, ...carriedFields(VEHICLE_CSV_FIELDS, { raw, resolved }) } : resolved,
+    status,
+    errors,
+    existingId,
+  };
 }
 
 export function vehicleTemplateCsv(): string {
   return [
-    'name,year,make,model,current_estimated_value,purchase_date,purchase_price,owner_person_name,excluded_from_net_worth',
+    templateHeader(VEHICLE_CSV_FIELDS),
     'Daily Driver,2020,Toyota,Camry,18000,2020-05-01,25000,Alice,false',
     'Weekend Car,2018,Ford,Mustang,22000,2019-01-15,28000,Alice,false',
   ].join('\n');

@@ -1,6 +1,8 @@
 // src/lib/import/validators/loan.ts
 import { LoanType } from '@/types/enums';
 import type { Loan } from '@/types/schema';
+import { carriedFields, LOAN_CSV_FIELDS, templateHeader } from '@/lib/import/csv-fields';
+import { importDateError } from '@/lib/import/dates';
 import type {
   CellError,
   PreviewRow,
@@ -10,8 +12,6 @@ import type {
 } from '@/lib/import/types';
 
 export type LoanResolved = Omit<Loan, 'id'>;
-
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function isLoanType(v: string): v is LoanType {
   return (Object.values(LoanType) as string[]).includes(v);
@@ -87,11 +87,12 @@ export function validateLoanRow(
 
   // first_payment_date (required ISO)
   const fpd = (raw.first_payment_date ?? '').trim();
+  const dateError = importDateError(fpd);
   let firstPaymentDate = '';
   if (fpd.length === 0) {
     errors.push({ field: 'first_payment_date', message: 'First-payment date is required.' });
-  } else if (!ISO_DATE_RE.test(fpd)) {
-    errors.push({ field: 'first_payment_date', message: 'Use YYYY-MM-DD format.' });
+  } else if (dateError) {
+    errors.push({ field: 'first_payment_date', message: dateError });
   } else {
     firstPaymentDate = fpd;
   }
@@ -166,24 +167,29 @@ export function validateLoanRow(
     linkedVehicleId,
   };
 
+  const existing = ctx.existingLoanConflicts?.get(name.toLowerCase());
   let status: PreviewRow['status'] = 'new';
   let existingId: number | undefined;
   if (errors.length > 0) {
     status = 'error';
-  } else if (ctx.existingLoanConflicts) {
-    const existing = ctx.existingLoanConflicts.get(name.toLowerCase());
-    if (existing) {
-      status = 'update';
-      existingId = existing.id;
-    }
+  } else if (existing) {
+    status = 'update';
+    existingId = existing.id;
   }
 
-  return { rowId, raw, resolved, status, errors, existingId };
+  return {
+    rowId,
+    raw,
+    resolved: existing ? { ...existing, ...carriedFields(LOAN_CSV_FIELDS, { raw, resolved }) } : resolved,
+    status,
+    errors,
+    existingId,
+  };
 }
 
 export function loanTemplateCsv(): string {
   return [
-    'name,type,original_amount,current_balance,interest_rate,term_months,first_payment_date,monthly_payment,obligor_person_name,extra_payment_default,linked_property_name,linked_vehicle_name',
+    templateHeader(LOAN_CSV_FIELDS),
     `Mortgage,${LoanType.MORTGAGE},400000,350000,0.065,360,2024-01-01,2528.27,Alice,0,Main Residence,`,
     `Car Loan,${LoanType.AUTO},25000,18000,0.045,60,2024-06-01,466.08,Alice,0,,My Car`,
   ].join('\n');

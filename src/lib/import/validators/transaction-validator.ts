@@ -2,6 +2,7 @@
 import type { CellError, PreviewRow, RawRow, RowId, ValidationContext } from '@/lib/import/types';
 import { resolveAccount, resolvePerson } from '@/lib/import/resolver';
 import { parseImportAmount } from '@/lib/import/amount';
+import { importDateError } from '@/lib/import/dates';
 
 export interface TransactionResolved {
   accountId?: number;
@@ -16,7 +17,6 @@ export interface TransactionResolved {
   source: string;
 }
 
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const REIMB_TRUE = new Set(['true', '1', 'yes', 'y']);
 const REIMB_FALSE = new Set(['false', '0', 'no', 'n', '']);
 
@@ -35,12 +35,11 @@ export function validateTransactionRow(
   };
 
   const dateRaw = (raw.date ?? '').trim();
+  const dateError = importDateError(dateRaw, 'Use YYYY-MM-DD format');
   if (!dateRaw) {
     errors.push({ field: 'date', message: 'Date is required' });
-  } else if (!ISO_DATE_RE.test(dateRaw)) {
-    errors.push({ field: 'date', message: 'Use YYYY-MM-DD format' });
-  } else if (!isRealCalendarDate(dateRaw)) {
-    errors.push({ field: 'date', message: 'Not a valid calendar date' });
+  } else if (dateError) {
+    errors.push({ field: 'date', message: dateError });
   } else {
     resolved.date = dateRaw;
   }
@@ -106,10 +105,11 @@ export function validateTransactionRow(
   // re-imports as PENDING and drops out of every spending total (isRealSpending
   // excludes pending reimbursables). A present reimbursed_at implies reimbursed.
   const reimbAtRaw = (raw.reimbursed_at ?? '').trim();
+  const reimbAtError = importDateError(reimbAtRaw, 'Use YYYY-MM-DD format');
   if (!reimbAtRaw) {
     resolved.reimbursedAt = null;
-  } else if (!ISO_DATE_RE.test(reimbAtRaw) || !isRealCalendarDate(reimbAtRaw)) {
-    errors.push({ field: 'reimbursed_at', message: 'Use YYYY-MM-DD format' });
+  } else if (reimbAtError) {
+    errors.push({ field: 'reimbursed_at', message: reimbAtError });
   } else {
     resolved.reimbursedAt = reimbAtRaw;
     resolved.reimbursable = true;
@@ -167,10 +167,4 @@ function parseExplicitId(s: string): number | null {
   if (!trimmed) return null;
   const n = Number(trimmed);
   return Number.isInteger(n) ? n : null;
-}
-
-function isRealCalendarDate(iso: string): boolean {
-  const d = new Date(`${iso}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return false;
-  return d.toISOString().slice(0, 10) === iso;
 }

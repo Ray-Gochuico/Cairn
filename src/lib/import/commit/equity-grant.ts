@@ -1,6 +1,7 @@
 // src/lib/import/commit/equity-grant.ts
 import type { BatchStatement, Database } from '@/db/db';
 import type { EquityGrantsRepo } from '@/domain/equity-grants';
+import { carriedFields, EQUITY_GRANT_CSV_FIELDS } from '@/lib/import/csv-fields';
 import type { CommitResult, PreviewRow } from '@/lib/import/types';
 import type { EquityGrantResolved } from '@/lib/import/validators/equity-grant';
 
@@ -45,7 +46,8 @@ export async function commitEquityGrantImport(
     }
     const payload = { ...row.resolved, householdId: deps.householdId };
     if (row.status === 'update' && row.existingId != null) {
-      statements.push(await deps.equityGrants.buildUpdateStatement(row.existingId, payload));
+      const patch = { ...carriedFields(EQUITY_GRANT_CSV_FIELDS, row), householdId: deps.householdId };
+      statements.push(await deps.equityGrants.buildUpdateStatement(row.existingId, patch));
       updated += 1;
     } else if (row.status === 'new') {
       statements.push(deps.equityGrants.buildCreateStatement(payload));

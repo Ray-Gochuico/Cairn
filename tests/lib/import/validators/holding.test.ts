@@ -86,6 +86,31 @@ describe('validateHoldingRow', () => {
     expect(row.errors.some((e) => e.field === 'target_allocation_pct')).toBe(true);
   });
 
+  it.each([
+    ['120', '200.00', 24000],
+    ['120.5', '200.1234', 24114.87],
+    ['3.333', '151.005', 503.3],
+    ['0.125', '333.333', 41.67],
+    ['0', '132.50', 0],
+  ])('saves %s shares at %s a share as the cost of the whole position', (shares, perShare, total) => {
+    const row = validateHoldingRow(
+      { account_name: 'Brokerage', ticker: 'AAPL', share_count: shares, cost_basis_per_share: perShare },
+      0,
+      ctx(),
+    );
+    expect(row.errors).toHaveLength(0);
+    expect(row.resolved.costBasis).toBe(total);
+  });
+
+  it('saves no cost for a blank cost_basis_per_share', () => {
+    const row = validateHoldingRow(
+      { account_name: 'Brokerage', ticker: 'AAPL', share_count: '10', cost_basis_per_share: ' ' },
+      0,
+      ctx(),
+    );
+    expect(row.resolved.costBasis).toBeNull();
+  });
+
   it('detects (accountId, ticker) conflicts as status=update', () => {
     const existing = new Map<string, Holding>();
     existing.set('10::AAPL', { id: 99, accountId: 10, ticker: 'AAPL' } as Holding);

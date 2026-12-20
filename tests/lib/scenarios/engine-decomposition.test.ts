@@ -21,7 +21,7 @@ import { totalInvestments } from '@/lib/scenarios/aggregate-investments';
 // to match the prior engine behavior.
 
 const holdings = [
-  { id: 1, accountId: 1, ticker: 'VTI', shareCount: 1000, costBasis: 200, targetAllocationPct: null },
+  { id: 1, accountId: 1, ticker: 'VTI', shareCount: 1000, costBasis: 200000, targetAllocationPct: null },
 ] as unknown as Holding[];
 
 const household = {
