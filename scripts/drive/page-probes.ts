@@ -383,10 +383,13 @@ export interface MainArea {
 export interface MainAreas {
   mains: MainArea[];
   skipped: string[];
-  loading: Array<{ path: string; selector: string; inside: boolean }>;
+  loading: Array<{ path: string; selector: string; inside: number[] }>;
+  open: { kind: 'menu' | 'list'; name: string; hidesRest: boolean } | null;
+  dialogOver: boolean;
+  modal: { path: string; drawn: boolean } | null;
 }
 
-export function mainAreasProbe(args: { roles: readonly string[] }): MainAreas {
+export function mainAreasProbe(args: { roles: readonly string[]; layerAttr: string }): MainAreas {
   const RESTORES =
     'atomic braillelabel brailleroledescription busy controls current describedby description details flowto keyshortcuts label labeledby labelledby live owns relevant roledescription'.split(' ');
   const pathOf = (el: Element): string => {
@@ -400,7 +403,7 @@ export function mainAreasProbe(args: { roles: readonly string[] }): MainAreas {
       parts.unshift(node.id !== '' ? `${tag}#${node.id}` : role !== null && role.trim() !== '' ? `${tag}[role=${role.trim()}]${nth}` : `${tag}${nth}`);
       if (node.id !== '' || tag === 'body') break;
     }
-    return parts.join(' > ');
+    return parts.length === 0 ? 'html' : parts.join(' > ');
   };
   const selectorOf = (el: Element): string => {
     const parts: string[] = [];
@@ -432,13 +435,17 @@ export function mainAreasProbe(args: { roles: readonly string[] }): MainAreas {
     if (keptBack(el)) return 'a box around it keeps the browser from drawing it';
     return keepsItsWords(el) ? 'it is content-visibility hidden' : null;
   };
+  const modal = document.querySelector('dialog:modal');
+  const quiet = (el: Element): boolean => !['', 'false', 'undefined'].includes((el.getAttribute('aria-hidden') ?? '').toLowerCase());
   const hiddenBy = (el: Element): string | null => {
-    const quiet = el.closest('[aria-hidden="true" i]');
-    if (quiet !== null) return `aria-hidden on ${pathOf(quiet)}`;
+    if (modal !== null && !modal.contains(el)) return `the modal ${pathOf(modal)}`;
+    for (let node: Element | null = el; node !== null; node = node.parentElement) if (quiet(node)) return `aria-hidden on ${pathOf(node)}`;
     const inert = el.closest('[inert]');
-    if (inert !== null) return `inert on ${pathOf(inert)}`;
-    const modal = document.querySelector('dialog:modal');
-    return modal !== null && !modal.contains(el) ? `the modal ${pathOf(modal)}` : null;
+    return inert === null ? null : `inert on ${pathOf(inert)}`;
+  };
+  const shown = (el: Element): boolean => {
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
   };
   const keepsItsRole = (el: Element): boolean =>
     RESTORES.some((name) => el.hasAttribute(`aria-${name}`)) ||
@@ -472,12 +479,32 @@ export function mainAreasProbe(args: { roles: readonly string[] }): MainAreas {
   const loading = Array.from(document.querySelectorAll('[role="status"][aria-label="Loading page"]')).map((el) => ({
     path: pathOf(el),
     selector: selectorOf(el),
-    inside: mains.length === 1 && mains[0].contains(el),
+    inside: mains.flatMap((main, i) => (main.contains(el) ? [i] : [])),
   }));
+  const LAYERS = ['dialog', 'alertdialog', 'menu', 'listbox', 'tooltip'];
+  const reachable = (el: Element): boolean => {
+    if (quiet(el) || el.matches('[inert], [aria-live], [role="status"], [role="alert"], [role="log"], script, style, template, noscript') || LAYERS.includes(roleOf(el).by ?? '')) return false;
+    const words = Array.from(el.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? '').trim() !== '');
+    if ((words || el.matches('a[href], button, input, select, textarea, img:not([alt=""]), iframe')) && el.checkVisibility({ visibilityProperty: true })) return true;
+    return Array.from(el.children).some(reachable);
+  };
+  const nameOf = (el: Element): string => {
+    const label = (el.getAttribute('aria-label') ?? '').trim();
+    const ids = (el.getAttribute('aria-labelledby') ?? '').split(/\s+/);
+    return (label !== '' ? label : ids.map((id) => document.getElementById(id)?.textContent ?? '').join(' ')).replace(/\s+/g, ' ').trim();
+  };
+  const layers = Array.from(document.querySelectorAll('[role]')).filter(
+    (el) => ['menu', 'listbox'].includes(roleOf(el).by ?? '') && shown(el) && el.getAttribute('data-state') !== 'closed' && hiddenBy(el) === null && !mains.some((main) => main.contains(el)),
+  );
+  const open = layers.at(-1);
+  const dialog = document.querySelector(`[${args.layerAttr}="modal"]`);
   return {
     mains: mains.map((el) => ({ path: pathOf(el), selector: selectorOf(el), hidden: hiddenBy(el), empty: el.childElementCount === 0 && (el.textContent ?? '').trim() === '' })),
     skipped,
     loading,
+    open: open === undefined ? null : { kind: roleOf(open).by === 'menu' ? 'menu' : 'list', name: nameOf(open), hidesRest: !reachable(document.body) },
+    dialogOver: dialog !== null && (dialog === modal || (!mains.some((main) => main.contains(dialog)) && (hiddenBy(dialog) === null || open !== undefined))),
+    modal: modal === null ? null : { path: pathOf(modal), drawn: shown(modal) },
   };
 }
 

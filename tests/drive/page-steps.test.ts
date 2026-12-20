@@ -9,7 +9,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { imageSize } from '../../scripts/drive/image-size';
 import { networkLine } from '../../scripts/drive/network';
-import { ARIA_ROLES, mainAreasProbe } from '../../scripts/drive/page-probes';
+import { ARIA_ROLES, LAYER_ATTR, mainAreasProbe } from '../../scripts/drive/page-probes';
 import { Session, contextOptionsFor, countMutations, failureShotNote, type SessionOptions, type StepOutcome } from '../../scripts/drive/session';
 import { parseStep } from '../../scripts/drive/steps';
 import { MARKS_KEY, MARKS_VERSION, afterHold, installShimMarks, written } from '../../scripts/drive/shim-hooks/marks';
@@ -750,31 +750,41 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       for (let tries = 0; prelude !== undefined && session.heldNow().length === 0 && tries < 40; tries += 1) await pageNow().waitForTimeout(50);
     };
 
-    for (const [state, opening] of Object.entries(PAGES)) {
-      for (const [line, result, setup, prelude] of STEPS) {
-        it(`${line}, with ${state}${prelude === undefined ? '' : ` after ${prelude.join(', ')}`}: the page after the step${result === 'fail' ? ' and its failure evidence' : ''} is the page before it`, async () => {
+    const POPUP = (role: string) => `<div role="${role}" aria-label="Payer" style="position:fixed;top:10px;right:10px;background:#fff;padding:8px;border:1px solid #999">Partner</div>`;
+    const behind = (body: string) => BODIES['nothing open'].replace('<main>', '<main aria-hidden="true">').replace('</main></div>', `</main></div>${body}`);
+    const HIDE = "document.querySelector('main').setAttribute('aria-hidden', 'true')";
+    const ROWS: Array<[string, () => Promise<Session>, ...(typeof STEPS)[number]]> = [
+      ...Object.entries(PAGES).flatMap(([state, opening]) => STEPS.map((row): [string, () => Promise<Session>, ...(typeof STEPS)[number]] => [state, opening, ...row])),
+      ['the main area hidden and nothing open', () => open(behind('')), 'expect-one-main-area', 'fail'],
+      ['the main area hidden and a menu open beside other words', () => open(behind(`<p>Other words</p>${POPUP('menu')}`)), 'expect-one-main-area', 'fail'],
+      ['the main area hidden and frames of every kind in it', PAGES['frames of every kind in it'], 'expect-one-main-area', 'fail', HIDE],
+      ['the main area hidden behind an open menu', () => open(behind(POPUP('menu'))), 'expect-one-main-area', 'pass'],
+      ['the main area hidden behind an open list', () => open(behind(POPUP('listbox'))), 'expect-one-main-area', 'pass'],
+      ['the main area hidden behind an open popover', PAGES['a popover open'], 'expect-one-main-area', 'pass', HIDE],
+    ];
+    for (const [state, opening, line, result, setup, prelude] of ROWS) {
+      it(`${line}, with ${state}${prelude === undefined ? '' : ` after ${prelude.join(', ')}`}: the page after the step${result === 'fail' ? ' and its failure evidence' : ''} is the page before it`, async () => {
+        const session = await fresh(opening);
+        await prepare(session, setup, prelude);
+        const before = await html();
+        const outcome = await step(session, line, 2);
+        if (result === 'pass') passed(outcome);
+        else {
+          failed(outcome);
+          await session.failureEvidence(2);
+        }
+        expect(changed(before, await html())).toBeNull();
+      });
+      if (result === 'fail') {
+        it(`${line}, with ${state}: a failure whose caller takes no evidence leaves nothing either, nor does a passing step after it`, async () => {
           const session = await fresh(opening);
           await prepare(session, setup, prelude);
           const before = await html();
-          const outcome = await step(session, line, 2);
-          if (result === 'pass') passed(outcome);
-          else {
-            failed(outcome);
-            await session.failureEvidence(2);
-          }
+          failed(await step(session, line, 2));
+          expect(changed(before, await html())).toBeNull();
+          passed(await step(session, 'expect-text "Partner Car"', 3));
           expect(changed(before, await html())).toBeNull();
         });
-        if (result === 'fail') {
-          it(`${line}, with ${state}: a failure whose caller takes no evidence leaves nothing either, nor does a passing step after it`, async () => {
-            const session = await fresh(opening);
-            await prepare(session, setup, prelude);
-            const before = await html();
-            failed(await step(session, line, 2));
-            expect(changed(before, await html())).toBeNull();
-            passed(await step(session, 'expect-text "Partner Car"', 3));
-            expect(changed(before, await html())).toBeNull();
-          });
-        }
       }
     }
 
@@ -3659,12 +3669,12 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
   });
 
   describe('expect-one-main-area', () => {
-    const site = async (html: string, address: string): Promise<Session> => {
+    const site = async (html: string, address: string, expectMs = 1_000): Promise<Session> => {
       if (browser === null) throw new Error('no browser');
       context = await browser.newContext({ viewport: VIEWPORT });
       await context.route('http://drive.test/**', (route) => route.fulfill({ contentType: 'text/html', body: html }));
       page = await context.newPage();
-      const session = Session.attach(page, { baseUrl: 'http://drive.test/', out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000 });
+      const session = Session.attach(page, { baseUrl: 'http://drive.test/', out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs, bootMs: 5_000 });
       await page.goto(`http://drive.test${address}`);
       return session;
     };
@@ -3778,7 +3788,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         }, html);
         const { nodes } = await cdp.send('Accessibility.getFullAXTree');
         const inTree = nodes.filter((node) => !node.ignored && node.role?.value === 'main').length;
-        return { counted: (await pageNow().evaluate(mainAreasProbe, { roles: ARIA_ROLES })).mains.length, inTree };
+        return { counted: (await pageNow().evaluate(mainAreasProbe, { roles: ARIA_ROLES, layerAttr: LAYER_ATTR })).mains.length, inTree };
       };
       const differ: string[] = [];
       const counts = [0, 0];
@@ -3845,7 +3855,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         }, html);
         const { nodes } = await cdp.send('Accessibility.getFullAXTree');
         inTree.push([html, nodes.filter((node) => !node.ignored && node.role?.value === 'main').length]);
-        counted.push([html, (await pageNow().evaluate(mainAreasProbe, { roles: ARIA_ROLES })).mains.length]);
+        counted.push([html, (await pageNow().evaluate(mainAreasProbe, { roles: ARIA_ROLES, layerAttr: LAYER_ATTR })).mains.length]);
       }
       expect(counted).toEqual(inTree);
       expect(inTree.filter(([, count]) => count > 0).length).toBeGreaterThan(40);
@@ -3874,7 +3884,17 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect((await outside.failureEvidence(1)).outlined).toBe('the loading screen');
     });
 
-    it('still counts a main area a modal dialog hides from assistive technology, and says so', async () => {
+    const MENU = '<div role="menu" aria-label="Row actions" data-state="open" style="position:fixed;left:40px;top:120px;background:#fff;border:1px solid #999;padding:8px"><div role="menuitem" tabindex="-1">Rename</div></div>';
+    const LIST = MENU.replace('role="menu" aria-label="Row actions"', 'role="listbox" aria-label="Month"').replace('<div role="menuitem" tabindex="-1">Rename</div>', '<div role="option" aria-selected="true">March</div>');
+    const DIALOG = '<div role="dialog" aria-modal="true" aria-label="Add goal" data-state="open" style="position:fixed;top:40px;left:40px;background:#fff;border:1px solid #000;padding:16px"><button>Save</button></div>';
+    const TIP = '<div role="tooltip" style="position:fixed;left:40px;top:120px">A tip</div>';
+    const beside = (inRoot: string, afterRoot: string) => page_(`${inRoot}</div>${afterRoot}`);
+    const UNREACHED = (main: string, hiddenBy: string, aside = '') =>
+      `The one main area (${main}) cannot be reached by a screen reader (at /x): ${hiddenBy}, and no dialog, menu or list is open over the page that would hide it for the moment${aside}.`;
+    const TAKE_IT_OFF = 'Take aria-hidden or inert off the main area, or off the box around it, while nothing is open over the page.';
+    const closeFirst = (open_: string) => `Close the ${open_} and run the step again. If it still fails, take aria-hidden or inert off the main area, or off the box around it.`;
+
+    it('counts a main area a modal dialog hides from assistive technology, and says so', async () => {
       const radix = await site(
         page_(
           '<main><h1>Goals</h1></main></div><div role="dialog" aria-modal="true" aria-labelledby="t" style="position:fixed;top:40px;left:40px;background:#fff;border:1px solid #000;padding:16px"><h2 id="t">Add goal</h2><button>Save</button>',
@@ -3887,10 +3907,158 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       const native = await site(shell('<main><h1>Page</h1></main><dialog id="d" aria-label="Note"><p>A note</p></dialog><script>document.getElementById("d").showModal()</script>'), '/page');
       expect(passed(await step(native, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /page; hidden behind dialog "Note" for now');
       await context?.close();
-      const quiet = await site(shell('<div aria-hidden="true"><main><h1>Page</h1></main></div>'), '/page');
-      expect(passed(await step(quiet, 'expect-one-main-area'))).toBe(
-        'one main area (div#root > div > main) at /page; hidden from assistive technology for now (aria-hidden on div#root > div), with no modal dialog open',
+    });
+
+    it('fails a main area no screen reader can reach while nothing is open over the page, names where it is hidden and outlines it', async () => {
+      const CASES: Array<[string, string, string]> = [
+        ['<main aria-hidden="true"><h1>Hidden main</h1></main>', 'div#root > main', 'aria-hidden on div#root > main'],
+        ['<main inert><h1>Inert main</h1></main>', 'div#root > main', 'inert on div#root > main'],
+        ['<div aria-hidden="true"><main><h1>Wrapped main</h1></main></div>', 'div#root > div > main', 'aria-hidden on div#root > div'],
+        ['<div inert><section aria-hidden="false"><main><h1>Wrapped main</h1></main></section></div>', 'div#root > div > section > main', 'inert on div#root > div'],
+      ];
+      for (const [html, main, hiddenBy] of CASES) {
+        const session = await site(shell(html), '/x', 100);
+        const outcome = await step(session, 'expect-one-main-area');
+        expect(failed(outcome)).toBe(UNREACHED(main, hiddenBy));
+        expect(outcome).toMatchObject({ next: TAKE_IT_OFF, details: undefined });
+        const evidence = await session.failureEvidence(1);
+        expect(evidence.outlined).toBe('the main area');
+        expect(evidence.screenshot).not.toBeNull();
+        await context?.close();
+      }
+    });
+
+    it('passes a main area hidden behind an open menu or list, and names it', async () => {
+      const HIDDEN = '<main aria-hidden="true" data-aria-hidden="true"><h1>Accounts</h1><button aria-haspopup="menu" aria-expanded="true" id="more">More for Joint Checking</button></main>';
+      const CASES: Array<[string, string]> = [
+        [MENU, 'the open menu "Row actions"'],
+        [LIST, 'the open list "Month"'],
+        [LIST.replace(' aria-label="Month"', ''), 'the open list'],
+        [MENU.replace('aria-label="Row actions"', 'aria-labelledby="more"'), 'the open menu "More for Joint Checking"'],
+        [MENU.replace(' data-state="open"', '').replace('role="menu"', 'role="MENU"'), 'the open menu "Row actions"'],
+        [`<div aria-live="polite" role="status" style="position:fixed;right:8px;top:8px">Saved</div>${TIP}${MENU}<div role="menu" aria-label="Move to" data-state="open" style="position:fixed;left:200px;top:120px">Savings</div>`, 'the open menu "Move to"'],
+      ];
+      for (const [open_, name] of CASES) {
+        const session = await site(beside(HIDDEN, open_), '/x');
+        expect(passed(await step(session, 'expect-one-main-area'))).toBe(`one main area (div#root > main) at /x; hidden behind ${name} for now`);
+        await context?.close();
+      }
+      const root = await site(page_(`<nav><a href="#">Home</a></nav><main><h1>Accounts</h1></main></div>${LIST}`, '<div id="root" aria-hidden="true">'), '/x');
+      expect(passed(await step(root, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /x; hidden behind the open list "Month" for now');
+    });
+
+    it('does not take a tooltip, a closing or hidden menu, or a menu inside the main area for what hides it, nor a menu or dialog the rest of the page is not hidden behind', async () => {
+      const HIDDEN = '<main aria-hidden="true"><h1>Accounts</h1></main>';
+      const BY = 'aria-hidden on div#root > main';
+      const CASES: Array<[string, string, string]> = [
+        [beside(HIDDEN, TIP), '', TAKE_IT_OFF],
+        [beside(HIDDEN, MENU.replace('data-state="open"', 'data-state="closed"')), '', TAKE_IT_OFF],
+        [beside(HIDDEN, `<div aria-hidden="true">${MENU}</div>`), '', TAKE_IT_OFF],
+        [beside(HIDDEN, `<div inert>${LIST}</div>`), '', TAKE_IT_OFF],
+        [beside(HIDDEN, `<div style="display:none">${MENU}</div>`), '', TAKE_IT_OFF],
+        [beside(HIDDEN, `<div style="opacity:0">${MENU}</div>`), '', TAKE_IT_OFF],
+        [shell(`<main aria-hidden="true"><h1>Accounts</h1>${MENU.replace('position:fixed', 'position:static')}</main>`), '', TAKE_IT_OFF],
+        [beside(`<nav><a href="#">Home</a></nav>${HIDDEN}`, MENU), ' (the menu "Row actions" is open, but the rest of the page is not hidden behind it)', closeFirst('menu')],
+        [beside(`<div role="listbox" aria-label="Accounts"><div role="option" aria-selected="true">Joint Checking</div></div><p>Pick one</p>${HIDDEN}`, ''), ' (the list "Accounts" is open, but the rest of the page is not hidden behind it)', closeFirst('list')],
+        [beside(`<nav><a href="#">Home</a></nav>${HIDDEN}`, MENU.replace(' aria-label="Row actions"', '')), ' (a menu is open, but the rest of the page is not hidden behind it)', closeFirst('menu')],
+        [beside(`<p>Filters</p>${HIDDEN}`, DIALOG.replace(' aria-modal="true"', '')), ' (dialog "Add goal" is open, but the rest of the page is not hidden behind it)', TAKE_IT_OFF],
+        [beside(`<p>Filters</p>${HIDDEN}`, DIALOG.replace(' aria-modal="true" aria-label="Add goal"', '')), ' (a dialog is open, but the rest of the page is not hidden behind it)', TAKE_IT_OFF],
+        [shell(`<main aria-hidden="true"><h1>Accounts</h1>${DIALOG}</main>`), ' (dialog "Add goal" is open, but it is hidden with the main area)', TAKE_IT_OFF],
+      ];
+      for (const [html, aside, next] of CASES) {
+        const session = await site(html, '/x', 100);
+        const outcome = await step(session, 'expect-one-main-area');
+        expect(failed(outcome)).toBe(UNREACHED('div#root > main', BY, aside));
+        expect(outcome).toMatchObject({ next });
+        expect((await session.failureEvidence(1)).outlined).toBe('the main area');
+        await context?.close();
+      }
+    });
+
+    it('names a dialog behind an open list as what hides the main area, and the list where the dialog lies in the main area', async () => {
+      const behind = await site(page_(`<main><h1>Goals</h1></main></div><div aria-hidden="true">${DIALOG}</div>${LIST}`, '<div id="root" aria-hidden="true">'), '/goals');
+      expect(passed(await step(behind, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /goals; hidden behind dialog "Add goal" for now');
+      await context?.close();
+      const gate = await site(page_(`<main><h1>Before you begin</h1>${DIALOG}</main></div>${LIST}`, '<div id="root" aria-hidden="true">'), '/goals');
+      expect(passed(await step(gate, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /goals; hidden behind the open list "Month" for now');
+    });
+
+    it('names the dialog opened with showModal that hides the main area, and fails when that dialog draws nothing', async () => {
+      const note = (style: string) => `<dialog id="d" aria-label="Note" style="${style}"><p>A note</p></dialog><script>document.getElementById("d").showModal()</script>`;
+      const inside = await site(shell(`<main><h1>Page</h1>${note('')}</main>`), '/x');
+      expect(passed(await step(inside, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /x; hidden behind dialog "Note" for now');
+      await context?.close();
+      const older = await site(shell(`<main><h1>Page</h1></main>${note('')}${DIALOG}`), '/x');
+      expect(passed(await step(older, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /x; hidden behind the modal dialog#d for now');
+      await context?.close();
+      const blank = await site(shell(`<main><h1>Page</h1></main>${note('width:0;height:0;border:0;padding:0;overflow:hidden')}`), '/x', 100);
+      const outcome = await step(blank, 'expect-one-main-area');
+      expect(failed(outcome)).toBe('The one main area (div#root > main) cannot be reached by a screen reader (at /x): the modal dialog#d is open over the page, but draws nothing.');
+      expect(outcome).toMatchObject({ next: 'Close that dialog, or give it something to show.' });
+    });
+
+    it('does not count a main area hidden with nothing open beside one a screen reader can reach, and says where it is hidden', async () => {
+      const LEFT_OUT = 'div#root > div > main is not counted: aria-hidden on div#root > div hides it from a screen reader, and no dialog, menu or list is open over the page that would hide it for the moment';
+      const old = '<div aria-hidden="true"><main><h1>Old</h1></main></div>';
+      const one = await site(shell(`${old}<main id="now"><h1>Now</h1></main>`), '/x');
+      expect(passed(await step(one, 'expect-one-main-area'))).toBe(`one main area (main#now) at /x\n${LEFT_OUT}`);
+      await context?.close();
+      const loading = await site(shell(`${old}<main id="now"><h1>Now</h1>${SKELETON}</main>`), '/x');
+      expect(passed(await step(loading, 'expect-one-main-area'))).toBe(`one main area (main#now) at /x; the loading screen is up inside it\n${LEFT_OUT}`);
+      await context?.close();
+      const two = await site(shell(`${old}<main id="now"><h1>Now</h1></main><main id="too"><h1>Too</h1></main>`), '/x');
+      const many = await step(two, 'expect-one-main-area');
+      expect(failed(many)).toBe('The page has 2 main areas (at /x): main#now and main#too.');
+      expect(many).toMatchObject({ details: [LEFT_OUT] });
+      await context?.close();
+      const none = await site(shell(`${old}<main inert><h1>Now</h1></main>`), '/x');
+      const unreached = await step(none, 'expect-one-main-area');
+      expect(failed(unreached)).toBe(
+        'None of the 2 main areas (div#root > div > main and div#root > main) can be reached by a screen reader (at /x): aria-hidden on div#root > div and inert on div#root > main, and no dialog, menu or list is open over the page that would hide them for the moment.',
       );
+      expect((await none.failureEvidence(1)).outlined).toBe('the first main area');
+      await context?.close();
+      const behind = await site(page_(`<main><h1>One</h1></main><main><h1>Two</h1></main></div>${DIALOG}`, '<div id="root" aria-hidden="true">'), '/x');
+      expect(failed(await step(behind, 'expect-one-main-area'))).toBe('The page has 2 main areas (at /x): div#root > main:nth-of-type(1) and div#root > main:nth-of-type(2).');
+    });
+
+    it('looks again while a dialog that is closing still hides the page, and fails once the time is up', async () => {
+      const CLOSING = page_(`<main><h1>Goals</h1></main></div>${DIALOG.replace('data-state="open"', 'data-state="closed"')}`, '<div id="root" aria-hidden="true">');
+      const session = await site(CLOSING, '/x');
+      await pageNow().evaluate(() => {
+        setTimeout(() => {
+          document.querySelector('[role="dialog"]')?.remove();
+          document.getElementById('root')?.removeAttribute('aria-hidden');
+        }, 900);
+      });
+      expect(passed(await step(session, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /x');
+      await context?.close();
+      const stuck = await site(CLOSING, '/x');
+      const start = performance.now();
+      expect(failed(await step(stuck, 'expect-one-main-area'))).toBe(UNREACHED('div#root > main', 'aria-hidden on div#root'));
+      expect(performance.now() - start).toBeGreaterThan(1_000);
+    });
+
+    it('reads aria-hidden and inert as the browser does, whatever their value is', async () => {
+      await site(shell(''), '/hidden');
+      const cdp = await context!.newCDPSession(pageNow());
+      const reached: string[] = [];
+      const inTree: string[] = [];
+      for (const name of ['aria-hidden', 'inert']) {
+        for (const value of ['true', 'TRUE', ' true ', '1', '0', 'yes', 'null', ' ', '', 'false', 'FALSE', ' false ', 'undefined', 'Undefined']) {
+          for (const html of [`<main ${name}="${value}"><h1>Words</h1></main>`, `<div ${name}="${value}"><main><h1>Words</h1></main></div>`]) {
+            await pageNow().evaluate((inner) => {
+              document.body.innerHTML = inner;
+            }, html);
+            const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+            if (nodes.some((node) => !node.ignored && node.role?.value === 'main')) inTree.push(html);
+            const areas = await pageNow().evaluate(mainAreasProbe, { roles: ARIA_ROLES, layerAttr: LAYER_ATTR });
+            if (areas.mains[0].hidden === null) reached.push(html);
+          }
+        }
+      }
+      expect(reached).toEqual(inTree);
+      expect(inTree).toHaveLength(10);
     });
 
     it('fails the disclaimer gate of r8 at eaddcefe: a dialog in a portal and no main area anywhere', async () => {

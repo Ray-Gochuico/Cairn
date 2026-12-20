@@ -58,6 +58,8 @@ import {
   type ClickRecord,
   type ContrastPiece,
   type Extent,
+  type LayerResult,
+  type MainAreas,
   type PartialField,
   type DatedField,
   type TextFound,
@@ -145,6 +147,18 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const quote = (text: string) => `"${text}"`;
 const allOf = (names: readonly string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
 const seconds = (ms: number) => `${Math.round(ms / 100) / 10} s`;
+
+const whatHidesThePage = ({ open, dialogOver, modal }: MainAreas, layer: LayerResult | null): { over: string | null; aside: string } => {
+  const dialog = layer === null || layer.name === '' ? null : `dialog ${quote(layer.name)}`;
+  const popup = open === null || open.name === '' ? null : `${open.kind} ${quote(open.name)}`;
+  if (dialogOver) return { over: dialog ?? 'the open dialog', aside: '' };
+  if (open?.hidesRest === true) return { over: `the open ${popup ?? open.kind}`, aside: '' };
+  if (modal?.drawn === true) return { over: `the modal ${modal.path}`, aside: '' };
+  const notBehind = 'is open, but the rest of the page is not hidden behind it';
+  if (open !== null) return { over: null, aside: ` (${popup === null ? `a ${open.kind}` : `the ${popup}`} ${notBehind})` };
+  if (layer?.dialog !== true) return { over: null, aside: '' };
+  return { over: null, aside: ` (${dialog ?? 'a dialog'} ${layer.modal ? 'is open, but it is hidden with the main area' : notBehind})` };
+};
 const grouped = (n: number) => n.toLocaleString('en-US');
 
 const MIME: Record<string, string> = {
@@ -2131,46 +2145,68 @@ export class Session {
 
   private async expectOneMainArea(): Promise<StepOutcome> {
     await this.quiet(QUIET_CAP_MS);
-    const areas = await this.p.evaluate(mainAreasProbe, { roles: ARIA_ROLES });
+    const deadline = Date.now() + this.expectMs;
+    let verdict = await this.judgeMainAreas();
+    while (verdict.unreached && Date.now() < deadline) {
+      await this.p.waitForTimeout(TEXT_POLL_MS);
+      verdict = await this.judgeMainAreas();
+    }
+    if (verdict.aim !== null) this.aim(this.p.locator(verdict.aim.selector), verdict.aim.label);
+    return verdict.outcome;
+  }
+
+  private async judgeMainAreas(): Promise<{ outcome: StepOutcome; aim: { selector: string; label: string } | null; unreached: boolean }> {
+    const look = () => this.p.evaluate(mainAreasProbe, { roles: ARIA_ROLES, layerAttr: LAYER_ATTR });
+    let areas = await look();
+    let layer: LayerResult | null = null;
+    if (areas.mains.some((main) => main.hidden !== null)) {
+      layer = await markLayer(this.p);
+      areas = await look();
+    }
     const at = this.where();
     const next = 'Draw what this screen shows inside one main element, so a screen reader user can jump to it.';
-    const notes = areas.skipped.length > 0 ? areas.skipped : undefined;
+    const { over, aside } = whatHidesThePage(areas, layer);
+    const noneOver = (them: string) => `no dialog, menu or list is open over the page that would hide ${them} for the moment${aside}`;
+    const counted = over === null ? areas.mains.filter((main) => main.hidden === null) : areas.mains;
+    const leftOut = counted.length === 0 ? [] : areas.mains.filter((main) => !counted.includes(main));
+    const notCounted = [...areas.skipped, ...leftOut.map((main) => `${main.path} is not counted: ${main.hidden} hides it from a screen reader, and ${noneOver('it')}`)];
+    const notes = notCounted.length > 0 ? notCounted : undefined;
+    const settled = (outcome: StepOutcome, aim: { selector: string; label: string } | null = null) => ({ outcome, aim, unreached: false });
     if (areas.mains.length === 0) {
       const skeleton = areas.loading[0];
-      if (skeleton !== undefined) this.aim(this.p.locator(skeleton.selector), 'the loading screen');
       const lies = skeleton === undefined ? '' : ` The loading screen (status "Loading page") lies at ${skeleton.path}.`;
-      return fail(`The page has no main area (at ${at}).${lies}`, next, undefined, notes);
+      return settled(fail(`The page has no main area (at ${at}).${lies}`, next, undefined, notes), skeleton === undefined ? null : { selector: skeleton.selector, label: 'the loading screen' });
     }
-    if (areas.mains.length > 1) {
-      this.aim(this.p.locator(areas.mains[1].selector), 'the second main area');
-      const paths = areas.mains.map((main) => main.path);
-      return fail(`The page has ${areas.mains.length} main areas (at ${at}): ${paths.slice(0, -1).join(', ')} and ${paths[paths.length - 1]}.`, next, undefined, notes);
+    if (counted.length > 1) {
+      return settled(fail(`The page has ${counted.length} main areas (at ${at}): ${allOf(counted.map(({ path }) => path))}.`, next, undefined, notes), { selector: counted[1].selector, label: 'the second main area' });
     }
-    const main = areas.mains[0];
-    const outside = areas.loading.find((item) => !item.inside);
+    const main = counted[0] ?? areas.mains[0];
+    const several = counted.length === 0 && areas.mains.length > 1;
+    const outside = several ? undefined : areas.loading.find((item) => !item.inside.includes(areas.mains.indexOf(main)));
     if (outside !== undefined) {
-      this.aim(this.p.locator(outside.selector), 'the loading screen');
-      return fail(
-        `The loading screen lies outside the one main area (at ${at}): the main area is ${main.path}, and the loading screen (status "Loading page") lies at ${outside.path}.`,
-        next,
-        undefined,
-        notes,
-      );
+      const problem = `The loading screen lies outside the one main area (at ${at}): the main area is ${main.path}, and the loading screen (status "Loading page") lies at ${outside.path}.`;
+      return settled(fail(problem, next, undefined, notes), { selector: outside.selector, label: 'the loading screen' });
+    }
+    if (counted.length === 0) {
+      const which = several ? `None of the ${areas.mains.length} main areas (${allOf(areas.mains.map(({ path }) => path))}) can` : `The one main area (${main.path}) cannot`;
+      const places = allOf([...new Set(areas.mains.flatMap(({ hidden }) => hidden ?? []))]);
+      const blocked = areas.modal !== null ? `the modal ${areas.modal.path} is open over the page, but draws nothing` : `${places}, and ${noneOver(several ? 'them' : 'it')}`;
+      const hint =
+        areas.modal !== null
+          ? 'Close that dialog, or give it something to show.'
+          : areas.open !== null
+            ? `Close the ${areas.open.kind} and run the step again. If it still fails, take aria-hidden or inert off the main area, or off the box around it.`
+            : 'Take aria-hidden or inert off the main area, or off the box around it, while nothing is open over the page.';
+      const outcome = fail(`${which} be reached by a screen reader (at ${at}): ${blocked}.`, hint, undefined, notes);
+      return { outcome, aim: { selector: main.selector, label: several ? 'the first main area' : 'the main area' }, unreached: true };
     }
     const parts = [`one main area (${main.path}) at ${at}`];
     if (main.empty) parts.push('it holds nothing');
     if (areas.loading.length > 0) parts.push('the loading screen is up inside it');
     const held = this.heldNow();
     if (held.length > 0) parts.push(`${plural(held.length, 'request')} held (${held.join(', ')})`);
-    if (main.hidden !== null) {
-      const layer = await markLayer(this.p);
-      parts.push(
-        layer.dialog && layer.modal
-          ? `hidden behind ${layer.name !== '' ? `dialog ${quote(layer.name)}` : 'the open dialog'} for now`
-          : `hidden from assistive technology for now (${main.hidden}), with no modal dialog open`,
-      );
-    }
-    return pass(parts.join('; '), notes);
+    if (main.hidden !== null) parts.push(`hidden behind ${over} for now`);
+    return settled(pass(parts.join('; '), notes));
   }
 
   private async expectWholeValues(region: string | undefined): Promise<StepOutcome> {
