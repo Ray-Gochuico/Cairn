@@ -1,6 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { YahooClient } from '@/market/yahoo-client';
-import type { TickersRepo } from '@/domain/tickers';
+import { SqliteAdapter } from '@/db/sqlite-adapter';
+import { loadAllMigrations, runMigrations } from '@/db/migrations';
+import { TickersRepo } from '@/domain/tickers';
 import type { Ticker } from '@/types/schema';
 import { enrichTickerIfMissing, updateTicker52WeekAndDayChange } from '@/market/ticker-enrichment';
 
@@ -26,6 +28,8 @@ function makeTickersMock(
   overrides: Partial<{
     lookup: ReturnType<typeof vi.fn>;
     upsert: ReturnType<typeof vi.fn>;
+    insertIfAbsent: ReturnType<typeof vi.fn>;
+    setSectorIndustry: ReturnType<typeof vi.fn>;
     set52Week: ReturnType<typeof vi.fn>;
     setDayChange: ReturnType<typeof vi.fn>;
   }> = {},
@@ -33,10 +37,18 @@ function makeTickersMock(
   return {
     lookup: vi.fn().mockResolvedValue(null),
     upsert: vi.fn().mockResolvedValue(undefined),
+    insertIfAbsent: vi.fn().mockResolvedValue(true),
+    setSectorIndustry: vi.fn().mockResolvedValue(true),
     set52Week: vi.fn().mockResolvedValue(undefined),
     setDayChange: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   } as unknown as TickersRepo;
+}
+
+function expectNothingWritten(tickers: TickersRepo): void {
+  expect(tickers.upsert).not.toHaveBeenCalled();
+  expect(tickers.insertIfAbsent).not.toHaveBeenCalled();
+  expect(tickers.setSectorIndustry).not.toHaveBeenCalled();
 }
 
 const existingTicker: Ticker = {
@@ -67,10 +79,10 @@ describe('enrichTickerIfMissing', () => {
     expect(tickers.lookup).toHaveBeenCalledWith('VTI');
     expect(yahoo.fundProfile).not.toHaveBeenCalled();
     expect(yahoo.assetProfile).not.toHaveBeenCalled();
-    expect(tickers.upsert).not.toHaveBeenCalled();
+    expectNothingWritten(tickers);
   });
 
-  it('fetches Yahoo fundProfile + assetProfile and upserts when ticker is missing', async () => {
+  it('fetches Yahoo fundProfile + assetProfile and inserts a row when ticker is missing', async () => {
     const yahoo = makeYahooMock({
       fundProfile: vi.fn().mockResolvedValue({ category: 'Large Blend', quoteType: 'ETF' }),
       assetProfile: vi.fn().mockResolvedValue({
@@ -84,7 +96,7 @@ describe('enrichTickerIfMissing', () => {
 
     expect(yahoo.fundProfile).toHaveBeenCalledWith('VTI');
     expect(yahoo.assetProfile).toHaveBeenCalledWith('VTI');
-    expect(tickers.upsert).toHaveBeenCalledWith(
+    expect(tickers.insertIfAbsent).toHaveBeenCalledWith(
       expect.objectContaining({
         ticker: 'VTI',
         assetClass: 'US_LARGE_CAP',
@@ -113,23 +125,14 @@ describe('enrichTickerIfMissing', () => {
     // assetProfile fills in sector; fundProfile NOT called since other fields are already set
     expect(yahoo.assetProfile).toHaveBeenCalledWith('VTI');
     expect(yahoo.fundProfile).not.toHaveBeenCalled();
-    expect(tickers.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        ticker: 'VTI',
-        name: existingTicker.name,
-        assetClass: existingTicker.assetClass,
-        leverageFactor: existingTicker.leverageFactor,
-        direction: existingTicker.direction,
-        userAdded: existingTicker.userAdded,
-        accentColor: existingTicker.accentColor,
-        sector: 'Technology',
-        industry: 'Software—Infrastructure',
-      }),
-    );
+    expect(tickers.setSectorIndustry).toHaveBeenCalledTimes(1);
+    expect(tickers.setSectorIndustry).toHaveBeenCalledWith('VTI', 'Technology', 'Software—Infrastructure');
+    expect(tickers.upsert).not.toHaveBeenCalled();
+    expect(tickers.insertIfAbsent).not.toHaveBeenCalled();
   });
 
   it('retries assetProfile on every call when Yahoo returns null sector (best-effort)', async () => {
-    // Yahoo couldn't classify this ticker — sector stays null in the upsert.
+    // Yahoo couldn't classify this ticker — sector stays null.
     // Per spec: the next refresh must still attempt enrichment, because the
     // "should we enrich?" gate is purely existing.sector being null.
     const yahoo = makeYahooMock({
@@ -145,15 +148,7 @@ describe('enrichTickerIfMissing', () => {
 
     // Both calls attempted enrichment — sector-null means "retry next refresh"
     expect(yahoo.assetProfile).toHaveBeenCalledTimes(2);
-    expect(tickers.upsert).toHaveBeenCalledTimes(2);
-    // Upsert still happens; sector stays null
-    expect(tickers.upsert).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        ticker: existingTicker.ticker,
-        sector: null,
-        industry: null,
-      }),
-    );
+    expectNothingWritten(tickers);
   });
 
   it('maps Yahoo categoryName to AssetClass', async () => {
@@ -182,7 +177,7 @@ describe('enrichTickerIfMissing', () => {
 
       await enrichTickerIfMissing('TEST', { yahoo, tickers });
 
-      expect(tickers.upsert).toHaveBeenCalledWith(
+      expect(tickers.insertIfAbsent).toHaveBeenCalledWith(
         expect.objectContaining({ assetClass: expectedClass }),
       );
       vi.clearAllMocks();
@@ -200,7 +195,7 @@ describe('enrichTickerIfMissing', () => {
 
     await enrichTickerIfMissing('WEIRD', { yahoo, tickers });
 
-    expect(tickers.upsert).toHaveBeenCalledWith(
+    expect(tickers.insertIfAbsent).toHaveBeenCalledWith(
       expect.objectContaining({ assetClass: 'OTHER' }),
     );
   });
@@ -218,7 +213,7 @@ describe('enrichTickerIfMissing', () => {
     await enrichTickerIfMissing('NEWXX', { yahoo, tickers });
 
     // 'Triple Leveraged Energy' → TRIPLE_NAME regex picks up leverageFactor=3
-    expect(tickers.upsert).toHaveBeenCalledWith(
+    expect(tickers.insertIfAbsent).toHaveBeenCalledWith(
       expect.objectContaining({
         ticker: 'NEWXX',
         leverageFactor: 3,
@@ -240,8 +235,8 @@ describe('enrichTickerIfMissing', () => {
     // Contract: an unclassified holding is detected by row-missing OR
     // name === null. The stub here lets the UI surface "needs attention"
     // without depending on Yahoo coming back.
-    expect(tickers.upsert).toHaveBeenCalledTimes(1);
-    expect(tickers.upsert).toHaveBeenCalledWith({
+    expect(tickers.insertIfAbsent).toHaveBeenCalledTimes(1);
+    expect(tickers.insertIfAbsent).toHaveBeenCalledWith({
       ticker: 'BAD',
       name: null,
       assetClass: 'OTHER',
@@ -265,7 +260,7 @@ describe('enrichTickerIfMissing', () => {
     // (round-2 C2: nothing written for an existing row on failure → false)
     await expect(enrichTickerIfMissing('VTI', { yahoo, tickers })).resolves.toBe(false);
 
-    expect(tickers.upsert).not.toHaveBeenCalled();
+    expectNothingWritten(tickers);
   });
 
   it('handles equity quoteType as SINGLE_STOCK', async () => {
@@ -276,7 +271,7 @@ describe('enrichTickerIfMissing', () => {
 
     await enrichTickerIfMissing('AAPL', { yahoo, tickers });
 
-    expect(tickers.upsert).toHaveBeenCalledWith(
+    expect(tickers.insertIfAbsent).toHaveBeenCalledWith(
       expect.objectContaining({ assetClass: 'SINGLE_STOCK' }),
     );
   });
@@ -289,9 +284,94 @@ describe('enrichTickerIfMissing', () => {
 
     await enrichTickerIfMissing('BTC-USD', { yahoo, tickers });
 
-    expect(tickers.upsert).toHaveBeenCalledWith(
+    expect(tickers.insertIfAbsent).toHaveBeenCalledWith(
       expect.objectContaining({ assetClass: 'CRYPTO' }),
     );
+  });
+});
+
+const FULL_ROW: Ticker = {
+  ticker: 'QSTK', name: null, assetClass: 'SINGLE_STOCK', leverageFactor: 1, direction: 'LONG',
+  userAdded: false, accentColor: null, sector: null, industry: null,
+  fiftyTwoWeekLow: null, fiftyTwoWeekHigh: null, regularMarketChange: null, regularMarketPreviousClose: null,
+};
+
+describe('v1.8.0 r19 (C042): a refresh writes only what it learned, into the row as it is when the answer comes', () => {
+  let db: SqliteAdapter;
+  let repo: TickersRepo;
+
+  beforeEach(async () => {
+    db = new SqliteAdapter(':memory:');
+    await runMigrations(db, await loadAllMigrations());
+    repo = new TickersRepo(db);
+  });
+
+  afterEach(async () => {
+    await db.close();
+  });
+
+  async function enrichWhile(
+    answers: { asset: () => Promise<unknown>; fund?: () => Promise<unknown> },
+    meanwhile: () => Promise<void>,
+  ): Promise<boolean> {
+    let goOn!: () => void;
+    const gate = new Promise<void>((resolve) => { goOn = resolve; });
+    const yahoo = makeYahooMock({
+      assetProfile: vi.fn(async () => { await gate; return answers.asset(); }),
+      fundProfile: vi.fn(async () => { await gate; return answers.fund?.(); }),
+    });
+    const run = enrichTickerIfMissing('QSTK', { yahoo, tickers: repo });
+    await vi.waitFor(() => expect(yahoo.assetProfile).toHaveBeenCalled());
+    await meanwhile();
+    goOn();
+    return run;
+  }
+
+  const technology = async () => ({ sector: 'Technology', industry: 'Software' });
+
+  it('what a person saved during the wait stands; only the sector and industry are added to it', async () => {
+    await repo.upsert(FULL_ROW);
+    const saved: Ticker = {
+      ...FULL_ROW, name: 'Named by hand', assetClass: 'US_LARGE_CAP', leverageFactor: 2, direction: 'SHORT',
+      accentColor: '#54a24b', fiftyTwoWeekLow: 10, fiftyTwoWeekHigh: 20, regularMarketChange: -1, regularMarketPreviousClose: 15,
+    };
+    expect(await enrichWhile({ asset: technology }, () => repo.upsert(saved))).toBe(true);
+    expect(await repo.lookup('QSTK')).toEqual({ ...saved, sector: 'Technology', industry: 'Software' });
+  });
+
+  it('a ticker deleted during the wait stays deleted', async () => {
+    await repo.upsert(FULL_ROW);
+    expect(await enrichWhile({ asset: technology }, () => repo.delete('QSTK'))).toBe(false);
+    expect(await repo.lookup('QSTK')).toBeNull();
+  });
+
+  const byHand: Ticker = { ...FULL_ROW, name: 'Made by hand', assetClass: 'INTL_DEVELOPED', userAdded: true };
+
+  it('a ticker made by hand during its first refresh stands', async () => {
+    const equity = async () => ({ category: null, quoteType: 'EQUITY' });
+    expect(await enrichWhile({ asset: technology, fund: equity }, () => repo.upsert(byHand))).toBe(false);
+    expect(await repo.lookup('QSTK')).toEqual(byHand);
+  });
+
+  it('a ticker made by hand during its first refresh stands when the refresh fails', async () => {
+    const refuse = async () => { throw new Error('yahoo quoteSummary QSTK failed: 429 Too Many Requests'); };
+    expect(await enrichWhile({ asset: refuse, fund: refuse }, () => repo.upsert(byHand))).toBe(false);
+    expect(await repo.lookup('QSTK')).toEqual(byHand);
+  });
+
+  it('an answer without a sector writes nothing', async () => {
+    await repo.upsert(FULL_ROW);
+    const writes = vi.spyOn(db, 'execute');
+    const nothing = async () => ({ sector: null, industry: null });
+    expect(await enrichWhile({ asset: nothing }, async () => {})).toBe(false);
+    expect(writes).not.toHaveBeenCalled();
+    expect(await repo.lookup('QSTK')).toEqual(FULL_ROW);
+  });
+
+  it('with no row and nobody else writing one, the new row holds everything learned', async () => {
+    const equity = async () => ({ category: null, quoteType: 'EQUITY' });
+    expect(await enrichWhile({ asset: technology, fund: equity }, async () => {})).toBe(true);
+    expect(await repo.lookup('QSTK')).toEqual({ ...FULL_ROW, sector: 'Technology', industry: 'Software' });
   });
 });
 

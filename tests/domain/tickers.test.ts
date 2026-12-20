@@ -199,6 +199,71 @@ describe('TickersRepo', () => {
   });
 });
 
+describe('TickersRepo: the small writes of a market-data refresh (v1.8.0 r19, C042)', () => {
+  let db: SqliteAdapter;
+  let repo: TickersRepo;
+
+  const full = (): Ticker => ({
+    ...sampleTicker(),
+    name: 'Named by hand', assetClass: 'INTL_DEVELOPED', leverageFactor: 2, direction: 'SHORT', userAdded: true,
+    accentColor: '#54a24b', sector: 'Technology', industry: 'Software',
+    fiftyTwoWeekLow: 10, fiftyTwoWeekHigh: 20, regularMarketChange: -1, regularMarketPreviousClose: 15,
+  });
+
+  beforeEach(async () => {
+    db = new SqliteAdapter(':memory:');
+    await runMigrations(db, [
+      { version: '0001_initial', sql: loadInitialMigration() },
+      { version: '0015_add_accent_colors', sql: loadAccentColorsMigration() },
+      { version: '0016_add_ticker_sector_industry', sql: loadSectorIndustryMigration() },
+      { version: '0053_ticker_52_week', sql: loadTicker52WeekMigration() },
+      { version: '0055_ticker_day_change', sql: loadTickerDayChangeMigration() },
+    ]);
+    repo = new TickersRepo(db);
+  });
+
+  afterEach(async () => {
+    await db.close();
+  });
+
+  it('insertIfAbsent writes a new row whole and says so', async () => {
+    expect(await repo.insertIfAbsent(full())).toBe(true);
+    expect(await repo.lookup('VTI')).toEqual(full());
+  });
+
+  it('insertIfAbsent leaves a row that is there as it is and says so', async () => {
+    await repo.upsert(full());
+    expect(await repo.insertIfAbsent(sampleTicker())).toBe(false);
+    expect(await repo.lookup('VTI')).toEqual(full());
+  });
+
+  it('insertIfAbsent rejects an invalid ticker as upsert does', async () => {
+    await expect(repo.insertIfAbsent({ ...sampleTicker(), leverageFactor: -1 })).rejects.toThrow();
+    expect(await repo.lookup('VTI')).toBeNull();
+  });
+
+  it('setSectorIndustry writes those two columns and no other', async () => {
+    await repo.upsert(full());
+    await repo.upsert({ ...full(), ticker: 'OTHR' });
+    expect(await repo.setSectorIndustry('VTI', 'Energy', 'Oil & Gas')).toBe(true);
+    expect(await repo.lookup('VTI')).toEqual({ ...full(), sector: 'Energy', industry: 'Oil & Gas' });
+    expect(await repo.lookup('OTHR')).toEqual({ ...full(), ticker: 'OTHR' });
+  });
+
+  it('setSectorIndustry keeps what is saved where the answer had nothing', async () => {
+    await repo.upsert(full());
+    await repo.setSectorIndustry('VTI', null, 'Semiconductors');
+    expect(await repo.lookup('VTI')).toEqual({ ...full(), industry: 'Semiconductors' });
+    await repo.setSectorIndustry('VTI', 'Energy', null);
+    expect(await repo.lookup('VTI')).toEqual({ ...full(), sector: 'Energy', industry: 'Semiconductors' });
+  });
+
+  it('setSectorIndustry makes no row for a ticker that is not there and says so', async () => {
+    expect(await repo.setSectorIndustry('GONE', 'Energy', 'Oil & Gas')).toBe(false);
+    expect(await repo.lookup('GONE')).toBeNull();
+  });
+});
+
 describe('TickersRepo — 52-week (0053) + day-change (0055) fields', () => {
   let db: SqliteAdapter;
 

@@ -29,8 +29,7 @@ function mapYahooCategoryToAssetClass(category: string | null, quoteType: string
  * Best-effort sector/industry enrichment for one ticker. Returns TRUE when
  * any tickers-table row was written (re-enrichment, first-encounter row, or
  * the unclassified stub on a Yahoo failure) so callers know whether the
- * tickers store needs a refeed (round-2 C2); FALSE on the already-enriched
- * early skip or when a failure wrote nothing.
+ * tickers store needs a refeed (round-2 C2); FALSE when nothing was written.
  */
 export async function enrichTickerIfMissing(
   ticker: string,
@@ -54,28 +53,23 @@ export async function enrichTickerIfMissing(
     if (existing) {
       // Re-enrich: preserve name/assetClass/leverage/direction/accentColor,
       // overwrite only sector + industry with the fresh Yahoo values.
-      await deps.tickers.upsert({
-        ...existing,
-        sector: assetProfile.sector,
-        industry: assetProfile.industry,
-      });
-    } else {
-      // First encounter — derive assetClass + leverage from fundProfile.
-      const assetClass = mapYahooCategoryToAssetClass(fundProfile!.category, fundProfile!.quoteType);
-      const { leverageFactor, direction } = detectLeverage(ticker, fundProfile!.category);
-      await deps.tickers.upsert({
-        ticker,
-        name: fundProfile!.category,
-        assetClass,
-        leverageFactor,
-        direction,
-        userAdded: false,
-        accentColor: null,
-        sector: assetProfile.sector,
-        industry: assetProfile.industry,
-      });
+      if (assetProfile.sector === null && assetProfile.industry === null) return false;
+      return await deps.tickers.setSectorIndustry(ticker, assetProfile.sector, assetProfile.industry);
     }
-    return true;
+    // First encounter — derive assetClass + leverage from fundProfile.
+    const assetClass = mapYahooCategoryToAssetClass(fundProfile!.category, fundProfile!.quoteType);
+    const { leverageFactor, direction } = detectLeverage(ticker, fundProfile!.category);
+    return await deps.tickers.insertIfAbsent({
+      ticker,
+      name: fundProfile!.category,
+      assetClass,
+      leverageFactor,
+      direction,
+      userAdded: false,
+      accentColor: null,
+      sector: assetProfile.sector,
+      industry: assetProfile.industry,
+    });
   } catch {
     // Best-effort: if Yahoo errors, leave fields null. The next refresh will
     // retry (since sector stays null). Concentration math falls back to OTHER.
@@ -87,7 +81,7 @@ export async function enrichTickerIfMissing(
     // real assetClass. The Investments banner mirrors this predicate.
     if (!existing) {
       try {
-        await deps.tickers.upsert({
+        return await deps.tickers.insertIfAbsent({
           ticker,
           name: null,
           assetClass: 'OTHER',
@@ -98,7 +92,6 @@ export async function enrichTickerIfMissing(
           sector: null,
           industry: null,
         });
-        return true; // stub row written — unclassified detection needs the refeed
       } catch {
         // Swallow — function must remain best-effort.
       }
