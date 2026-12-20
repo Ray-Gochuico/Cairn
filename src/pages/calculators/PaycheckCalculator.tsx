@@ -8,7 +8,7 @@ import { withViewSearch } from '@/lib/view-scope';
 import { useHouseholdStore } from '@/stores/household-store';
 import { useDependentsStore } from '@/stores/dependents-store';
 import { useTaxRulesStore } from '@/stores/tax-rules-store';
-import { computePretaxDeductions } from '@/lib/tax';
+import { aggregateHouseholdPretax } from '@/lib/calculators/supplemental-wage';
 // Wave 15 T1: the shared paycheck composition engine (tax + per-earner FICA +
 // take-home) — the same one PaycheckCard summarizes.
 import { computePaycheck, FEDERAL_LIABILITY_CAVEAT } from '@/lib/calculators/paycheck';
@@ -204,7 +204,7 @@ export default function PaycheckCalculator() {
       salary,
       pretax401kFraction: salary > 0 ? k401Dollars / salary : (persons[0]?.pretax401kPct ?? 0),
       healthMonthly: persons.reduce((s, p) => s + p.healthInsuranceMonthlyPremium, 0),
-      hsaMonthly: persons.reduce((s, p) => s + p.hsaMonthlyContribution, 0),
+      hsaMonthly: persons.reduce((s, p) => s + (p.hsaEligible ? p.hsaMonthlyContribution : 0), 0),
       dcfsaMonthly: persons.reduce((s, p) => s + p.dependentCareFsaMonthly, 0),
     };
   }, [persons]);
@@ -213,11 +213,10 @@ export default function PaycheckCalculator() {
   // derive from salary SHARES — editing the total scales each earner
   // proportionally to their real salary. Degenerate households (no persons /
   // zero salaries) collapse to one earner carrying the whole gross.
-  const salaryShares = useMemo(() => {
-    const total = persons.reduce((s, p) => s + p.annualSalaryPretax, 0);
-    if (total <= 0 || persons.length === 0) return [1];
-    return persons.map((p) => p.annualSalaryPretax / total);
-  }, [persons]);
+  const grossByEarner = (gross: number) =>
+    combined.salary > 0
+      ? persons.map((p) => p.annualSalaryPretax * (gross / combined.salary))
+      : [gross];
 
   const values = useMemo<FormValues | undefined>(() => {
     if (!household) return undefined;
@@ -228,7 +227,7 @@ export default function PaycheckCalculator() {
       dependents: dependents.length,
       state: household.state ?? 'CA',
       city: household.city ?? null,
-      pretax401kPct: Math.round(combined.pretax401kFraction * 100),
+      pretax401kPct: Number((combined.pretax401kFraction * 100).toFixed(2)),
       healthMonthly: combined.healthMonthly,
       hsaMonthly: combined.hsaMonthly,
       fsaMonthly: 0,
@@ -290,6 +289,8 @@ export default function PaycheckCalculator() {
     [taxItems, f.state, f.city],
   );
 
+  const pretax401kEdited = !!form.formState.dirtyFields.pretax401kPct;
+
   // ---- the annual computation ----
   // Reads the watched values `f`. The Finance-verified math (FICA split
   // thresholds, pre/post-tax base handling) is unchanged from the prior
@@ -301,25 +302,29 @@ export default function PaycheckCalculator() {
     if (!federal || !state) return null;
 
     const gross = f.grossAnnual;
-    const perPersonGross = salaryShares.map((s) => gross * s);
-    const pretax = computePretaxDeductions({
-      salary: gross,
-      pretax401kPct: f.pretax401kPct / 100,
-      healthInsuranceMonthlyPremium: f.healthMonthly,
-      // Dependent-care FSA is carried from the profile (spec §4 default source)
-      // — there is no DCFSA input on this page, but dropping it would diverge
-      // from the dashboard card, which includes it. Capped inside
-      // computePretaxDeductions via dcfsaLimit(filingStatus).
-      dcfsaMonthly: combined.dcfsaMonthly,
-      hsaMonthly: f.hsaMonthly,
-      // Round-3 E2: honor the stored per-person flag — entering HSA dollars
-      // is not eligibility. The field stays editable; eligibility gates
-      // whether it deducts.
-      hsaEligible: persons.some((p) => p.hsaEligible),
-      filingStatus: f.filingStatus,
-      personCount: Math.max(persons.length, 1),
-      dependentCount: f.dependents,
-    });
+    const perPersonGross = grossByEarner(gross);
+    const { pretax } = aggregateHouseholdPretax(
+      persons.map((p, i) => ({
+        ...p,
+        annualSalaryPretax: perPersonGross[i] ?? 0,
+        pretax401kPct: pretax401kEdited ? f.pretax401kPct / 100 : p.pretax401kPct,
+        healthInsuranceMonthlyPremium: i === 0 ? f.healthMonthly : 0,
+        // Dependent-care FSA is carried from the profile (spec §4 default source)
+        // — there is no DCFSA input on this page, but dropping it would diverge
+        // from the dashboard card, which includes it.
+        dependentCareFsaMonthly: i === 0 ? combined.dcfsaMonthly : 0,
+        hsaMonthlyContribution: i === 0 ? f.hsaMonthly : 0,
+        // Round-3 E2: honor the stored per-person flag — entering HSA dollars
+        // is not eligibility. The field stays editable; eligibility gates
+        // whether it deducts.
+        hsaEligible: persons.some((each) => each.hsaEligible),
+      })),
+      {
+        filingStatus: f.filingStatus,
+        personCount: Math.max(persons.length, 1),
+        dependentCount: f.dependents,
+      },
+    );
     // FSA reuses the §125 pre-tax math path (additive, disclosed).
     // Finance #2: clamp the health-FSA contribution to the 2026 IRS limit,
     // exactly as 401(k)/HSA/DCFSA are capped inside computePretaxDeductions
@@ -330,19 +335,13 @@ export default function PaycheckCalculator() {
     // is out of this plan's edit scope), so this line stays a single named
     // reference rather than an inline magic number.
     const fsaAnnual = Math.min(f.fsaMonthly * 12, CONTRIBUTION_LIMITS_2026.HEALTH_FSA);
-    // Wave-9 M49: the blended single call caps the WHOLE household at one
-    // $24,500 limit. Re-derive the deferral per earner at the form's blended
-    // % of each share, capping each earner separately.
-    const pretax401k = perPersonGross
-      .map((g) => Math.min(g * (f.pretax401kPct / 100), CONTRIBUTION_LIMITS_2026.EMPLOYEE_401K))
-      .reduce((a, b) => a + b, 0);
 
     // Wave 15 Task 1 (D1): same engine as PaycheckCard. The form owns the
-    // pretax derivation above (blended % re-capped per earner, FSA folded
-    // into the §125 bucket); the engine owns tax + per-earner FICA (Wave-9
-    // F1: per-earner SS wage bases, Medicare surtax on the combined return) +
-    // take-home. No-state-tax detection (zero-rate bracket shape, never
-    // .length) lives in the engine — see src/lib/calculators/paycheck.ts.
+    // pretax derivation above (FSA folded into the §125 bucket); the engine
+    // owns tax + per-earner FICA (Wave-9 F1: per-earner SS wage bases,
+    // Medicare surtax on the combined return) + take-home. No-state-tax
+    // detection (zero-rate bracket shape, never .length) lives in the engine
+    // — see src/lib/calculators/paycheck.ts.
     return computePaycheck({
       gross,
       perPersonGross, // wave-9 F1
@@ -356,22 +355,19 @@ export default function PaycheckCalculator() {
         city: city?.standardDeduction ?? 0,
       },
       pretax: {
-        pretax401k,
+        ...pretax,
         pretaxHealth: pretax.pretaxHealth + fsaAnnual, // FSA folded into the §125 bucket
-        pretaxDcfsa: pretax.pretaxDcfsa,
-        pretaxHsa: pretax.pretaxHsa,
       },
       postTaxAnnual: (gross * f.roth401kPct) / 100 + f.otherPostTaxMonthly * 12,
       extraWithholdingAnnual: f.extraFederalPerPaycheck * periodsPerYear(f.payFrequency),
     });
     // Depend on the individual watched primitives (not the freshly-spread `f`
-    // object, which would change every render). `persons.length` covers the
-    // HSA/personCount input.
+    // object, which would change every render).
   }, [
     f.grossAnnual, f.payFrequency, f.filingStatus, f.dependents, f.state, f.city,
     f.pretax401kPct, f.healthMonthly, f.hsaMonthly, f.fsaMonthly,
     f.roth401kPct, f.otherPostTaxMonthly, f.extraFederalPerPaycheck,
-    taxItems, resolvedYear, persons.length, combined.dcfsaMonthly, salaryShares,
+    taxItems, resolvedYear, persons, pretax401kEdited,
   ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Results "Show as" display period (independent of the Income pay frequency).
