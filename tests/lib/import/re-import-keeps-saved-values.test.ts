@@ -267,9 +267,9 @@ const CASES: Case[] = [
       new HoldingsRepo(w.db).create({
         accountId: w.brokerage,
         ticker: 'VTI',
-        shareCount: 1,
+        shareCount: 120,
         targetAllocationPct: 0.4,
-        costBasis: 200,
+        costBasis: 24000,
       }),
     ctx: async (w) => ({
       accounts: (await new AccountsRepo(w.db).list()).map((a) => ({ id: a.id!, name: a.name })),
@@ -279,7 +279,7 @@ const CASES: Case[] = [
     cells: {
       account_name: 'Brokerage',
       ticker: 'VTI',
-      share_count: '1',
+      share_count: '120',
       cost_basis_per_share: '200',
       target_allocation_pct: '0.4',
     },
@@ -288,7 +288,7 @@ const CASES: Case[] = [
     chosen: () => ({}),
     blank: 'target_allocation_pct',
     cleared: { target_allocation_pct: null },
-    savedElsewhere: 'UPDATE holdings SET cost_basis = 210, target_allocation_pct = 0.5',
+    savedElsewhere: 'UPDATE holdings SET cost_basis = 25200, target_allocation_pct = 0.5',
   },
   {
     entity: 'loan',

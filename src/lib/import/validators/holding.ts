@@ -11,13 +11,15 @@ import type {
 
 export type HoldingResolved = Omit<Holding, 'id'>;
 
+const roundToCent = (amount: number): number => Math.round(amount * 100) / 100;
+
 /**
  * Validate one holding import row. The CSV references its parent account
  * by name (case-insensitive lookup against ctx.accounts); the resolved
  * payload contains the resolved accountId ready for HoldingsRepo.create.
  *
- * `cost_basis_per_share` maps to schema.costBasis (which is per-share —
- * see src/lib/scenarios/state-snapshot.ts uses shareCount * costBasis).
+ * `cost_basis_per_share` times the shares is schema.costBasis, the cost of
+ * the whole position.
  */
 export function validateHoldingRow(
   raw: RawRow,
@@ -81,7 +83,7 @@ export function validateHoldingRow(
         message: 'Must be a non-negative number (per-share basis).',
       });
     } else {
-      costBasis = n;
+      costBasis = roundToCent(n * shareCount);
     }
   }
 
@@ -126,6 +128,13 @@ export function validateHoldingRow(
     errors,
     existingId,
   };
+}
+
+export function previewCostPerShare(row: PreviewRow<HoldingResolved>): number | null {
+  const { costBasis, shareCount } = row.resolved;
+  if (costBasis == null) return null;
+  if (row.raw.cost_basis_per_share !== undefined) return Number(row.raw.cost_basis_per_share);
+  return shareCount > 0 ? roundToCent(costBasis / shareCount) : null;
 }
 
 export function holdingTemplateCsv(): string {

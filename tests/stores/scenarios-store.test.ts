@@ -213,7 +213,7 @@ import type { RealState } from '@/lib/scenarios';
 
 const sampleRealState = (): RealState => ({
   accounts: [],
-  holdings: [{ id: 1, accountId: 1, ticker: 'VTI', shareCount: 1000, costBasis: 200, targetAllocationPct: null } as any],
+  holdings: [{ id: 1, accountId: 1, ticker: 'VTI', shareCount: 1000, costBasis: 200000, targetAllocationPct: null } as any],
   loans: [{ id: 1, householdId: 1, name: 'Auto', type: 'AUTO', currentBalance: 18400, interestRate: 0.059, monthlyPayment: 425, termMonths: 60 } as any],
   loanPayments: [],
   household: {

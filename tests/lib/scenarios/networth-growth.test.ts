@@ -11,7 +11,7 @@ import type { Bracket } from '@/lib/tax';
 // store — so monthly income silently collapsed to 0 and net worth decayed.
 
 const holdings = [
-  { id: 1, accountId: 1, ticker: 'VTI', shareCount: 100, costBasis: 200, targetAllocationPct: null },
+  { id: 1, accountId: 1, ticker: 'VTI', shareCount: 100, costBasis: 20000, targetAllocationPct: null },
 ] as unknown as Holding[];
 
 const loans: Loan[] = [];
@@ -42,7 +42,7 @@ const realState: RealState = {
   accounts: [], holdings, loans, loanPayments: [], household, persons,
   accountsByBucket: { taxAdvantaged: [], brokerage: [], cash: [] },
   initialCash: 0,
-  initialInvestmentsByAccount: { 1: 20000 }, // 100 shares VTI @ $200 costBasis
+  initialInvestmentsByAccount: { 1: 20000 }, // 100 shares VTI, $20,000 costBasis
   defaults: { inflation: 0.025 },
   startISO: '2026-05',
   taxBrackets: { federal: federal2026Single, state: caSingle, city: null, standardDeduction: { federal: 14600, state: 5363, city: 0 } },

@@ -166,11 +166,11 @@ describe('captureRealState — initial cash and investments', () => {
     expect(sumInvestments(real)).toBe(50000);
   });
 
-  it('falls back to holdings (shareCount * costBasis) when an investment account has no snapshot', () => {
+  it('falls back to holdings (costBasis) when an investment account has no snapshot', () => {
     // Backwards-compat for the narrow case where the user entered per-line holdings
     // but never recorded a snapshot total.
     const holdings: Holding[] = [
-      { id: 1, accountId: 1, ticker: 'VTI', shareCount: 100, costBasis: 200, targetAllocationPct: null } as unknown as Holding,
+      { id: 1, accountId: 1, ticker: 'VTI', shareCount: 100, costBasis: 20000, targetAllocationPct: null } as unknown as Holding,
     ];
     const real = captureRealState({
       accounts: [brokerage],

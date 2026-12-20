@@ -3,7 +3,7 @@ import { AccountCell } from './AccountCell';
 import { VirtualizedPreviewTable, PreviewEmptyState } from './VirtualizedPreviewTable';
 import type { ImportPreviewState } from '@/stores/import-preview-store';
 import type { PreviewRow, PreviewStatus, RawRow, RowId } from '@/lib/import/types';
-import type { HoldingResolved } from '@/lib/import/validators/holding';
+import { previewCostPerShare, type HoldingResolved } from '@/lib/import/validators/holding';
 
 interface Props {
   state: ImportPreviewState<'holding'>;
@@ -46,6 +46,7 @@ interface RowProps {
 // stable ctx reference and the callbacks are stable store actions.
 const HoldingPreviewRow = memo(function HoldingPreviewRow({ row, accounts, onEdit, onDelete }: RowProps) {
   const err = (field: string) => row.errors.find((e) => e.field === field);
+  const costPerShare = previewCostPerShare(row);
   return (
     <tr className={ROW_BG[row.status]}>
       <td className="px-3 py-2">
@@ -76,8 +77,8 @@ const HoldingPreviewRow = memo(function HoldingPreviewRow({ row, accounts, onEdi
         )}
       </td>
       <td className="px-3 py-2 tabular-nums text-right">
-        {row.resolved.costBasis != null
-          ? `$${row.resolved.costBasis.toLocaleString()}`
+        {costPerShare != null
+          ? `$${costPerShare.toLocaleString()}`
           : '—'}
         {err('cost_basis_per_share') && (
           <div className="text-xs text-destructive-soft-foreground italic mt-0.5">

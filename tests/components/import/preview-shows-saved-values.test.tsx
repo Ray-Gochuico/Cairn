@@ -67,9 +67,9 @@ const holding: Holding = {
   id: 5,
   accountId: 10,
   ticker: 'VTI',
-  shareCount: 1,
+  shareCount: 120,
   targetAllocationPct: 0.4,
-  costBasis: 200,
+  costBasis: 24000,
 };
 
 const loan: Loan = {
@@ -161,13 +161,18 @@ describe('the preview of a file that leaves columns out, over a saved row', () =
     ]);
   });
 
-  it('shows a holding its saved cost per share and target', () => {
+  it.each([
+    ['120', '$200'],
+    ['125', '$192'],
+    ['37', '$648.65'],
+    ['0', '—'],
+  ])('shows a holding its saved target, and its saved cost over %s shares', (shares, perShare) => {
     renderPreview(
       'holding',
-      { account_name: 'Brokerage', ticker: 'VTI', share_count: '1' },
+      { account_name: 'Brokerage', ticker: 'VTI', share_count: shares },
       HoldingPreviewTable,
     );
-    expect(cells()).toEqual(['UPDATE', 'Brokerage', 'VTI', '1', '$200', '40.0%']);
+    expect(cells()).toEqual(['UPDATE', 'Brokerage', 'VTI', shares, perShare, '40.0%']);
   });
 
   it('shows a loan its saved obligor', () => {
@@ -230,6 +235,19 @@ describe('the preview over a saved row, when the file or the person speaks', () 
       owner_person_name: '',
       excluded_from_net_worth: 'false',
     });
+  });
+
+  it.each([
+    ['200.00', '$200'],
+    ['200.1234', '$200.123'],
+    ['', '—'],
+  ])('shows the cost per share the file gives: %s', (perShare, shown) => {
+    renderPreview(
+      'holding',
+      { account_name: 'Brokerage', ticker: 'VTI', share_count: '120.5', cost_basis_per_share: perShare },
+      HoldingPreviewTable,
+    );
+    expect(cells().slice(3)).toEqual(['120.5', shown, '40.0%']);
   });
 
   it('shows a new row as before', () => {

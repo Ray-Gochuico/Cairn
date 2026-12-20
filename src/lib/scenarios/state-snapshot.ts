@@ -207,7 +207,7 @@ function latestSnapshotPerAccount(
 
 /**
  * Compute initial cash and invested-asset balances from the latest snapshot per
- * account. Falls back to summing holdings (shareCount * costBasis) only when a
+ * account. Falls back to summing holdings (costBasis) only when a
  * non-cash account has no snapshot — this preserves the legacy behavior for the
  * narrow case where a user entered per-line holdings but never recorded a
  * snapshot. Excluded-from-NW accounts are skipped entirely.
@@ -244,7 +244,7 @@ function computeInitialBalances(
   }
 
   // Fallback: for non-cash accounts without a snapshot, fall back to the legacy
-  // holdings-based valuation (shareCount * costBasis) so older fixtures keep
+  // holdings-based valuation (costBasis) so older fixtures keep
   // working. Cash accounts without snapshots stay at zero — we have no other
   // signal for their balance.
   for (const account of accounts) {
@@ -255,7 +255,7 @@ function computeInitialBalances(
     const accountHoldings = holdings.filter((h) => h.accountId === account.id);
     let holdingsValue = 0;
     for (const h of accountHoldings) {
-      holdingsValue += h.shareCount * (h.costBasis ?? 0);
+      holdingsValue += h.costBasis ?? 0;
     }
     if (holdingsValue > 0) {
       investmentsByAccount[account.id] =
