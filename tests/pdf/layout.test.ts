@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import {
   firstPageText,
   groupIntoRows,
@@ -50,10 +50,17 @@ describe('parseAmount', () => {
     expect(parseAmount('($50.00)')).toBe(-50);
     expect(parseAmount('50.00-')).toBe(-50);
   });
+  it('parses CR, a true minus, an en dash and a minus that stands apart as negative', () => {
+    for (const printed of ['50.00CR', '$50.00 CR', '50.00 cr.', '\u2212$50.00', '\u201350.00', '- $50.00', '$ -50.00', '50.00 -', '(50.00)']) {
+      expect([printed, parseAmount(printed)]).toEqual([printed, -50]);
+    }
+  });
   it('returns null for non-amount tokens', () => {
     expect(parseAmount('STORE123')).toBeNull();
     expect(parseAmount('03/14')).toBeNull();
     expect(parseAmount('')).toBeNull();
+    expect(parseAmount('CR 50.00')).toBeNull();
+    expect(parseAmount('-')).toBeNull();
   });
 });
 
@@ -80,13 +87,13 @@ describe('inferStatementPeriod', () => {
       inferStatementPeriod([item({ str: 'Opening/Closing Date 12/28/25 - 01/27/26' })]),
     ).toEqual({ closingMonth: 1, closingYear: 2026 });
   });
-  it('uses a 4-digit year and the latest date when several are present', () => {
+  it('uses a 4-digit year and the closing date when a payment-due date is present too', () => {
     expect(
       inferStatementPeriod([
         item({ str: 'Statement closing date 03/14/2026' }),
         item({ str: 'Payment due date 04/10/2026' }),
       ]),
-    ).toEqual({ closingMonth: 4, closingYear: 2026 });
+    ).toEqual({ closingMonth: 3, closingYear: 2026 });
   });
   it('falls back to the current month/year when no year-bearing date exists', () => {
     const now = new Date();
@@ -94,6 +101,49 @@ describe('inferStatementPeriod', () => {
       closingMonth: now.getMonth() + 1,
       closingYear: now.getFullYear(),
     });
+  });
+});
+
+describe('the cycle is read from its labelled dates', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2027, 5, 15, 12));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const closing = (...lines: string[][]) => {
+    const { closingMonth, closingYear } = inferStatementPeriod(
+      lines.flatMap((cells, i) => cells.map((str, k) => item({ str, x: 50 + 200 * k, y: 40 + 12 * i, width: 4 * str.length }))),
+    );
+    return `${closingMonth}/${closingYear}`;
+  };
+  const PROMISE = ['Your promotional rate ends 03/31/2028'];
+
+  it.each([
+    'Opening/Closing Date 12/05/25 - 01/04/26', 'Closing Date 01/04/26', 'Statement Closing Date January 4, 2026', 'Statement Date: 01/04/2026',
+    'Billing Period: 12/05/25-01/04/26', 'Statement Period 12/05/2025 to 01/04/2026', 'OPEN TO CLOSE DATE: 12/05/2025 - 01/04/2026',
+    'December 05, 2025 through January 04, 2026', 'Dec 5, 2025 - Jan 4, 2026 | 31 days in Billing Cycle', 'December 5 - January 4, 2026',
+  ])('%s', (words) => {
+    expect(closing(PROMISE, [words], ['Payment Due Date 02/01/2026'])).toBe('1/2026');
+  });
+
+  it('a label above its date', () => {
+    expect(closing(PROMISE, ['Payment Due Date', 'Statement Closing Date'], ['02/01/2026', '01/04/2026'])).toBe('1/2026');
+  });
+
+  it('the next closing date is another cycle', () => {
+    expect(closing(['Next Closing Date 02/04/26'], ['Closing Date 01/04/26'])).toBe('1/2026');
+  });
+
+  it('a payment-due date serves when no label names the cycle, and the latest date when nothing is labelled', () => {
+    expect(closing(PROMISE, ['Payment Due Date 02/01/2026'])).toBe('2/2026');
+    expect(closing(['Printed 01/04/2026'], ['Mailed 01/09/2026'])).toBe('1/2026');
+  });
+
+  it('with no readable year, the month and year of the clock', () => {
+    expect(closing(['Closing Date 01/04'], ['Your rate never ends'])).toBe('6/2027');
   });
 });
 
