@@ -1,5 +1,5 @@
 import type { PdfTextItem, ParsedTransaction } from '../types';
-import { cleanMerchant, parseAmount, printed, readLines, type Line, type Word } from '../layout';
+import { cleanMerchant, parseAmount, printed, readLines, wordedDate, type Line, type StatementPeriod, type Word } from '../layout';
 import {
   columnsFrom, headsATable, isCreditColumn, isCreditTitle, isPageMark, isSummary, isTitle, namesColumns, namesCurrency, splitsMoney,
   statesRate, type Cell, type Columns,
@@ -10,6 +10,13 @@ export interface RowShapeConfig {
   dateRe: RegExp;
   /** Convert a successful `dateRe` match to a YYYY-MM-DD string (or null). */
   toIso: (m: RegExpExecArray) => string | null;
+  monthNames?: StatementPeriod;
+}
+
+interface PrintedDate {
+  iso: string;
+  words: number;
+  worded: boolean;
 }
 
 interface Money {
@@ -22,13 +29,13 @@ interface Money {
 
 interface Read {
   line: Line;
-  date: string | null;
+  date: PrintedDate | null;
   money: Money | null;
   between: Word[];
 }
 
 interface Row extends Read {
-  date: string;
+  date: PrintedDate;
   money: Money;
   description: Word[];
   above: Line[];
@@ -45,10 +52,14 @@ type Part = { line: Line } & (
 
 const IN_A_YEAR = /-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
 
-function dateAt(words: Word[], { dateRe, toIso }: RowShapeConfig): string | null {
-  const match = words.length > 0 ? dateRe.exec(words[0].text) : null;
-  const iso = match && toIso(match);
-  return iso && IN_A_YEAR.test(iso) ? iso : null;
+function dateAt(words: Word[], { dateRe, toIso, monthNames }: RowShapeConfig): PrintedDate | null {
+  for (let count = Math.min(3, words.length); count > 0; count--) {
+    const text = printed(words.slice(0, count));
+    const match = dateRe.exec(text);
+    const iso = match ? toIso(match) : monthNames ? wordedDate(text, monthNames) : null;
+    if (iso && IN_A_YEAR.test(iso)) return { iso, words: count, worded: !match };
+  }
+  return null;
 }
 
 function standTogether(words: Word[], size: number): boolean {
@@ -89,7 +100,7 @@ function moneyOn(words: Word[], size: number): Money | null {
 function readLine(line: Line, config: RowShapeConfig): Read {
   const date = dateAt(line.words, config);
   const money = moneyOn(line.words, line.size);
-  return { line, date, money, between: line.words.slice(date ? 1 : 0, money?.from) };
+  return { line, date, money, between: line.words.slice(date?.words ?? 0, money?.from) };
 }
 
 const near = (a: number, b: number, within = 2) => Math.abs(a - b) <= within;
@@ -117,9 +128,9 @@ function linesUp({ line, money }: Read, column: AmountColumn | null): boolean {
 
 const daysApart = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000;
 
-function hasSecondDate({ date, between }: Read, config: RowShapeConfig): boolean {
+function secondDate({ date, between }: Read, config: RowShapeConfig): PrintedDate | null {
   const second = date && dateAt(between, config);
-  return second !== null && daysApart(date!, second) <= 45;
+  return second && second.worded === date.worded && daysApart(date.iso, second.iso) <= 45 ? second : null;
 }
 
 const NUMBER_COLUMN = /^(?:ref(?:erence)?\.?|acc(?:oun)?t\.?)$/i;
@@ -148,7 +159,7 @@ const LEADS_TO_AMOUNT = /^(?:of|to|is|are|was|were|be|over|under|than|least|by|f
 
 function isRow(read: Read, description: Word[], column: AmountColumn | null, config: RowShapeConfig): boolean {
   const { date, money, between } = read;
-  if (!date || !money || money.from === 0) return false;
+  if (!date || !money || money.from < date.words) return false;
   const lined = linesUp(read, column);
   if (description.length === 0) return money.alone && (lined || !column);
   if (description.some(isAmount) && description.every((w) => isAmount(w) || isDay(w))) return false;
@@ -159,10 +170,10 @@ function isRow(read: Read, description: Word[], column: AmountColumn | null, con
 
 const closeTo = (a: Line, b: Line, lines = 1.5) => a.page === b.page && Math.abs(a.y - b.y) <= a.size * 1.2 * lines;
 
-function fitsDescription(line: Line, { line: own, money, description, inColumns }: Row): boolean {
+function fitsDescription(line: Line, { line: own, date, money, description, inColumns }: Row): boolean {
   const { x } = line.words[0];
   if (line.size > own.size * 1.1 || line.words[line.words.length - 1].end > Math.max(...money.rights) + own.size) return false;
-  if (description.length === 0) return x >= own.words[0].end - own.size / 2;
+  if (description.length === 0) return x >= own.words[date.words - 1].end - own.size / 2;
   return description.some((word, i) => {
     if (i > 0 && !word.opensPiece) return false;
     return x <= word.x + own.size * 1.5 && x >= (word.opensPiece && inColumns ? word.x - own.size / 2 : own.words[0].x + own.size);
@@ -171,7 +182,7 @@ function fitsDescription(line: Line, { line: own, money, description, inColumns 
 
 function partsOf(reads: Read[], column: AmountColumn | null, config: RowShapeConfig): Part[] {
   const dated = reads.filter((r) => r.date && r.money);
-  const twoDates = dated.filter((r) => hasSecondDate(r, config)).length * 2 >= dated.length;
+  const twoDates = dated.filter((r) => secondDate(r, config)).length * 2 >= dated.length;
   const parts: Part[] = [];
   let heading: Columns | null = null;
   let columns: Columns | null = null;
@@ -183,7 +194,8 @@ function partsOf(reads: Read[], column: AmountColumn | null, config: RowShapeCon
     if (date && money && heading && splitsMoney(heading)) columns = heading;
     const ownAmount = linesUp(read, column) || (!date && money?.alone);
     const goesOn = open !== null && closeTo(open.last, line) && fitsDescription(line, open.row) && !ownAmount;
-    const posted = hasSecondDate(read, config) && (twoDates || between[0].closesPiece) ? 1 : 0;
+    const second = secondDate(read, config)?.words ?? 0;
+    const posted = twoDates || between[second - 1]?.closesPiece ? second : 0;
     const description = withoutNumbers(between.slice(posted), columns, column !== null, line.size);
     if (!goesOn && date && money && isRow(read, description, column, config)) {
       const row: Row = {
@@ -358,6 +370,6 @@ export function extractRowsByShape(
     const merchantRaw = whole(row.between);
     if (!merchantRaw) return [];
     const merchant = cleanMerchant(whole(row.description) || merchantRaw);
-    return [{ date: row.date, merchantRaw, merchant, amount: signed(row, creditsCarrySigns) }];
+    return [{ date: row.date.iso, merchantRaw, merchant, amount: signed(row, creditsCarrySigns) }];
   });
 }

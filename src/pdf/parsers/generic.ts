@@ -19,6 +19,7 @@ export function genericShape(items: PdfTextItem[]): RowShapeConfig {
         : resolveTransactionYear(Number(m[1]), period);
       return `${yr}-${mm}-${dd}`;
     },
+    monthNames: period,
   };
 }
 

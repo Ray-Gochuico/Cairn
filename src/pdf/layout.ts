@@ -225,3 +225,13 @@ export function resolveTransactionYear(
     ? period.closingYear
     : period.closingYear - 1;
 }
+
+const WORDED_DATE = new RegExp(`^(${MONTH_NAME}) (\\d{1,2})(?:,? (\\d{4}))?$`, 'i');
+
+export function wordedDate(text: string, period: StatementPeriod): string | null {
+  const m = WORDED_DATE.exec(text);
+  if (!m || (m[3] && Math.abs(Number(m[3]) - period.closingYear) > 1)) return null;
+  const month = monthOf(m[1]);
+  const year = m[3] ?? resolveTransactionYear(month, period);
+  return `${year}-${String(month).padStart(2, '0')}-${m[2].padStart(2, '0')}`;
+}

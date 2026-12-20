@@ -1,6 +1,7 @@
 import {
-  BANKS, FOREIGN_ROW, NEW_YEAR, PLAIN, RIVAL_ROW, ROWS, WRAPPED_ROWS, byDate, twoMonthsLater,
-  type BankName, type CreditForm, type StatementRow, type Style,
+  AUTUMN, BANKS, CREDIT_FORMS, CYCLE_FORMS, DATE_FORMS, FOREIGN_ROW, NEW_YEAR, PLAIN, RIVAL_ROW, ROWS, WRAPPED_ROWS,
+  byDate, row, twoMonthsLater,
+  type BankName, type CreditForm, type CycleForm, type DateForm, type StatementRow, type Style,
 } from './made-up-statements';
 
 export interface Layout {
@@ -224,6 +225,36 @@ const centred: Layout[] = [
   { name: 'boa: every description stands 4 points above its date', rows: IN_ORDER, style: style('boa', { shift: -4, dates: 2 }) },
 ];
 
+const MONTH_FORMS: [BankName, DateForm, Partial<Style>][] = [
+  ['capitalOne', 'Mon D', { dates: 2 }], ['capitalOne', 'Mon D', { gap: 4 }], ['capitalOne', 'Mon D, YYYY', {}],
+  ['lakeshore', 'Mon D', {}], ['lakeshore', 'MON DD', { dates: 2, dateGap: 4, gap: 4 }], ['lakeshore', 'Mon. D', {}],
+  ['lakeshore', 'Month D', { gap: 4 }], ['lakeshore', 'Month D', { drawn: 'line by line' }], ['amex', 'Month D', {}],
+];
+const months: Layout[] = MONTH_FORMS.map(([bank, dateForm, more], i) => ({
+  name: `${bank}: dates printed as ${dateForm} (${i + 1})`,
+  rows: byDate([...ROWS, row('2025-10-25', '2025-10-27', 'MAY 5 CANTINA', 'MAY 5 CANTINA', 33.4)]),
+  style: style(bank, { dateForm, ...more }),
+}));
+
+const EVERYTHING = [...WRAPPED_ROWS, FOREIGN_ROW, RIVAL_ROW];
+const asPrinted: Layout[] = ([
+  ['chase', { titles: 'margin', totals: 'description' }],
+  ['amex', { titles: 'margin' }],
+  ['citi', { dates: 2, titles: 'margin', dateGap: 5 }],
+  ['discover', { titles: 'margin', totals: 'margin' }],
+  ['capitalOne', { dateForm: 'Mon D', dates: 2, titles: 'margin', totals: 'margin', credit: 'minus and a space', foreign: 'three lines' }],
+  ['boa', { dateForm: 'MM/DD', dates: 2, numbers: 'after', titles: 'margin', totals: 'margin' }],
+  ['wellsFargo', { dateForm: 'MM/DD', dates: 2, numbers: 'before', credit: 'column', titles: 'margin', totals: 'margin' }],
+  ['lakeshore', { dates: 2, numbers: 'before', credit: 'CR joined', titles: 'margin', dollar: true }],
+] as [BankName, Partial<Style>][]).map(([bank, more]) => ({
+  name: `${bank}: a whole statement as the bank prints it, from December to January`,
+  rows: twoMonthsLater(EVERYTHING),
+  style: style(bank, {
+    cycle: NEW_YEAR, rowsPerPage: 7, footer: 'at the foot', promotion: true, balanceLine: true, coupon: true, notice: NOTICES,
+    legend: ['An amount followed by a minus sign (-) is a credit or a credit balance.'], ...more,
+  }),
+}));
+
 export const LAYOUTS: Layout[] = [
   ...close, ...oneRun, ...ground,
   ...credits, ...columns, ...sections,
@@ -232,4 +263,54 @@ export const LAYOUTS: Layout[] = [
   ...issuers,
   ...years,
   ...centred,
+  ...months, ...asPrinted,
 ];
+
+export function randomFrom(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
+export function mixedLayout(seed: number): Pick<Layout, 'name' | 'rows' | 'style'> {
+  const random = randomFrom(seed);
+  const one = <T>(options: readonly T[]): T => options[Math.floor(random() * options.length)];
+  const often = (share: number) => random() < share;
+
+  const bank = one(NAMES);
+  const drawn = one(['cell by cell', 'cell by cell', 'column by column', 'line by line'] as const);
+  const asText = drawn === 'line by line';
+  const credit = one(CREDIT_FORMS.filter((c) => !(asText && (c === 'column' || c === 'minus by itself'))));
+  const titles = credit === 'section' ? one(['margin', 'description'] as const) : one(['margin', 'description', 'none'] as const);
+  const numbers = one(['none', 'none', 'before', 'after'] as const);
+  const wrap = asText ? 'below' : one(['below', 'below', 'centred'] as const);
+  const shift = wrap === 'below' && !asText && often(0.15) ? one([4, -4]) : 0;
+  const amountGap = !asText && numbers === 'none' && credit !== 'column' && credit !== 'minus by itself' && often(0.25) ? one([2, 3, 5]) : null;
+  const mixed = style(bank, {
+    size: one([7, 8, 9, 10]), titleSize: one([9, 10, 12]), cycle: one([AUTUMN, NEW_YEAR]),
+    cycleForm: one(Object.keys(CYCLE_FORMS) as CycleForm[]), promotion: often(0.5),
+    dateForm: one(Object.keys(DATE_FORMS) as DateForm[]), dates: one([1, 2] as const), dateGap: one([2, 4, 8, 12]), gap: one([2, 3, 4, 8, 14]),
+    numbers, credit, creditTitle: credit === 'section' ? one([null, ...SECTIONS]) : null,
+    chargeTitle: titles === 'margin' && often(0.3) ? one(['EVERYDAY SPENDING', 'Gas Stations']) : null,
+    columnNames: one([['Credits', 'Charges'], ['Payments', 'Purchases'], ['Payments and Credits', 'Debits']] as const),
+    headed: credit === 'column' && numbers === 'none' && often(0.3) ? 'amounts only' : 'every column',
+    align: one(['left', 'right'] as const), dollar: often(0.5), amountGap,
+    wrap, shift, indent: wrap === 'below' ? one([0, 0, 4, 8]) : 0, padding: shift === 0 ? one([0, 2, 5, 9]) : one([5, 9]),
+    rowsPerPage: one([4, 7, 40]), titles, drawn, foreign: one(['two lines', 'three lines', 'one line'] as const),
+    totals: amountGap === null ? one(['none', 'margin', 'description'] as const) : 'none',
+    balanceLine: often(0.3), coupon: often(0.3), notice: often(0.4) ? NOTICES : [],
+    legend: often(0.5) ? ['An amount followed by a minus sign (-) is a credit or a credit balance.'] : [],
+    footer: one(['none', 'at the foot', 'right below'] as const),
+  });
+
+  const wrapped = (plain: StatementRow, i: number) =>
+    wrap === 'centred' && plain.merchant === 'LA PALOMA TAQUERIA' ? WRAPPED_ROWS[i] : one([plain, WRAPPED_ROWS[i]]);
+  const rows = ROWS.map((plain, i) => ({ ...wrapped(plain, i), amount: Math.sign(plain.amount) * (1 + Math.floor(random() * one([2_000, 20_000, 300_000]))) / 100 }));
+  const all = [...rows, ...(often(0.6) ? [FOREIGN_ROW] : []), ...(often(0.6) ? [RIVAL_ROW] : [])];
+  const inOrder = titles === 'none' || often(0.5) ? byDate(all) : all;
+  return { name: `seed ${seed}`, rows: mixed.cycle === NEW_YEAR ? twoMonthsLater(inOrder) : inOrder, style: mixed };
+}
