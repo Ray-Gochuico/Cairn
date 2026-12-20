@@ -1,4 +1,4 @@
-import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { chromium, type Browser, type BrowserContext, type Frame, type Page } from '@playwright/test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createServer as createHttpServer, type Server } from 'node:http';
@@ -674,19 +674,19 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       await own.close();
       await away.close();
     });
-    const openFrames = async (): Promise<Session> => {
-      if (browser === null) throw new Error('no browser');
-      context = await browser.newContext({ viewport: VIEWPORT });
+    const openFrames = async (extra: Partial<SessionOptions> = {}, from = browser): Promise<Session> => {
+      if (from === null) throw new Error('no browser');
+      context = await from.newContext({ viewport: VIEWPORT });
       const opened = await context.newPage();
       globalPage(opened);
       const baseUrl = `http://127.0.0.1:${own.port}/`;
       await opened.goto(`${baseUrl}frames`, { waitUntil: 'load' });
       expect(opened.frames().map((frame) => frame.url())).toEqual([`${baseUrl}frames`, `${baseUrl}inner`, `http://localhost:${away.port}/away`, 'about:srcdoc', `${baseUrl}deep`]);
-      return Session.attach(opened, { baseUrl, out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000, allowNetwork: true });
+      return Session.attach(opened, { baseUrl, out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000, allowNetwork: true, ...extra });
     };
     const PAGES: Record<string, () => Promise<Session>> = {
       ...Object.fromEntries(Object.entries(BODIES).map(([state, body]) => [state, () => open(body)])),
-      'frames of every kind in it': openFrames,
+      'frames of every kind in it': () => openFrames(),
     };
     const STEPS: Array<[string, 'pass' | 'fail', string?, string[]?]> = [
       ['expect-text "Partner Car"', 'pass'],
@@ -776,6 +776,41 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         }
       }
     }
+
+    const keepBusy = async (frame: Frame): Promise<void> => {
+      await frame.evaluate(() => {
+        setTimeout(() => {
+          for (;;);
+        }, 0);
+      });
+      await new Promise((done) => setTimeout(done, 100));
+    };
+
+    it('names the frame whose marks the driver could not take out, when that frame alone does not answer', async () => {
+      const apart = await chromium.launch({ args: ['--site-per-process'] });
+      try {
+        const session = await openFrames({ answerMs: 1_000 }, apart);
+        const frame = pageNow().frames()[2];
+        await keepBusy(frame);
+        const outcome = await step(session, 'expect-text "Partner Car"');
+        expect(passed(outcome)).toMatch(/^found/);
+        expect(outcome.warnings).toEqual([`the driver could not take its marks out of the frame at ${frame.url()}, because it did not answer for 1 s; they may still be in it`]);
+      } finally {
+        await apart.close();
+      }
+    }, 60_000);
+
+    it('names the page and every frame of it when none of them answers', async () => {
+      const session = await openFrames({ answerMs: 1_000 });
+      const [inner, other, written, deep] = pageNow().frames().slice(1).map((frame) => `the frame at ${frame.url()}`);
+      passed(await step(session, 'hold-requests /nothing-asks-for-this.js'));
+      await keepBusy(pageNow().mainFrame());
+      const outcome = await step(session, 'hold-requests /nor-for-this.js');
+      expect(passed(outcome)).toMatch(/^holding every request/);
+      expect(outcome.warnings).toEqual([
+        `the driver could not take its marks out of the page, ${inner}, ${other}, ${written} and ${deep}, because they did not answer for 1 s; they may still be in them`,
+      ]);
+    }, 60_000);
   });
 
   describe('a frame with no document of its own yet', () => {
@@ -3763,6 +3798,14 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       '/crash': shell(`<main><h1>Crash</h1><button id="go">Start</button></main><script>document.getElementById('go').addEventListener('click', () => { document.getElementById('root').replaceChildren(); import('/late.js').then((m) => { document.getElementById('root').textContent = m.text; }); });</script>`),
       '/own': shell(`<main><h1>Own</h1><button id="go">Hooks</button></main><script>document.getElementById('go').addEventListener('click', () => { import('/scripts/drive/shim-hooks/marks.ts'); });</script>`),
       '/stall': shell(`<main><h1>Stall</h1><button id="go">Ask</button></main><script>document.getElementById('go').addEventListener('click', () => { fetch('/never-answered.json'); });</script>`),
+      '/page': shell('<main><h1>Page</h1><p>Words on the page</p><label>Name <input value="Ray"></label></main>'),
+      '/setup': shell(
+        `<main><h1>Setup</h1><div role="status" aria-label="Loading page">Loading</div><p id="out"></p></main><script>import('/src/pages/setup/Wizard.js').then((m) => { document.querySelector('[role=status]').remove(); document.getElementById('out').textContent = m.text; });</script>`,
+      ),
+      '/blank-boot':
+        '<!doctype html><html><body><div id="root"></div><script>import("/src/blank-boot/main.js").then((m) => { document.getElementById("root").innerHTML = "<main>" + m.text + "</main>"; });</script></body></html>',
+      '/framed': shell('<main><h1>Framed</h1><iframe src="/inside-page"></iframe></main>'),
+      '/inside-page': shell('<main><p>Words in the frame</p></main>'),
       '/workers': shell(`<main><h1>Workers</h1><p id="out"></p></main><script>
         window.startWorkers = () => {
           new Worker('/worker.js');
@@ -3775,6 +3818,8 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
     };
     const FILES: Record<string, [string, string]> = {
       '/late.js': ['text/javascript', "export const text = 'Loaded the late part';"],
+      '/src/pages/setup/Wizard.js': ['text/javascript', "export const text = 'Step one of the wizard';"],
+      '/src/blank-boot/main.js': ['text/javascript', "export const text = 'Started';"],
       '/data.json': ['application/json', '{"ok":true}'],
       '/worker.js': ['text/javascript', "fetch('/data.json?from=worker').then((r) => r.text()).then((t) => postMessage(t));"],
       '/shared.js': ['text/javascript', "onconnect = (event) => { const port = event.ports[0]; fetch('/data.json?from=shared').then((r) => r.text()).then((t) => port.postMessage('shared worker got ' + t)); };"],
@@ -3847,6 +3892,33 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         await pageNow().waitForTimeout(50);
       }
     };
+    const firstOpen = async (extra: Partial<SessionOptions> = {}): Promise<{ session: Session; server: HoldServer }> => {
+      const made = await holding(null, extra);
+      (made.session as unknown as { loaded: boolean }).loaded = false;
+      return made;
+    };
+    const within = async <T>(ms: number, work: Promise<T>): Promise<T> => {
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`still running after ${ms / 1000} s`)), ms);
+      });
+      try {
+        return await Promise.race([work, late]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const keepBusy = async (ms: number): Promise<void> => {
+      await pageNow().evaluate((length) => {
+        setTimeout(() => {
+          const end = performance.now() + length;
+          while (performance.now() < end);
+        }, 0);
+      }, ms);
+      await new Promise((done) => setTimeout(done, 100));
+    };
+    const itself = (address: string, ...texts: string[]) => `; the page's own address ${address} also holds ${texts.map((text) => `"${text}"`).join(' and ')}; the driver does not hold the page itself`;
+    const UNMARKED = 'the driver could not take its marks out of the page, because it did not answer for 1 s; they may still be in it';
 
     it('holds the module a click asks for, so the click and a snapshot show the loading screen, and release-requests lets it load; a module loaded already makes no request', async () => {
       const { session } = await holding('/');
@@ -3965,6 +4037,134 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(session.networkSummary().outside).toEqual([{ host: other.host, count: 1 }]);
       expect(passed(await step(session, 'release-requests'))).toBe('released 1 held request (/data.json?own=1); the page settled at /');
     });
+
+    it('lets the page itself load when its own address holds the text, says so where the page loads and where a hold is set, and still holds the code whose address holds it', async () => {
+      const { session } = await firstOpen();
+      expect(passed(await step(session, 'hold-requests /setup', 1))).toBe(
+        'holding every request the page makes to the dev server whose address holds "/setup", until release-requests or the end of the run',
+      );
+      expect(passed(await within(15_000, step(session, 'open /setup', 2)))).toBe(
+        `at /setup; held 1 request (/src/pages/setup/Wizard.js); the page shows its loading screen${itself('/setup', '/setup')}`,
+      );
+      expect(passed(await within(15_000, step(session, 'snapshot', 3)))).toMatch(/status "Loading page"/);
+      const reloaded = passed(await within(15_000, step(session, 'reload', 4)));
+      expect(reloaded).toMatch(/^reloaded at \/setup /);
+      expect(reloaded.endsWith(`; held 1 request (/src/pages/setup/Wizard.js); the page shows its loading screen${itself('/setup', '/setup')}`)).toBe(true);
+      expect(passed(await step(session, 'hold-requests /set', 5))).toBe(
+        `holding every request the page makes to the dev server whose address holds "/setup" or "/set", until release-requests or the end of the run; 1 request is held now (/src/pages/setup/Wizard.js)${itself('/setup', '/setup', '/set')}`,
+      );
+      expect(passed(await step(session, 'release-requests', 6))).toBe(
+        'released 1 held request (/src/pages/setup/Wizard.js); 1 held request was left behind when the page loaded again (/src/pages/setup/Wizard.js); the page settled at /setup',
+      );
+      expect(passed(await step(session, 'expect-text "Step one of the wizard"', 7))).toMatch(/^found/);
+      expect(session.holdsRecord()).toEqual({
+        texts: ['/setup', '/set'],
+        requests: [
+          { address: '/src/pages/setup/Wizard.js', heldAt: 2, end: 'left behind', endedAt: 4 },
+          { address: '/src/pages/setup/Wizard.js', heldAt: 4, end: 'released', endedAt: 6 },
+        ],
+        endedWithRun: false,
+      });
+    }, 60_000);
+
+    it('opens and reloads a page when only its own address holds the text, leaves it as it was served, and release-requests counts the page as not held', async () => {
+      const { session } = await firstOpen();
+      passed(await step(session, 'hold-requests /page'));
+      expect(passed(await within(15_000, step(session, 'open /page')))).toBe(`at /page; nothing held yet; the page shows no loading screen${itself('/page', '/page')}`);
+      expect(passed(await step(session, 'expect-text "Words on the page"'))).toMatch(/^found/);
+      const before = await pageNow().evaluate(() => document.documentElement.outerHTML);
+      expect(passed(await within(15_000, step(session, 'reload'))).endsWith(`; nothing held yet; the page shows no loading screen${itself('/page', '/page')}`)).toBe(true);
+      expect(await pageNow().evaluate(() => document.documentElement.outerHTML)).toBe(before);
+      expect(passed(await step(session, 'expect-enabled Name'))).not.toMatch(/own address/);
+      expect(failed(await step(session, 'release-requests'))).toBe(
+        'hold-requests held nothing: no request the page made had "/page" in its address, apart from the page itself (/page), which the driver never holds.',
+      );
+    }, 60_000);
+
+    it('names the driver\'s own requests and the page itself together when nothing else was asked for', async () => {
+      const { session } = await firstOpen();
+      passed(await step(session, 'hold-requests /own'));
+      passed(await step(session, 'hold-requests shim-hooks'));
+      passed(await within(15_000, step(session, 'open /own')));
+      expect(passed(await step(session, 'click Hooks'))).toBe('clicked button "Hooks" in the main area; nothing held yet; the page shows no loading screen');
+      expect(failed(await step(session, 'release-requests'))).toBe(
+        'hold-requests held nothing: no request the page made had "/own" or "shim-hooks" in its address, apart from the driver\'s own (/scripts/drive/shim-hooks/marks.ts) and the page itself (/own), which the driver never holds.',
+      );
+    }, 60_000);
+
+    it('says whose address it is on an open that fails too', async () => {
+      const { session } = await firstOpen();
+      passed(await step(session, 'hold-requests blank-boot'));
+      expect(failed(await within(15_000, step(session, 'open /blank-boot')))).toBe(
+        'The page did not settle: it still shows the loading skeleton, or the app did not start (at /blank-boot). 1 request is held (/src/blank-boot/main.js). The page\'s own address /blank-boot also holds "blank-boot"; the driver does not hold the page itself.',
+      );
+    }, 60_000);
+
+    it('still holds the document of a frame inside the page', async () => {
+      const { session } = await firstOpen();
+      passed(await step(session, 'hold-requests /inside-page'));
+      expect(passed(await within(15_000, step(session, 'open /framed')))).toBe('at /framed; held 1 request (/inside-page); the page shows no loading screen');
+      expect(passed(await step(session, 'release-requests'))).toBe('released 1 held request (/inside-page); the page settled at /framed');
+      await until(() => pageNow().frames()[1]?.url().endsWith('/inside-page') === true);
+    }, 60_000);
+
+    it('ends a step whose page never arrives, and its failure evidence, and says the marks could not be taken out', async () => {
+      const { session } = await firstOpen({ bootMs: 2_000, answerMs: 1_000 });
+      const outcome = await within(15_000, step(session, 'open /never-answered.html', 3));
+      expect(failed(outcome)).toMatch(/Timeout 2000ms exceeded/);
+      expect(outcome.warnings).toEqual([UNMARKED]);
+      expect(await within(15_000, session.failureEvidence(3))).toEqual({
+        at: 'blank',
+        where: 'the page',
+        excerpt: ['(the page did not answer, so it could not be read)'],
+        screenshot: null,
+        snapshotFile: null,
+        outlined: null,
+      });
+    }, 60_000);
+
+    it('waits for a page whose script goes on only as long as its limit, before a step under a hold and after it, and warns', async () => {
+      const { session } = await holding('/', { answerMs: 1_000 });
+      passed(await step(session, 'hold-requests /late.js'));
+      await keepBusy(20_000);
+      const outcome = await within(8_000, step(session, 'hold-requests /data.json'));
+      expect(passed(outcome)).toMatch(/^holding every request/);
+      expect(outcome.warnings).toEqual([UNMARKED]);
+    }, 60_000);
+
+    it('ends a hold on a page that does not answer, so the run can end and write its record', async () => {
+      const { session } = await holding('/', { answerMs: 1_000 });
+      passed(await step(session, 'hold-requests /late.js'));
+      await keepBusy(20_000);
+      expect(await within(8_000, session.endHolds())).toEqual({ texts: ['/late.js'], released: [] });
+    }, 60_000);
+
+    it('takes no failure picture of a page that stopped answering after the step failed, and gives the warning with the evidence', async () => {
+      const { session } = await holding('/page', { answerMs: 1_000 });
+      const outcome = await step(session, 'expect-no-text "Words on the page"', 4);
+      failed(outcome);
+      expect(outcome.warnings).toBeUndefined();
+      await keepBusy(20_000);
+      expect(await within(8_000, session.failureEvidence(4))).toEqual({
+        at: '/page',
+        where: 'the page',
+        excerpt: ['(the page did not answer, so it could not be read)'],
+        screenshot: null,
+        snapshotFile: null,
+        outlined: null,
+        warnings: [UNMARKED],
+      });
+    }, 60_000);
+
+    it('leaves every field as it was after a screenshot of a page that answers only once the limit is past', async () => {
+      const { session } = await holding('/page', { answerMs: 1_000 });
+      const before = await pageNow().evaluate(() => document.documentElement.outerHTML);
+      await keepBusy(2_500);
+      const outcome = await within(20_000, step(session, 'screenshot late.png'));
+      expect(passed(outcome)).toMatch(/late\.png/);
+      expect(outcome.warnings).toBeUndefined();
+      expect(await pageNow().evaluate(() => document.documentElement.outerHTML)).toBe(before);
+    }, 60_000);
 
     it('lets every held request go when the run ends with a hold on, and the record lists each held address', async () => {
       const { session } = await holding('/');

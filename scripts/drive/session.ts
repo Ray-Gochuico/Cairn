@@ -75,6 +75,7 @@ import { DRIVE_TREE, invocationDir, shown } from './tree';
 
 export const EXPECT_TIMEOUT_MS = 5_000;
 export const BOOT_TIMEOUT_MS = 90_000;
+export const ANSWER_TIMEOUT_MS = 5_000;
 export const DEFAULT_VIEWPORT = { width: 1280, height: 800 } as const;
 export const MAX_SHOT_HEIGHT = 16_000;
 export const MAX_DROP_BYTES = 25 * 1024 * 1024;
@@ -99,6 +100,7 @@ export interface SessionOptions {
   timeoutMs: number;
   expectMs?: number;
   bootMs?: number;
+  answerMs?: number;
   maxDropBytes?: number;
   allowNetwork?: boolean;
 }
@@ -124,6 +126,7 @@ export interface FailureEvidence {
   snapshotFile: string | null;
   outlined: string | null;
   scrolledForShot?: boolean;
+  warnings?: string[];
 }
 
 export function failureShotNote(evidence: { outlined: string | null; scrolledForShot?: boolean }): string {
@@ -139,6 +142,7 @@ const fail = (problem: string, next: string, files?: string[], details?: string[
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 const quote = (text: string) => `"${text}"`;
+const allOf = (names: readonly string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
 const seconds = (ms: number) => `${Math.round(ms / 100) / 10} s`;
 const grouped = (n: number) => n.toLocaleString('en-US');
 
@@ -221,6 +225,20 @@ function rootText(): string | null {
 }
 
 class PageNotSettled extends Error {}
+
+const NO_ANSWER: unique symbol = Symbol('no answer');
+
+async function answered<T>(ask: Promise<T>, ms: number): Promise<T | typeof NO_ANSWER> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<typeof NO_ANSWER>((resolve) => {
+    timer = setTimeout(() => resolve(NO_ANSWER), ms);
+  });
+  try {
+    return await Promise.race([ask, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const OWN_REQUESTS = '/scripts/drive/shim-hooks/';
 
@@ -526,6 +544,8 @@ export class Session {
   private readonly heldLog: HeldRequest[] = [];
   private holdStart = 0;
   private ownMatched: string[] = [];
+  private pageMatched: string[] = [];
+  private pageMatchedNow: string[] = [];
   private holdRoute: { matcher: (url: URL) => boolean; handler: (route: Route) => Promise<void> } | null = null;
   private endedWithRun = false;
   private stepIndex = 0;
@@ -566,19 +586,24 @@ export class Session {
     return this.options.bootMs ?? BOOT_TIMEOUT_MS;
   }
 
+  private get answerMs(): number {
+    return this.options.answerMs ?? ANSWER_TIMEOUT_MS;
+  }
+
+  private loadsThePage(request: Request): boolean {
+    if (!request.isNavigationRequest()) return false;
+    try {
+      return request.frame() === this.p.mainFrame();
+    } catch {
+      return false;
+    }
+  }
+
   private listen(page: Page): void {
     const origin = new URL(this.options.baseUrl).origin;
     page.on('request', (request) => {
       if (new URL(request.url()).origin === origin) this.inflight.add(request);
-      if (request.isNavigationRequest() && this.held.size > 0) {
-        let main = false;
-        try {
-          main = request.frame() === page.mainFrame();
-        } catch {
-          main = false;
-        }
-        if (main) this.leaveHeld(request);
-      }
+      if (this.held.size > 0 && this.loadsThePage(request)) this.leaveHeld();
     });
     page.on('requestfinished', (request) => this.inflight.delete(request));
     page.on('requestfailed', (request) => {
@@ -789,8 +814,21 @@ export class Session {
     return [...this.held.values()].map((item) => item.entry.address);
   }
 
+  private pageItself(addresses: readonly string[]): string | null {
+    const parts = addresses.flatMap((address) => {
+      const texts = this.holds.filter((text) => address.includes(text));
+      return texts.length === 0 ? [] : [`the page's own address ${address} also holds ${texts.map(quote).join(' and ')}`];
+    });
+    return parts.length === 0 ? null : `${parts.join('; ')}; the driver does not hold the page itself`;
+  }
+
   private async holdNote(): Promise<string> {
     if (this.holds.length === 0) return '';
+    const itself = this.pageItself(this.pageMatchedNow);
+    return `${await this.heldNote()}${itself === null ? '' : `; ${itself}`}`;
+  }
+
+  private async heldNote(): Promise<string> {
     const now = this.heldNow();
     const heldText = now.length > 0 ? `held ${plural(now.length, 'request')} (${now.join(', ')})` : this.heldLog.length > this.holdStart ? 'nothing held now' : 'nothing held yet';
     const root = await this.p.evaluate(appRootState).catch(() => 'missing' as const);
@@ -803,13 +841,14 @@ export class Session {
 
   private heldSentence(): string {
     const now = this.heldNow();
-    if (now.length > 0) return ` ${plural(now.length, 'request')} ${now.length === 1 ? 'is' : 'are'} held (${now.join(', ')}).`;
-    return this.heldLog.length > this.holdStart ? ' A hold is on, but nothing is held now.' : ' A hold is on, but nothing is held yet.';
+    const itself = this.pageItself(this.pageMatchedNow);
+    const page = itself === null ? '' : ` ${itself[0].toUpperCase()}${itself.slice(1)}.`;
+    if (now.length > 0) return ` ${plural(now.length, 'request')} ${now.length === 1 ? 'is' : 'are'} held (${now.join(', ')}).${page}`;
+    return `${this.heldLog.length > this.holdStart ? ' A hold is on, but nothing is held now.' : ' A hold is on, but nothing is held yet.'}${page}`;
   }
 
-  private leaveHeld(navigation: Request): void {
+  private leaveHeld(): void {
     for (const [request, item] of [...this.held]) {
-      if (request === navigation) continue;
       this.held.delete(request);
       item.entry.end = 'left behind';
       item.entry.endedAt = this.stepIndex;
@@ -826,6 +865,11 @@ export class Session {
     }
     if (url.pathname === DEV_STAMP_PATH || url.pathname.startsWith(OWN_REQUESTS)) {
       if (!this.ownMatched.includes(address)) this.ownMatched.push(address);
+      await route.fallback().catch(() => undefined);
+      return;
+    }
+    if (this.loadsThePage(request)) {
+      for (const list of [this.pageMatched, this.pageMatchedNow]) if (!list.includes(address)) list.push(address);
       await route.fallback().catch(() => undefined);
       return;
     }
@@ -848,15 +892,17 @@ export class Session {
   private async unhold(): Promise<void> {
     this.holds = [];
     this.ownMatched = [];
+    this.pageMatched = [];
     const hold = this.holdRoute;
     this.holdRoute = null;
-    if (hold !== null && this.page !== null) await this.page.context().unroute(hold.matcher, hold.handler).catch(() => undefined);
+    if (hold !== null && this.page !== null) await answered(this.page.context().unroute(hold.matcher, hold.handler).catch(() => undefined), this.answerMs);
   }
 
   private async holdRequests(text: string): Promise<StepOutcome> {
     if (this.holds.length === 0) {
       this.holdStart = this.heldLog.length;
       this.ownMatched = [];
+      this.pageMatched = [];
     }
     if (!this.holds.includes(text)) this.holds.push(text);
     if (!this.holdTexts.includes(text)) this.holdTexts.push(text);
@@ -868,7 +914,11 @@ export class Session {
     }
     const now = this.heldNow();
     const already = now.length > 0 ? `; ${plural(now.length, 'request')} ${now.length === 1 ? 'is' : 'are'} held now (${now.join(', ')})` : '';
-    return pass(`holding every request the page makes to the dev server whose address holds ${this.holds.map(quote).join(' or ')}, until release-requests or the end of the run${already}`);
+    const here = new URL(this.p.url());
+    const itself = this.pageItself(here.origin === new URL(this.options.baseUrl).origin ? [`${here.pathname}${here.search}`] : []);
+    return pass(
+      `holding every request the page makes to the dev server whose address holds ${this.holds.map(quote).join(' or ')}, until release-requests or the end of the run${already}${itself === null ? '' : `; ${itself}`}`,
+    );
   }
 
   private async releaseRequests(): Promise<StepOutcome> {
@@ -880,13 +930,15 @@ export class Session {
     }
     const texts = this.holds;
     const own = this.ownMatched;
+    const itself = this.pageMatched;
     const released = await this.letHeldGo('released');
     await this.unhold();
     const period = this.heldLog.slice(this.holdStart);
     if (period.length === 0) {
-      const ownNote = own.length > 0 ? `, apart from the driver's own (${own.join(', ')}), which it never holds` : '';
+      const apart = [...(own.length > 0 ? [`the driver's own (${own.join(', ')})`] : []), ...(itself.length > 0 ? [`the page itself (${itself.join(', ')})`] : [])];
+      const apartNote = apart.length > 0 ? `, apart from ${apart.join(' and ')}, which ${itself.length > 0 ? 'the driver' : 'it'} never holds` : '';
       return fail(
-        `hold-requests held nothing: no request the page made had ${texts.map(quote).join(' or ')} in its address${ownNote}.`,
+        `hold-requests held nothing: no request the page made had ${texts.map(quote).join(' or ')} in its address${apartNote}.`,
         'Hold a request before the step that makes it: a module the page has loaded already is not asked for again. Give part of the address as the dev server has it, such as /src/pages/setup/SetupWizard.tsx.',
       );
     }
@@ -970,7 +1022,8 @@ export class Session {
       await this.letGo(this.kept);
       this.kept = null;
       this.stepIndex = index;
-      this.textBefore = this.holds.length > 0 && this.page !== null ? await this.page.evaluate(rootText).catch(() => null) : null;
+      this.pageMatchedNow = [];
+      this.textBefore = this.holds.length > 0 && this.page !== null ? await this.wordsNow(this.page) : null;
     }
     this.focus = null;
     this.words = null;
@@ -979,7 +1032,6 @@ export class Session {
     try {
       outcome = await this.runOnce(step, index, fileBase);
       if (top && !outcome.ok && this.holds.length > 0) outcome = { ...outcome, problem: `${outcome.problem}${this.heldSentence()}` };
-      return top && this.warnings.length > 0 ? { ...outcome, warnings: [...this.warnings] } : outcome;
     } finally {
       this.depth -= 1;
       if (top) {
@@ -987,16 +1039,38 @@ export class Session {
         await this.unmark();
       }
     }
+    return top && this.warnings.length > 0 ? { ...outcome, warnings: [...this.warnings] } : outcome;
   }
 
-  private framesWithDocument(): Frame[] {
+  private async wordsNow(page: Page): Promise<string | null> {
+    const words = await answered(page.evaluate(rootText).catch(() => null), this.answerMs);
+    return words === NO_ANSWER ? null : words;
+  }
+
+  private framesWithDocument(): Array<{ frame: Frame; name: string }> {
     const top = this.p.mainFrame();
-    return this.p.frames().filter((frame) => frame === top || frame.url() !== '');
+    return this.p
+      .frames()
+      .filter((frame) => frame === top || frame.url() !== '')
+      .map((frame) => ({ frame, name: frame === top ? 'the page' : `the frame at ${frame.url()}` }));
   }
 
   private async unmark(): Promise<void> {
     if (this.page === null) return;
-    await Promise.all(this.framesWithDocument().map((frame) => frame.evaluate(clearMarks, MARKS).catch(() => undefined)));
+    const silent = await Promise.all(
+      this.framesWithDocument().map(async ({ frame, name }) => {
+        const cleared = await answered(frame.evaluate(clearMarks, MARKS).catch(() => undefined), this.answerMs);
+        return cleared === NO_ANSWER ? [name] : [];
+      }),
+    );
+    this.warnOfMarks(silent.flat());
+  }
+
+  private warnOfMarks(silent: readonly string[]): void {
+    if (silent.length === 0) return;
+    const [it, inIt] = silent.length === 1 ? ['it', 'it'] : ['they', 'them'];
+    const said = `the driver could not take its marks out of ${allOf(silent)}, because ${it} did not answer for ${seconds(this.answerMs)}; they may still be in ${inIt}`;
+    if (!this.warnings.includes(said)) this.warnings.push(said);
   }
 
   private async keepForEvidence(): Promise<Kept> {
@@ -1005,8 +1079,8 @@ export class Session {
     this.words = null;
     this.focus = null;
     if (words !== null) {
-      const el = await this.p.$(`[${FOUND_ATTR}~="${words.index}"]`).catch(() => null);
-      return { words: { el, label: words.label, broughtToMiddle: words.broughtToMiddle }, focus: null };
+      const el = await answered(this.p.$(`[${FOUND_ATTR}~="${words.index}"]`).catch(() => null), this.answerMs);
+      return { words: { el: el === NO_ANSWER ? null : el, label: words.label, broughtToMiddle: words.broughtToMiddle }, focus: null };
     }
     if (focus === null) return { words: null, focus: null };
     const el = await focus.locator.elementHandle({ timeout: 1000 }).catch(() => null);
@@ -1019,16 +1093,22 @@ export class Session {
   }
 
   private async shoot(options: { path: string; type?: 'png' | 'jpeg'; fullPage?: boolean }): Promise<void> {
-    const inFrames = await Promise.all(this.framesWithDocument().map((frame) => frame.evaluateHandle(fieldStyles).catch(() => null)));
+    const inFrames = this.framesWithDocument().map(({ frame, name }) => ({ name, reading: frame.evaluateHandle(fieldStyles).catch(() => null) }));
+    await Promise.all(inFrames.map(({ reading }) => answered(reading, this.answerMs)));
     try {
       await this.p.screenshot(options);
     } finally {
-      await Promise.all(
-        inFrames.map(async (fields) => {
-          await fields?.evaluate(restoreFieldStyles).catch(() => undefined);
-          await fields?.dispose().catch(() => undefined);
+      const silent = await Promise.all(
+        inFrames.map(async ({ name, reading }) => {
+          const fields = await answered(reading, this.answerMs);
+          if (fields === NO_ANSWER) return [name];
+          if (fields === null) return [];
+          const restored = await answered(fields.evaluate(restoreFieldStyles).catch(() => undefined), this.answerMs);
+          await fields.dispose().catch(() => undefined);
+          return restored === NO_ANSWER ? [name] : [];
         }),
       );
+      this.warnOfMarks(silent.flat());
     }
   }
 
@@ -2425,20 +2505,22 @@ export class Session {
   }
 
   private async outlineWords(words: { el: ElementHandle<Element>; label: string; broughtToMiddle: boolean }): Promise<{ label: string; scrolled: boolean } | null> {
-    const shot = await words.el.evaluate(wordsIntoView, { key: KEPT_KEY, broughtToMiddle: words.broughtToMiddle }).catch(() => null);
-    if (shot === null || shot.box.width <= 0 || shot.box.height <= 0) return null;
-    await this.p.evaluate(drawOutline, { box: shot.box, attr: OUTLINE_ATTR });
-    return { label: words.label, scrolled: shot.scrolled };
+    const shot = await answered(words.el.evaluate(wordsIntoView, { key: KEPT_KEY, broughtToMiddle: words.broughtToMiddle }).catch(() => null), this.answerMs);
+    if (shot === NO_ANSWER || shot === null || shot.box.width <= 0 || shot.box.height <= 0) return null;
+    return (await this.outlineDrawn(shot.box)) ? { label: words.label, scrolled: shot.scrolled } : null;
+  }
+
+  private async outlineDrawn(box: { x: number; y: number; width: number; height: number }): Promise<boolean> {
+    return (await answered(this.p.evaluate(drawOutline, { box, attr: OUTLINE_ATTR }).then(() => true, () => false), this.answerMs)) === true;
   }
 
   private async outlineFocus(focus: { el: ElementHandle<Element>; label: string } | null): Promise<{ label: string } | null> {
     if (focus === null) return null;
     try {
       await focus.el.scrollIntoViewIfNeeded({ timeout: 1000 });
-      const box = await focus.el.boundingBox();
-      if (box === null) return null;
-      await this.p.evaluate(drawOutline, { box, attr: OUTLINE_ATTR });
-      return { label: focus.label };
+      const box = await answered(focus.el.boundingBox(), this.answerMs);
+      if (box === NO_ANSWER || box === null) return null;
+      return (await this.outlineDrawn(box)) ? { label: focus.label } : null;
     } catch {
       return null;
     }
@@ -2447,40 +2529,49 @@ export class Session {
   async failureEvidence(index: number): Promise<FailureEvidence> {
     const kept = this.kept;
     this.kept = null;
+    const warned = this.warnings.length;
+    let evidence: FailureEvidence;
     try {
-      const at = this.safeWhere();
-      const screenshot = path.join(this.options.out, `failure-step-${pad(index)}.png`);
-      const snapshotFile = path.join(this.options.out, `failure-step-${pad(index)}.txt`);
-      let shot: string | null = null;
-      let excerpt: string[] = [];
-      let where = 'the page';
-      let savedSnapshot: string | null = null;
-      const words = kept?.words ?? null;
-      const wordsShot = words?.el != null ? await this.outlineWords({ ...words, el: words.el }) : null;
-      const outlined = words !== null ? wordsShot : await this.outlineFocus(kept?.focus ?? null);
-      try {
-        await this.shoot({ path: screenshot });
-        shot = screenshot;
-      } catch {
-        shot = null;
-      }
-      await this.p.evaluate(removeOutline, OUTLINE_ATTR).catch(() => undefined);
-      if (words?.el != null) await this.p.evaluate(wordsScrollBack, KEPT_KEY).catch(() => undefined);
-      try {
-        const snap = await this.snapshotText('focus');
-        where = snap.where;
-        const lines = snap.text.split('\n');
-        writeFileSync(snapshotFile, `${snap.text}\n`);
-        savedSnapshot = snapshotFile;
-        excerpt = lines.length > EXCERPT_LINES ? [...lines.slice(0, EXCERPT_LINES), `... ${lines.length - EXCERPT_LINES} more lines in ${shown(snapshotFile)}`] : lines;
-      } catch {
-        excerpt = ['(the page could not be read)'];
-      }
-      const measured = shot !== null && wordsShot !== null ? { scrolledForShot: wordsShot.scrolled } : {};
-      return { at, where, excerpt, screenshot: shot, snapshotFile: savedSnapshot, outlined: shot === null ? null : (outlined?.label ?? null), ...measured };
+      evidence = await this.gatherEvidence(index, kept);
     } finally {
       await this.unmark();
       await this.letGo(kept);
+    }
+    const warnings = this.warnings.slice(warned);
+    return warnings.length > 0 ? { ...evidence, warnings } : evidence;
+  }
+
+  private async gatherEvidence(index: number, kept: Kept | null): Promise<FailureEvidence> {
+    const at = this.safeWhere();
+    const unread = (why: string) => ({ at, where: 'the page', excerpt: [`(the page ${why})`], snapshotFile: null });
+    if ((await answered(this.p.evaluate(appRootState).catch(() => null), this.answerMs)) === NO_ANSWER) {
+      return { ...unread('did not answer, so it could not be read'), screenshot: null, outlined: null };
+    }
+    const screenshot = path.join(this.options.out, `failure-step-${pad(index)}.png`);
+    const snapshotFile = path.join(this.options.out, `failure-step-${pad(index)}.txt`);
+    const words = kept?.words ?? null;
+    const wordsShot = words?.el != null ? await this.outlineWords({ ...words, el: words.el }) : null;
+    const outlined = words !== null ? wordsShot : await this.outlineFocus(kept?.focus ?? null);
+    let shot: string | null = null;
+    try {
+      await this.shoot({ path: screenshot });
+      shot = screenshot;
+    } catch {
+      shot = null;
+    }
+    await answered(this.p.evaluate(removeOutline, OUTLINE_ATTR).catch(() => undefined), this.answerMs);
+    if (words?.el != null) await answered(this.p.evaluate(wordsScrollBack, KEPT_KEY).catch(() => undefined), this.answerMs);
+    const measured = shot !== null && wordsShot !== null ? { scrolledForShot: wordsShot.scrolled } : {};
+    const picture = { screenshot: shot, outlined: shot === null ? null : (outlined?.label ?? null), ...measured };
+    try {
+      const snap = await answered(this.snapshotText('focus'), Math.max(this.answerMs, this.options.timeoutMs));
+      if (snap === NO_ANSWER) return { ...unread('could not be read'), ...picture };
+      const lines = snap.text.split('\n');
+      writeFileSync(snapshotFile, `${snap.text}\n`);
+      const excerpt = lines.length > EXCERPT_LINES ? [...lines.slice(0, EXCERPT_LINES), `... ${lines.length - EXCERPT_LINES} more lines in ${shown(snapshotFile)}`] : lines;
+      return { at, where: snap.where, excerpt, snapshotFile, ...picture };
+    } catch {
+      return { ...unread('could not be read'), ...picture };
     }
   }
 }

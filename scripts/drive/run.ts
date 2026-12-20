@@ -30,7 +30,7 @@ import { endPlan, endText, liveLeases, readOwner, takeLease } from './leases';
 import { compareHtml, recordFiles, resultOf, type EvidenceFile, type RunRecord, type StepRecord } from './report';
 import { DriveEnvironmentError, ensureServer, forgetOwner, leaseDirFor, ownerFileFor, probe, stopByStamp, stopGroup, type ServerHandle } from './server';
 import { driveServersFor, serverFor } from './server-plan';
-import { BOOT_TIMEOUT_MS, EXPECT_TIMEOUT_MS, Session, failureShotNote, type StepOutcome } from './session';
+import { ANSWER_TIMEOUT_MS, BOOT_TIMEOUT_MS, EXPECT_TIMEOUT_MS, Session, failureShotNote, type StepOutcome } from './session';
 import { groupStepArgs, isExpectation, misspeltWordsIn, parseStep, parseStepFile, quoteArg, type Step } from './steps';
 import { DRIVE_TREE, fromInvocation, invocationDir, shown } from './tree';
 import { readTreeState, treeText } from './tree-state';
@@ -424,6 +424,7 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       timeoutMs: options.timeoutSeconds * 1000 * load.factor,
       expectMs: EXPECT_TIMEOUT_MS * load.factor,
       bootMs: BOOT_TIMEOUT_MS * load.factor,
+      answerMs: ANSWER_TIMEOUT_MS * load.factor,
       allowNetwork: options.allowNetwork,
     });
     await session.start();
@@ -449,16 +450,16 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       }
       step.files = (outcome.files ?? []).map((file) => evidenceFile(out, file));
       step.details = outcome.details ?? [];
-      step.warnings = outcome.warnings ?? [];
-      const warn = () => {
-        for (const warning of step.warnings ?? []) say(`${'warn'.padEnd(STATUS_WIDTH)} ${number}  ${warning}`);
+      step.warnings = [...(outcome.warnings ?? [])];
+      const warn = (warnings: readonly string[] = []) => {
+        for (const warning of warnings) say(`${'warn'.padEnd(STATUS_WIDTH)} ${number}  ${warning}`);
       };
       if (outcome.ok) {
         passedCount += 1;
         step.result = 'passed';
         step.summary = outcome.summary;
         say(`${'ok'.padEnd(STATUS_WIDTH)} ${number}  ${short(item.line)}  ->  ${outcome.summary}`);
-        warn();
+        warn(outcome.warnings);
         if (!(options.quiet && QUIET_KINDS.has(item.step.kind))) for (const line of outcome.details ?? []) detail(`| ${line}`);
         continue;
       }
@@ -466,7 +467,7 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       step.summary = outcome.problem;
       step.next = outcome.next;
       say(`${'fail'.padEnd(STATUS_WIDTH)} ${number}  ${short(item.line)}  ->  ${outcome.problem}`);
-      warn();
+      warn(outcome.warnings);
       for (const line of outcome.details ?? []) detail(`- ${line}`);
       detail(`next: ${outcome.next}`);
       if (REFUSED.test(outcome.problem) && (await probe(server)).kind === 'free') {
@@ -490,6 +491,8 @@ export async function runCommand(options: RunOptions, args: readonly string[], a
       detail(`what the page shows instead (${evidence.where} at ${evidence.at}):`);
       for (const line of evidence.excerpt) detail(`| ${line}`);
       detail(evidence.screenshot !== null ? `failure screenshot: ${shown(evidence.screenshot)}${failureShotNote(evidence)}` : 'failure screenshot: the page could not be captured');
+      step.warnings.push(...(evidence.warnings ?? []));
+      warn(evidence.warnings);
       exitCode = EXIT.failed;
       if (options.keepGoing && isExpectation(item.step)) {
         record.failedExpectations.push(item.index);
