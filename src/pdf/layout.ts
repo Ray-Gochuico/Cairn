@@ -111,29 +111,102 @@ export interface StatementPeriod {
   closingYear: number;
 }
 
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const MONTH_NAME =
+  '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?';
+const monthOf = (name: string) => MONTHS.indexOf(name.slice(0, 3).toLowerCase()) + 1;
+
+interface PrintedDay {
+  month: number;
+  day: number;
+  year: number | null;
+  worded: boolean;
+  from: number;
+  to: number;
+  words: Word[];
+  closes: PrintedDay | null;
+}
+
+const DAY = new RegExp(
+  `(^|[^\\d/])(?:(\\d{1,2})/(\\d{1,2})(?:/(\\d{4}|\\d{2}))?(?=[^\\d/]|$)|\\b(${MONTH_NAME}) (\\d{1,2})(?:,? (\\d{4}))?(?=\\D|$))`, 'gi',
+);
+const UNTIL = /^\s*(?:[-–—]|to|through|thru)\s*$/i;
+
+function wordsBetween(line: Line, from: number, to: number): Word[] {
+  let at = 0;
+  return line.words.filter((word) => {
+    const starts = at;
+    at += word.text.length + 1;
+    return starts < to && starts + word.text.length > from;
+  });
+}
+
+function daysOn(line: Line): PrintedDay[] {
+  const text = printed(line.words);
+  const days = [...text.matchAll(DAY)].map((m): PrintedDay => {
+    const [from, to] = [m.index + m[1].length, m.index + m[0].length];
+    const year = m[4] ?? m[7];
+    return {
+      month: m[5] ? monthOf(m[5]) : Number(m[2]), day: Number(m[3] ?? m[6]),
+      year: year === undefined ? null : year.length === 2 ? 2000 + Number(year) : Number(year),
+      worded: m[5] !== undefined, from, to, words: wordsBetween(line, from, to), closes: null,
+    };
+  });
+  for (let i = days.length - 2; i >= 0; i--) {
+    if (UNTIL.test(text.slice(days[i].to, days[i + 1].from))) days[i].closes = days[i + 1].closes ?? days[i + 1];
+  }
+  return days;
+}
+
+const CYCLE_LABEL =
+  /\b(next |previous |last )?(?:opening ?\/ ?closing date|open(?:ing)? to clos(?:e|ing) dates?|(?:statement )?closing date|statement date|(?:billing|statement) (?:period|cycle))\b/gi;
+const DUE_LABEL = /\b(next |previous |last )?(?:payment )?due date\b/gi;
+const NOTHING_BETWEEN = /^(?:[\s:.|–—-]|\b(?:from|for|of|is|ending|covers)\b)*$/i;
+
+function labelled(label: RegExp, lines: Line[]): PrintedDay | undefined {
+  for (const line of lines) {
+    const text = printed(line.words);
+    for (const m of text.matchAll(label)) {
+      if (m[1]) continue;
+      const to = m.index + m[0].length;
+      const name = wordsBetween(line, m.index, to);
+      const beside = daysOn(line).filter((d) => d.from >= to && NOTHING_BETWEEN.test(text.slice(to, d.from)));
+      const below = lines
+        .filter((l) => l.page === line.page && l.y > line.y && l.y - line.y <= line.size * 3)
+        .flatMap(daysOn)
+        .filter(({ words }) => words[0].opensPiece && words[0].x < name[name.length - 1].end && words[words.length - 1].end > name[0].x);
+      const closing = [...beside, ...below].map((d) => d.closes ?? d).find((d) => d.year !== null);
+      if (closing) return closing;
+    }
+  }
+  return undefined;
+}
+
+function endOfAMonth(days: PrintedDay[]): PrintedDay | undefined {
+  return days.find(({ month, day, year, closes }) => {
+    if (!closes?.year) return false;
+    const opened = Date.UTC(year ?? (month > closes.month ? closes.year - 1 : closes.year), month - 1, day);
+    const length = (Date.UTC(closes.year, closes.month - 1, closes.day) - opened) / 86_400_000;
+    return length >= 20 && length <= 45;
+  })?.closes ?? undefined;
+}
+
+const latest = (days: PrintedDay[]) =>
+  days.filter((d) => d.year !== null).sort((a, b) => b.year! * 12 + b.month - (a.year! * 12 + a.month))[0] as PrintedDay | undefined;
+
 /**
- * Infer the statement's closing month/year from the year-bearing dates on
- * page 1 (period / closing / payment-due dates — transaction rows in formats
- * like Chase's bare MM/DD have no year and are ignored). The latest such date
- * anchors the period; `resolveTransactionYear` dates each transaction
- * relative to it. Falls back to today's month/year when page 1 has no
- * year-bearing date.
+ * Infer the statement's closing month/year from its labelled dates on
+ * page 1 (opening/closing, billing or statement period), then from a range
+ * of about a month, the payment-due date, and last the latest year-bearing
+ * date; `resolveTransactionYear` dates each transaction relative to it.
+ * Falls back to today's month/year when page 1 has no year-bearing date.
  */
 export function inferStatementPeriod(items: PdfTextItem[]): StatementPeriod {
-  const text = firstPageText(items);
-  const dated = [...text.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})\b/g)].map(
-    (m) => {
-      const month = Number(m[1]);
-      const year = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
-      return { month, year };
-    },
-  );
-  if (dated.length > 0) {
-    const closing = dated.reduce((a, b) =>
-      b.year * 12 + b.month > a.year * 12 + a.month ? b : a,
-    );
-    return { closingMonth: closing.month, closingYear: closing.year };
-  }
+  const lines = readLines(items.filter((i) => i.page === 1));
+  const days = lines.flatMap(daysOn);
+  const closing = labelled(CYCLE_LABEL, lines) ?? endOfAMonth(days) ?? labelled(DUE_LABEL, lines)
+    ?? latest(days.filter((d) => !d.worded)) ?? latest(days);
+  if (closing) return { closingMonth: closing.month, closingYear: closing.year! };
   const now = new Date();
   return { closingMonth: now.getMonth() + 1, closingYear: now.getFullYear() };
 }

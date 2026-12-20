@@ -1,5 +1,6 @@
 import {
-  BANKS, FOREIGN_ROW, PLAIN, RIVAL_ROW, ROWS, WRAPPED_ROWS, byDate, type BankName, type CreditForm, type StatementRow, type Style,
+  BANKS, FOREIGN_ROW, NEW_YEAR, PLAIN, RIVAL_ROW, ROWS, WRAPPED_ROWS, byDate, twoMonthsLater,
+  type BankName, type CreditForm, type StatementRow, type Style,
 } from './made-up-statements';
 
 export interface Layout {
@@ -203,10 +204,22 @@ const issuers: Layout[] = [
   })),
 ];
 
+const YEAR_FORMS: [BankName, Partial<Style>][] = [
+  ['chase', {}], ['citi', {}], ['capitalOne', { dateForm: 'MM/DD' }], ['boa', { dateForm: 'MM/DD' }], ['wellsFargo', { dateForm: 'M/D' }],
+  ['lakeshore', {}], ['lakeshore', { cycleForm: 'worded closing date' }], ['lakeshore', { cycleForm: 'worded through' }],
+  ['lakeshore', { cycleForm: 'worded range, one year' }], ['lakeshore', { cycleForm: 'closing, next closing' }],
+  ['lakeshore', { cycleForm: 'open to close' }],
+];
+const years: Layout[] = YEAR_FORMS.map(([bank, more]) => ({
+  name: `${bank}: a cycle from December to January and a rate that ends in 2028 (${more.cycleForm ?? USUAL[bank].cycleForm})`,
+  rows: byDate(twoMonthsLater(ROWS)), style: style(bank, { cycle: NEW_YEAR, promotion: true, ...more }),
+}));
+
 export const LAYOUTS: Layout[] = [
   ...close, ...oneRun, ...ground,
   ...credits, ...columns, ...sections,
   ...pages, ...joined,
   ...numbers,
   ...issuers,
+  ...years,
 ];
