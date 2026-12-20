@@ -215,6 +215,15 @@ const years: Layout[] = YEAR_FORMS.map(([bank, more]) => ({
   rows: byDate(twoMonthsLater(ROWS)), style: style(bank, { cycle: NEW_YEAR, promotion: true, ...more }),
 }));
 
+const centred: Layout[] = [
+  ...(['lakeshore', 'discover', 'amex', 'chase'] as BankName[]).map((bank, i): Layout => ({
+    name: `${bank}: the date and the amount stand beside the middle of the description`,
+    rows: WRAPPED, style: style(bank, { wrap: 'centred', padding: [8, 4, 6, 0][i], size: [9, 8, 10, 9][i] }),
+  })),
+  { name: 'lakeshore: every description stands 4 points below its date', rows: IN_ORDER, style: style('lakeshore', { shift: 4 }) },
+  { name: 'boa: every description stands 4 points above its date', rows: IN_ORDER, style: style('boa', { shift: -4, dates: 2 }) },
+];
+
 export const LAYOUTS: Layout[] = [
   ...close, ...oneRun, ...ground,
   ...credits, ...columns, ...sections,
@@ -222,4 +231,5 @@ export const LAYOUTS: Layout[] = [
   ...numbers,
   ...issuers,
   ...years,
+  ...centred,
 ];

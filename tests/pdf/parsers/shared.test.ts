@@ -250,3 +250,20 @@ describe('the merchant is the description alone', () => {
     expect(one([100, ...NUMBERED]).merchant).toBe('CORNER STORE 54 8329 1234');
   });
 });
+
+describe('a date and an amount a little above or below their description', () => {
+  const ABOVE = row(88, '03/13', 'RAVEN BOOKS', '18.00');
+
+  it('take the lines beside them, and the row above keeps its own words', () => {
+    const items = on(1, ABOVE, [104, [100, 'BLUE KETTLE COFFEE']], [109, [50, '03/14'], [500, '6.75']], [114, [100, 'LOWER LEVEL']]);
+    expect(read(items)).toEqual([['RAVEN BOOKS', 18], ['BLUE KETTLE COFFEE LOWER LEVEL', 6.75]]);
+  });
+
+  it.each([105, 113])('take one line at %i beside a date at 109', (y) => {
+    expect(read(on(1, ABOVE, [109, [50, '03/14'], [500, '6.75']], [y, [100, 'BLUE KETTLE COFFEE']]))).toEqual([['RAVEN BOOKS', 18], ['BLUE KETTLE COFFEE', 6.75]]);
+  });
+
+  it('stay out when no line is beside them', () => {
+    expect(read(on(1, ABOVE, [130, [50, '03/14'], [500, '6.75']], [160, [100, 'BLUE KETTLE COFFEE']]))).toEqual([['RAVEN BOOKS', 18]]);
+  });
+});

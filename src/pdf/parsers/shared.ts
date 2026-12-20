@@ -31,6 +31,7 @@ interface Row extends Read {
   date: string;
   money: Money;
   description: Word[];
+  above: Line[];
   below: Line[];
   columns: Columns | null;
   inColumns: boolean;
@@ -149,18 +150,19 @@ function isRow(read: Read, description: Word[], column: AmountColumn | null, con
   const { date, money, between } = read;
   if (!date || !money || money.from === 0) return false;
   const lined = linesUp(read, column);
-  if (description.length === 0) return false;
+  if (description.length === 0) return money.alone && (lined || !column);
   if (description.some(isAmount) && description.every((w) => isAmount(w) || isDay(w))) return false;
   if (isSummary(printed(description)) || (/^(?:[-–—]|to|through)$/i.test(between[0].text) && dateAt(between.slice(1), config))) return false;
   if (money.alone && lined) return true;
   return (money.alone || lined || !column) && !LEADS_TO_AMOUNT.test(between[between.length - 1].text);
 }
 
-const closeTo = (a: Line, b: Line) => a.page === b.page && Math.abs(a.y - b.y) <= a.size * 1.2 * 1.5;
+const closeTo = (a: Line, b: Line, lines = 1.5) => a.page === b.page && Math.abs(a.y - b.y) <= a.size * 1.2 * lines;
 
 function fitsDescription(line: Line, { line: own, money, description, inColumns }: Row): boolean {
   const { x } = line.words[0];
   if (line.size > own.size * 1.1 || line.words[line.words.length - 1].end > Math.max(...money.rights) + own.size) return false;
+  if (description.length === 0) return x >= own.words[0].end - own.size / 2;
   return description.some((word, i) => {
     if (i > 0 && !word.opensPiece) return false;
     return x <= word.x + own.size * 1.5 && x >= (word.opensPiece && inColumns ? word.x - own.size / 2 : own.words[0].x + own.size);
@@ -185,7 +187,7 @@ function partsOf(reads: Read[], column: AmountColumn | null, config: RowShapeCon
     const description = withoutNumbers(between.slice(posted), columns, column !== null, line.size);
     if (!goesOn && date && money && isRow(read, description, column, config)) {
       const row: Row = {
-        line, date, money, between, description, below: [], columns,
+        line, date, money, between, description, above: [], below: [], columns,
         inColumns: column !== null, mayBeHeaded: false, underCredits: false,
       };
       parts.push({ line, kind: 'row', row });
@@ -239,7 +241,7 @@ function gapsIn(parts: Part[]): Gap[] {
 function linesOf(row: Row, lines: Line[]): number {
   let last = row.line;
   const past = lines.findIndex((line) => {
-    const its = closeTo(last, line) && fitsDescription(line, row);
+    const its = closeTo(last, line, last === row.line && row.description.length === 0 ? 1 : 1.5) && fitsDescription(line, row);
     last = line;
     return !its;
   });
@@ -254,21 +256,43 @@ function closestRows(gaps: Gap[]): number {
 }
 
 function setTighter(row: Row, its: Line[], than: number): boolean {
-  return its.every((line, i) => distance(line, its[i - 1] ?? row.line) + 1 < than);
+  const off = row.description.length === 0 && its.length > 0 ? distance(row.line, its[0]) : 0;
+  return its.every((line, i) => (i === 0 && off > 0) || off + distance(line, its[i - 1] ?? row.line) + 1 < than);
 }
 
 function shareLines(gaps: Gap[]): void {
+  const besides = gaps.map(({ above, lines, below }, i) => {
+    const [up, down] = [lines[lines.length - 1], gaps[i + 1]?.lines[0]];
+    const toUp = below && up && linesOf(below, [up]) ? distance(up, below.line) : Infinity;
+    const toDown = below && down && linesOf(below, [down]) ? distance(down, below.line) : Infinity;
+    const even = near(toUp, toDown, 1);
+    const wordless = below?.description.length === 0;
+    const before = above && up ? distance(up, lines[lines.length - 2] ?? above.line) : 0;
+    return { even, takesAbove: wordless && toUp <= toDown + 1, centred: even && (wordless || before > toUp + 1) };
+  });
+  const centred = besides.some((b) => b.centred);
   const pitch = closestRows(gaps);
-  for (const { above, lines, below } of gaps) {
-    if (!above) continue;
-    const its = lines.slice(0, linesOf(above, lines));
-    above.below.push(...its);
-    if (below) below.mayBeHeaded = !setTighter(above, its, pitch);
+  for (const [i, gap] of gaps.entries()) {
+    const { above, lines, below } = gap;
+    const down = above ? linesOf(above, lines) : 0;
+    const up = below && (besides[i].takesAbove || (centred && besides[i].even)) ? linesOf(below, [...lines].reverse()) : 0;
+    let kept = down;
+    if (above && below && down + up > lines.length) {
+      const all = [above.line, ...lines, below.line];
+      const after = (k: number) => distance(all[k], all[k + 1]);
+      const splits = Array.from({ length: down + up - lines.length + 1 }, (_, k) => lines.length - up + k);
+      const widest = splits.filter((k) => after(k) >= Math.max(...splits.map(after)) - 0.5);
+      kept = centred && widest.includes(above.above.length) ? above.above.length : widest[widest.length - 1];
+    }
+    const [its, next] = [lines.slice(0, kept), lines.slice(Math.max(kept, lines.length - up))];
+    above?.below.push(...its);
+    below?.above.push(...next);
+    if (above && below) below.mayBeHeaded = !setTighter(above, its, pitch) || !setTighter(below, [...next].reverse(), pitch);
   }
 }
 
 const linesInRows = (parts: Part[]) =>
-  new Set(parts.flatMap((p) => (p.kind === 'row' ? [p.line, ...p.row.below] : [])));
+  new Set(parts.flatMap((p) => (p.kind === 'row' ? [...p.row.above, p.line, ...p.row.below] : [])));
 
 function markCredits(parts: Part[]): void {
   const taken = linesInRows(parts);
@@ -330,7 +354,7 @@ export function extractRowsByShape(
   const creditsCarrySigns = rows.some((r) => r.underCredits && r.money.amount < 0);
 
   return rows.flatMap((row) => {
-    const whole = (words: Word[]) => printed([...words, ...row.below.flatMap((l) => l.words)]);
+    const whole = (words: Word[]) => printed([...row.above.flatMap((l) => l.words), ...words, ...row.below.flatMap((l) => l.words)]);
     const merchantRaw = whole(row.between);
     if (!merchantRaw) return [];
     const merchant = cleanMerchant(whole(row.description) || merchantRaw);
