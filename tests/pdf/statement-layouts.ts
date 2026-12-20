@@ -1,0 +1,89 @@
+import {
+  BANKS, PLAIN, ROWS, WRAPPED_ROWS, byDate, type BankName, type StatementRow, type Style,
+} from './made-up-statements';
+
+export interface Layout {
+  name: string;
+  rows: StatementRow[];
+  style: Style;
+}
+
+const USUAL: Record<BankName, Partial<Style>> = {
+  chase: { bank: 'chase', dateForm: 'MM/DD', cycleForm: 'opening/closing' },
+  amex: { bank: 'amex', dateForm: 'MM/DD/YY', cycleForm: 'closing, next closing', dollar: true },
+  citi: { bank: 'citi', dateForm: 'MM/DD', cycleForm: 'billing period', dollar: true },
+  discover: { bank: 'discover', dateForm: 'MM/DD/YY', cycleForm: 'open to close', dollar: true },
+  capitalOne: { bank: 'capitalOne', dateForm: 'MM/DD/YY', cycleForm: 'range, then the days', dollar: true },
+  boa: { bank: 'boa', dateForm: 'MM/DD/YYYY', cycleForm: 'label above its date' },
+  wellsFargo: { bank: 'wellsFargo', dateForm: 'MM/DD/YY', cycleForm: 'statement period to' },
+  lakeshore: { bank: 'lakeshore', dateForm: 'MM/DD', cycleForm: 'closing date' },
+};
+const NAMES = Object.keys(BANKS) as BankName[];
+const IN_ORDER = byDate(ROWS);
+const WRAPPED = byDate(WRAPPED_ROWS);
+
+const style = (bank: BankName, ...more: Partial<Style>[]): Style => Object.assign({}, PLAIN, USUAL[bank], ...more);
+
+const LONG_ROWS = IN_ORDER.map((r) =>
+  r.merchant === 'PINE STREET HARDWARE'
+    ? { ...r, lines: ['PINE STREET HARDWARE AND GARDEN SUPPLY OF OAKMERE'], merchant: 'PINE STREET HARDWARE AND GARDEN SUPPLY OF OAKMERE' }
+    : r);
+
+const close: Layout[] = NAMES.map((bank) => ({
+  name: `${bank}: the date stands close to the description`,
+  rows: IN_ORDER, style: style(bank, { gap: 3 }),
+}));
+
+const oneRun: Layout[] = NAMES.map((bank) => ({
+  name: `${bank}: every line is one run of text`,
+  rows: IN_ORDER, style: style(bank, { drawn: 'line by line' }),
+}));
+
+const NOTICES = [
+  '10/28/2025 is the last day to dispute a charge of more than $50.00',
+  '11/15/2025 to avoid a late fee of up to $41.00',
+  'Payments received after 11/04/2025 are on your next statement. The late fee is $41.00',
+];
+
+const ground: Layout[] = [
+  {
+    name: 'lakeshore: only the days of two digits stand close to the description',
+    rows: IN_ORDER, style: style('lakeshore', { dateForm: 'M/D', gap: 4 }),
+  },
+  {
+    name: 'lakeshore: the longest description reaches its amount',
+    rows: LONG_ROWS, style: style('lakeshore', { amountGap: 3 }),
+  },
+  {
+    name: 'chase: the longest description reaches its amount, the date stands close, amounts line up on the left',
+    rows: LONG_ROWS, style: style('chase', { amountGap: 4, gap: 4, align: 'left' }),
+  },
+  {
+    name: 'lakeshore: a dated balance line and a payment coupon are not purchases',
+    rows: IN_ORDER, style: style('lakeshore', { balanceLine: true, coupon: true }),
+  },
+  {
+    name: 'boa: a dated balance line and a payment coupon are not purchases, the date stands close',
+    rows: IN_ORDER, style: style('boa', { balanceLine: true, coupon: true, gap: 3 }),
+  },
+  {
+    name: 'lakeshore: sentences that start with a date and hold an amount are not purchases',
+    rows: IN_ORDER, style: style('lakeshore', { notice: NOTICES, gap: 3 }),
+  },
+  {
+    name: 'chase: every line is one run of text, with sentences that start with a date and hold an amount',
+    rows: IN_ORDER, style: style('chase', { notice: NOTICES, drawn: 'line by line' }),
+  },
+  {
+    name: 'lakeshore: a second line that starts with a date or holds an amount is not a purchase',
+    rows: WRAPPED, style: style('lakeshore', { gap: 3, padding: 3 }),
+  },
+  {
+    name: 'discover: a second line that starts with a date or holds an amount is not a purchase',
+    rows: WRAPPED, style: style('discover', { padding: 3, size: 8 }),
+  },
+];
+
+export const LAYOUTS: Layout[] = [
+  ...close, ...oneRun, ...ground,
+];
