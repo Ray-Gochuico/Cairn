@@ -1,6 +1,7 @@
 // src/market/ticker-enrichment.ts
 import type { YahooClient } from './yahoo-client';
 import type { TickersRepo } from '@/domain/tickers';
+import { FUND_ASSET_CLASSES } from './fund-holdings-sync';
 import { detectLeverage } from '@/lib/leverage-detection';
 import type { AssetClass, Ticker } from '@/types/schema';
 
@@ -49,10 +50,10 @@ export async function enrichTickerIfMissing(
 ): Promise<boolean> {
   const existing = await deps.tickers.lookup(ticker);
   const classified = existing !== null && !isUnreached(existing);
-  // A null sector means either (a) the ticker pre-dates migration 0016, or
+  // A stock's null sector means either (a) it pre-dates migration 0016, or
   // (b) Yahoo couldn't classify it on a previous attempt — either way,
   // retry on the next refresh until something non-null comes back.
-  if (classified && existing.sector) return false;
+  if (classified && (existing.sector || FUND_ASSET_CLASSES.has(existing.assetClass))) return false;
 
   try {
     // A classified ticker only needs assetProfile for the sector backfill.

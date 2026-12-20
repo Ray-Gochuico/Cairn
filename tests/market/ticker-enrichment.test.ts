@@ -3,7 +3,8 @@ import type { YahooClient } from '@/market/yahoo-client';
 import { SqliteAdapter } from '@/db/sqlite-adapter';
 import { loadAllMigrations, runMigrations } from '@/db/migrations';
 import { TickersRepo } from '@/domain/tickers';
-import type { Ticker } from '@/types/schema';
+import { AssetClass, type Ticker } from '@/types/schema';
+import { FUND_ASSET_CLASSES } from '@/market/fund-holdings-sync';
 import { enrichTickerIfMissing, updateTicker52WeekAndDayChange } from '@/market/ticker-enrichment';
 
 function makeYahooMock(
@@ -63,6 +64,8 @@ const existingTicker: Ticker = {
   industry: null,
 };
 
+const existingStock: Ticker = { ...existingTicker, ticker: 'AAPL', name: 'Apple Inc', assetClass: 'SINGLE_STOCK' };
+
 describe('enrichTickerIfMissing', () => {
   it('returns immediately when ticker already exists and sector is set', async () => {
     const yahoo = makeYahooMock();
@@ -117,38 +120,63 @@ describe('enrichTickerIfMissing', () => {
       }),
     });
     const tickers = makeTickersMock({
-      lookup: vi.fn().mockResolvedValue(existingTicker),
+      lookup: vi.fn().mockResolvedValue(existingStock),
     });
 
-    await enrichTickerIfMissing('VTI', { yahoo, tickers });
+    await enrichTickerIfMissing('AAPL', { yahoo, tickers });
 
     // assetProfile fills in sector; fundProfile NOT called since other fields are already set
-    expect(yahoo.assetProfile).toHaveBeenCalledWith('VTI');
+    expect(yahoo.assetProfile).toHaveBeenCalledWith('AAPL');
     expect(yahoo.fundProfile).not.toHaveBeenCalled();
     expect(tickers.setSectorIndustry).toHaveBeenCalledTimes(1);
-    expect(tickers.setSectorIndustry).toHaveBeenCalledWith('VTI', 'Technology', 'Software—Infrastructure');
+    expect(tickers.setSectorIndustry).toHaveBeenCalledWith('AAPL', 'Technology', 'Software—Infrastructure');
     expect(tickers.upsert).not.toHaveBeenCalled();
     expect(tickers.insertIfAbsent).not.toHaveBeenCalled();
   });
 
-  it('retries assetProfile on every call when Yahoo returns null sector (best-effort)', async () => {
-    // Yahoo couldn't classify this ticker — sector stays null.
-    // Per spec: the next refresh must still attempt enrichment, because the
-    // "should we enrich?" gate is purely existing.sector being null.
+  it('retries assetProfile on every call for a stock when Yahoo returns null sector (best-effort)', async () => {
     const yahoo = makeYahooMock({
       assetProfile: vi.fn().mockResolvedValue({ sector: null, industry: null }),
     });
-    const existingWithNullSector = { ...existingTicker, sector: null, industry: null };
     const tickers = makeTickersMock({
-      lookup: vi.fn().mockResolvedValue(existingWithNullSector),
+      lookup: vi.fn().mockResolvedValue(existingStock),
     });
 
-    await enrichTickerIfMissing(existingTicker.ticker, { yahoo, tickers });
-    await enrichTickerIfMissing(existingTicker.ticker, { yahoo, tickers });
+    await enrichTickerIfMissing('AAPL', { yahoo, tickers });
+    await enrichTickerIfMissing('AAPL', { yahoo, tickers });
 
     // Both calls attempted enrichment — sector-null means "retry next refresh"
     expect(yahoo.assetProfile).toHaveBeenCalledTimes(2);
     expectNothingWritten(tickers);
+  });
+
+  it('never asks Yahoo for the sector of a fund, which has none', async () => {
+    const yahoo = makeYahooMock();
+    const tickers = makeTickersMock({
+      lookup: vi.fn().mockResolvedValue(existingTicker),
+    });
+
+    await expect(enrichTickerIfMissing('VTI', { yahoo, tickers })).resolves.toBe(false);
+    await expect(enrichTickerIfMissing('VTI', { yahoo, tickers })).resolves.toBe(false);
+
+    expect(yahoo.assetProfile).not.toHaveBeenCalled();
+    expect(yahoo.fundProfile).not.toHaveBeenCalled();
+    expectNothingWritten(tickers);
+  });
+
+  it('asks for a missing sector of every class but the eleven fund classes', async () => {
+    const asked: string[] = [];
+    for (const assetClass of Object.values(AssetClass)) {
+      const yahoo = makeYahooMock();
+      const tickers = makeTickersMock({ lookup: vi.fn().mockResolvedValue({ ...existingTicker, assetClass }) });
+      await enrichTickerIfMissing('VTI', { yahoo, tickers });
+      if (vi.mocked(yahoo.assetProfile).mock.calls.length > 0) asked.push(assetClass);
+    }
+    expect(asked.sort()).toEqual(['CASH', 'CRYPTO', 'OTHER', 'SINGLE_STOCK']);
+    expect([...FUND_ASSET_CLASSES].sort()).toEqual([
+      'COMMODITIES', 'EMERGING_MARKETS', 'INTL_BONDS', 'INTL_DEVELOPED', 'REAL_ESTATE', 'TIPS',
+      'US_BONDS', 'US_LARGE_CAP', 'US_MID_CAP', 'US_SMALL_CAP', 'US_TOTAL_MARKET',
+    ]);
   });
 
   it('maps Yahoo categoryName to AssetClass', async () => {
@@ -254,12 +282,13 @@ describe('enrichTickerIfMissing', () => {
       assetProfile: vi.fn().mockRejectedValue(new Error('Yahoo network failure')),
     });
     const tickers = makeTickersMock({
-      lookup: vi.fn().mockResolvedValue(existingTicker),
+      lookup: vi.fn().mockResolvedValue(existingStock),
     });
 
     // (round-2 C2: nothing written for an existing row on failure → false)
-    await expect(enrichTickerIfMissing('VTI', { yahoo, tickers })).resolves.toBe(false);
+    await expect(enrichTickerIfMissing('AAPL', { yahoo, tickers })).resolves.toBe(false);
 
+    expect(yahoo.assetProfile).toHaveBeenCalledTimes(1);
     expectNothingWritten(tickers);
   });
 
@@ -490,8 +519,8 @@ describe('enrichTickerIfMissing return value (round-2 C2: did a row get written?
     const yahoo = makeYahooMock({
       assetProfile: vi.fn().mockResolvedValue({ sector: 'Technology', industry: 'Software' }),
     });
-    const tickers = makeTickersMock({ lookup: vi.fn().mockResolvedValue({ ...existingTicker }) });
-    await expect(enrichTickerIfMissing('VTI', { yahoo, tickers })).resolves.toBe(true);
+    const tickers = makeTickersMock({ lookup: vi.fn().mockResolvedValue({ ...existingStock }) });
+    await expect(enrichTickerIfMissing('AAPL', { yahoo, tickers })).resolves.toBe(true);
   });
 
   it('returns true when it creates a brand-new enriched row', async () => {
@@ -511,8 +540,8 @@ describe('enrichTickerIfMissing return value (round-2 C2: did a row get written?
 
   it('returns false when Yahoo fails for an EXISTING row (nothing written)', async () => {
     const yahoo = makeYahooMock({ assetProfile: vi.fn().mockRejectedValue(new Error('429')) });
-    const tickers = makeTickersMock({ lookup: vi.fn().mockResolvedValue({ ...existingTicker }) });
-    await expect(enrichTickerIfMissing('VTI', { yahoo, tickers })).resolves.toBe(false);
+    const tickers = makeTickersMock({ lookup: vi.fn().mockResolvedValue({ ...existingStock }) });
+    await expect(enrichTickerIfMissing('AAPL', { yahoo, tickers })).resolves.toBe(false);
   });
 });
 
