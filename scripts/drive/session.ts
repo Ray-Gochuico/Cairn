@@ -1,4 +1,4 @@
-import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type ElementHandle, type Locator, type Page, type Request, type Route } from '@playwright/test';
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type ElementHandle, type Frame, type Locator, type Page, type Request, type Route } from '@playwright/test';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Profile } from './args';
@@ -989,9 +989,14 @@ export class Session {
     }
   }
 
+  private framesWithDocument(): Frame[] {
+    const top = this.p.mainFrame();
+    return this.p.frames().filter((frame) => frame === top || frame.url() !== '');
+  }
+
   private async unmark(): Promise<void> {
     if (this.page === null) return;
-    await this.page.evaluate(clearMarks, MARKS).catch(() => undefined);
+    await Promise.all(this.framesWithDocument().map((frame) => frame.evaluate(clearMarks, MARKS).catch(() => undefined)));
   }
 
   private async keepForEvidence(): Promise<Kept> {
@@ -1014,14 +1019,16 @@ export class Session {
   }
 
   private async shoot(options: { path: string; type?: 'png' | 'jpeg'; fullPage?: boolean }): Promise<void> {
-    const fields = await this.p.evaluateHandle(fieldStyles).catch(() => null);
+    const inFrames = await Promise.all(this.framesWithDocument().map((frame) => frame.evaluateHandle(fieldStyles).catch(() => null)));
     try {
       await this.p.screenshot(options);
     } finally {
-      if (fields !== null) {
-        await fields.evaluate(restoreFieldStyles).catch(() => undefined);
-        await fields.dispose().catch(() => undefined);
-      }
+      await Promise.all(
+        inFrames.map(async (fields) => {
+          await fields?.evaluate(restoreFieldStyles).catch(() => undefined);
+          await fields?.dispose().catch(() => undefined);
+        }),
+      );
     }
   }
 

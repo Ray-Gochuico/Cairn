@@ -622,12 +622,71 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
   describe('the driver leaves no mark in the page when a step ends', () => {
     const CARD = '<div style="border:1px solid #999;padding:8px;margin:8px 0"><div>Gas</div><p>Partner Car · all payers</p><button>Edit gas categories</button></div>';
     const BODY = `<h2>Vehicles</h2><p>Partner Car</p>${CARD}<label>Name <input value="Partner Car" size="30"></label> <label>Note <input></label>`;
-    const PAGES: Record<string, string> = {
+    const BODIES: Record<string, string> = {
       'nothing open': shell(`<main>${BODY}</main>`),
       'a dialog open': shell(
         `<div aria-hidden="true"><main><h2>Behind</h2></main></div><div role="dialog" aria-modal="true" aria-label="Edit vehicle" style="position:fixed;top:10px;left:10px;right:10px;background:#fff;padding:12px;border:1px solid #999">${BODY} <button role="combobox" aria-expanded="true" aria-controls="payers">Payer</button></div><div role="listbox" id="payers" aria-label="Payers" style="position:fixed;bottom:10px;left:10px;background:#fff;border:1px solid #999;padding:8px"><div role="option" aria-selected="false">Ray</div></div>`,
       ),
       'a popover open': shell(`<main>${BODY}</main><div role="dialog" aria-label="Pick a payer" style="position:fixed;top:10px;right:10px;background:#fff;padding:8px;border:1px solid #999"><p>Ray</p><label>Search <input value="Ray"></label></div>`),
+    };
+    const FIELDS = '<input value="in a frame"><textarea>notes</textarea><div contenteditable="true" style="color:#333">free text</div>';
+    const SHADOW = '<div class="host"></div><script>document.querySelector(".host").attachShadow({ mode: "open" }).innerHTML = "<input><textarea></textarea>";</script>';
+    const serving = (page_: (address: string) => string): Promise<{ port: number; close: () => Promise<void> }> =>
+      new Promise((resolve) => {
+        const server = createHttpServer((request, response) => {
+          const html = page_((request.url ?? '/').split('?')[0]);
+          response.writeHead(html === '' ? 404 : 200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
+          response.end(html);
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const address = server.address();
+          resolve({
+            port: typeof address === 'object' && address !== null ? address.port : 0,
+            close: () =>
+              new Promise<void>((done) => {
+                server.closeAllConnections();
+                server.close(() => done());
+              }),
+          });
+        });
+      });
+    let own = { port: 0, close: async () => undefined as void };
+    let away = { port: 0, close: async () => undefined as void };
+    beforeAll(async () => {
+      if (!RUN) return;
+      away = await serving(() => shell(`${FIELDS}${SHADOW}`));
+      const frames = () => `<iframe src="/inner" width="300" height="90"></iframe><iframe src="http://localhost:${away.port}/away" width="300" height="90"></iframe><iframe srcdoc="<input>" width="200" height="40"></iframe>`;
+      own = await serving((address) =>
+        address === '/frames'
+          ? shell(`<main>${BODY}${frames()}${SHADOW}</main>`)
+          : address === '/inner'
+            ? shell(`${FIELDS}<iframe src="/deep" width="200" height="30"></iframe>`)
+            : address === '/deep'
+              ? shell('<input value="deep">')
+              : address === '/k8-data.json'
+                ? '{}'
+                : '',
+      );
+    });
+    afterAll(async () => {
+      await context?.close();
+      context = null;
+      await own.close();
+      await away.close();
+    });
+    const openFrames = async (): Promise<Session> => {
+      if (browser === null) throw new Error('no browser');
+      context = await browser.newContext({ viewport: VIEWPORT });
+      const opened = await context.newPage();
+      globalPage(opened);
+      const baseUrl = `http://127.0.0.1:${own.port}/`;
+      await opened.goto(`${baseUrl}frames`, { waitUntil: 'load' });
+      expect(opened.frames().map((frame) => frame.url())).toEqual([`${baseUrl}frames`, `${baseUrl}inner`, `http://localhost:${away.port}/away`, 'about:srcdoc', `${baseUrl}deep`]);
+      return Session.attach(opened, { baseUrl, out, profile: 'seed', clock: null, headed: false, video: false, timeoutMs: 2_000, expectMs: 1_000, bootMs: 5_000, allowNetwork: true });
+    };
+    const PAGES: Record<string, () => Promise<Session>> = {
+      ...Object.fromEntries(Object.entries(BODIES).map(([state, body]) => [state, () => open(body)])),
+      'frames of every kind in it': openFrames,
     };
     const STEPS: Array<[string, 'pass' | 'fail', string?, string[]?]> = [
       ['expect-text "Partner Car"', 'pass'],
@@ -652,18 +711,34 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       ['expect-one-main-area', 'fail', "document.getElementById('root').append(Object.assign(document.createElement('main'), { textContent: 'A second main area' }))"],
       ['hold-requests /k8-data.json', 'pass'],
       ['release-requests', 'fail'],
-      ['release-requests', 'pass', "void (window.k8 = fetch('http://localhost/k8-data.json').catch(() => null))", ['hold-requests /k8-data.json']],
+      ['release-requests', 'pass', "void (window.k8 = fetch(new URL('/k8-data.json', location.protocol === 'http:' ? location.href : 'http://localhost/')).catch(() => null))", ['hold-requests /k8-data.json']],
     ];
-    const html = (): Promise<string> => pageNow().evaluate(() => document.documentElement.outerHTML);
+    const html = async (): Promise<string> => {
+      const read = () => {
+        const roots: Array<Document | ShadowRoot> = [document];
+        const parts = [document.documentElement.outerHTML];
+        for (let i = 0; i < roots.length; i += 1) {
+          for (const el of Array.from(roots[i].querySelectorAll('*'))) {
+            if (el.shadowRoot === null) continue;
+            roots.push(el.shadowRoot);
+            parts.push(`in a shadow root: ${el.shadowRoot.innerHTML}`);
+          }
+        }
+        return parts.join('\n');
+      };
+      const frames = pageNow().frames();
+      const parts = await Promise.all(frames.map((frame) => frame.evaluate(read)));
+      return parts.map((part, i) => `${frames[i].url()}: ${part}`).join('\n');
+    };
     const changed = (before: string, after: string): string | null => {
       if (before === after) return null;
       let at = 0;
       while (at < before.length && before[at] === after[at]) at += 1;
       return `the page differs at character ${at}: before ...${before.slice(Math.max(0, at - 80), at + 80)}... after ...${after.slice(Math.max(0, at - 80), at + 80)}...`;
     };
-    const fresh = async (body: string): Promise<Session> => {
+    const fresh = async (opening: () => Promise<Session>): Promise<Session> => {
       await context?.close();
-      return open(body);
+      return opening();
     };
     const prepare = async (session: Session, setup: string | undefined, prelude: string[] | undefined): Promise<void> => {
       if (prelude !== undefined) {
@@ -674,10 +749,10 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       for (let tries = 0; prelude !== undefined && session.heldNow().length === 0 && tries < 40; tries += 1) await pageNow().waitForTimeout(50);
     };
 
-    for (const [state, body] of Object.entries(PAGES)) {
+    for (const [state, opening] of Object.entries(PAGES)) {
       for (const [line, result, setup, prelude] of STEPS) {
         it(`${line}, with ${state}${prelude === undefined ? '' : ` after ${prelude.join(', ')}`}: the page after the step${result === 'fail' ? ' and its failure evidence' : ''} is the page before it`, async () => {
-          const session = await fresh(body);
+          const session = await fresh(opening);
           await prepare(session, setup, prelude);
           const before = await html();
           const outcome = await step(session, line, 2);
@@ -690,7 +765,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         });
         if (result === 'fail') {
           it(`${line}, with ${state}: a failure whose caller takes no evidence leaves nothing either, nor does a passing step after it`, async () => {
-            const session = await fresh(body);
+            const session = await fresh(opening);
             await prepare(session, setup, prelude);
             const before = await html();
             failed(await step(session, line, 2));
@@ -701,6 +776,32 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
         }
       }
     }
+  });
+
+  describe('a frame with no document of its own yet', () => {
+    it('neither holds a step up nor leaves a warning, and the frames that have one are left as they were', async () => {
+      const html = '<!doctype html><html><body><div id="root"><main><p>Partner Car</p><input><iframe srcdoc="<input>"></iframe></main></div></body></html>';
+      const session = await open(html);
+      await pageNow().waitForFunction(() => document.querySelector('iframe')?.contentDocument?.querySelector('input') !== null);
+      await pageNow().context().route('http://frame.test/never-arrives', () => undefined);
+      await pageNow().evaluate(() => document.querySelector('main')?.append(Object.assign(document.createElement('iframe'), { src: 'http://frame.test/never-arrives' })));
+      const frames = pageNow().frames();
+      expect(frames.map((frame) => frame.url())).toEqual(['about:blank', 'about:srcdoc', '']);
+      const read = () => Promise.all(frames.slice(0, 2).map((frame) => frame.evaluate(() => document.documentElement.outerHTML)));
+      const before = await read();
+      const start = performance.now();
+      for (const [line, result] of [['screenshot held-frame.png', 'pass'], ['expect-text "Partner Car"', 'pass'], ['expect-text "Zebra crossing"', 'fail']] as const) {
+        const outcome = await step(session, line, 2);
+        if (result === 'pass') passed(outcome);
+        else {
+          failed(outcome);
+          expect((await session.failureEvidence(2)).screenshot).not.toBeNull();
+        }
+        expect(outcome.warnings).toBeUndefined();
+        expect(await read()).toEqual(before);
+      }
+      expect(performance.now() - start).toBeLessThan(5_000);
+    });
   });
 
   describe('text checks look where a person looks', () => {
