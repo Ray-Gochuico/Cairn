@@ -953,7 +953,7 @@ export class Session {
       const apart = [...(own.length > 0 ? [`the driver's own (${own.join(', ')})`] : []), ...(itself.length > 0 ? [`the page itself (${itself.join(', ')})`] : [])];
       const apartNote = apart.length > 0 ? `, apart from ${apart.join(' and ')}, which ${itself.length > 0 ? 'the driver' : 'it'} never holds` : '';
       return fail(
-        `hold-requests held nothing: no request the page made had ${texts.map(quote).join(' or ')} in its address${apartNote}.`,
+        `hold-requests held nothing: no address the page asked for had ${texts.map(quote).join(' or ')} in it${apartNote}.`,
         'Hold a request before the step that makes it: a module the page has loaded already is not asked for again. Give part of the address as the dev server has it, such as /src/pages/setup/SetupWizard.tsx.',
       );
     }
@@ -1136,7 +1136,7 @@ export class Session {
       if (error instanceof PageNotSettled) {
         return fail(
           `The page did not settle: it still shows the loading skeleton, or the app did not start (at ${this.safeWhere()}).`,
-          'Look at the failure screenshot. If the app is slow to start, raise --timeout; if a held request is code the first screen needs, the app cannot start until release-requests.',
+          'If the app is slow to start, look at the failure screenshot and raise --timeout; if a held request is code the first screen needs, the app cannot start until release-requests, and there may be no picture until then.',
         );
       }
       if (/ERR_CONNECTION_REFUSED/.test(message)) {

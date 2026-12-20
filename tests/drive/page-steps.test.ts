@@ -4178,6 +4178,9 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       ),
       '/blank-boot':
         '<!doctype html><html><body><div id="root"></div><script>import("/src/blank-boot/main.js").then((m) => { document.getElementById("root").innerHTML = "<main>" + m.text + "</main>"; });</script></body></html>',
+      '/sent-on': shell(
+        `<main><h1>Sent on</h1><button id="go">Load</button><p id="out"></p></main><script>document.getElementById('go').addEventListener('click', () => { import('/moved.js').then((m) => { document.getElementById('out').textContent = m.text; }); });</script>`,
+      ),
       '/framed': shell('<main><h1>Framed</h1><iframe src="/inside-page"></iframe></main>'),
       '/inside-page': shell('<main><p>Words in the frame</p></main>'),
       '/workers': shell(`<main><h1>Workers</h1><p id="out"></p></main><script>
@@ -4199,6 +4202,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       '/shared.js': ['text/javascript', "onconnect = (event) => { const port = event.ports[0]; fetch('/data.json?from=shared').then((r) => r.text()).then((t) => port.postMessage('shared worker got ' + t)); };"],
       '/scripts/drive/shim-hooks/marks.ts': ['text/javascript', 'export const marks = 1;'],
     };
+    const SENT_ON: Record<string, string> = { '/moved.js': '/late.js', '/moved-page': '/page' };
     const holdServer = (): Promise<HoldServer> =>
       new Promise((resolve) => {
         const seen: string[] = [];
@@ -4208,6 +4212,12 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
           const url = request.url ?? '/';
           seen.push(url);
           if (url.startsWith('/never-answered')) return;
+          const sentOn = SENT_ON[url];
+          if (sentOn !== undefined) {
+            response.writeHead(302, { location: sentOn, 'cache-control': 'no-store' });
+            response.end();
+            return;
+          }
           const file = FILES[url.split('?')[0]];
           if (file !== undefined) {
             response.writeHead(200, { 'content-type': file[0], 'cache-control': 'no-store' });
@@ -4305,7 +4315,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(passed(await step(session, 'expect-text "Loaded the late part"'))).toMatch(/^found "Loaded the late part"/);
       expect(passed(await step(session, 'hold-requests /late.js'))).toMatch(/^holding every request/);
       expect(passed(await step(session, 'click Load'))).toBe('clicked button "Load" in the main area; nothing held yet; the page shows no loading screen');
-      expect(failed(await step(session, 'release-requests'))).toBe('hold-requests held nothing: no request the page made had "/late.js" in its address.');
+      expect(failed(await step(session, 'release-requests'))).toBe('hold-requests held nothing: no address the page asked for had "/late.js" in it.');
       expect(session.holdsRecord()).toEqual({
         texts: ['/late.js'],
         requests: [{ address: '/late.js', heldAt: 1, end: 'released', endedAt: 1 }],
@@ -4327,7 +4337,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(passed(await step(session, 'click Hooks'))).toBe('clicked button "Hooks" in the main area; nothing held yet; the page shows no loading screen');
       const outcome = await step(session, 'release-requests');
       expect(failed(outcome)).toBe(
-        'hold-requests held nothing: no request the page made had "/nothing-asks-for-this.js" or "shim-hooks" in its address, apart from the driver\'s own (/scripts/drive/shim-hooks/marks.ts), which it never holds.',
+        'hold-requests held nothing: no address the page asked for had "/nothing-asks-for-this.js" or "shim-hooks" in it, apart from the driver\'s own (/scripts/drive/shim-hooks/marks.ts), which it never holds.',
       );
       expect(!outcome.ok && outcome.next).toBe('Hold a request before the step that makes it: a module the page has loaded already is not asked for again. Give part of the address as the dev server has it, such as /src/pages/setup/SetupWizard.tsx.');
       expect(failed(await step(session, 'release-requests'))).toBe('release-requests found no hold to end: no hold-requests step came since the run started or since the last release-requests.');
@@ -4451,8 +4461,28 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(await pageNow().evaluate(() => document.documentElement.outerHTML)).toBe(before);
       expect(passed(await step(session, 'expect-enabled Name'))).not.toMatch(/own address/);
       expect(failed(await step(session, 'release-requests'))).toBe(
-        'hold-requests held nothing: no request the page made had "/page" in its address, apart from the page itself (/page), which the driver never holds.',
+        'hold-requests held nothing: no address the page asked for had "/page" in it, apart from the page itself (/page), which the driver never holds.',
       );
+    }, 60_000);
+
+    it('matches a module the server sends on to another address by the address asked for', async () => {
+      const { session } = await holding('/sent-on');
+      passed(await step(session, 'hold-requests /late.js'));
+      expect(passed(await step(session, 'click Load'))).toBe('clicked button "Load" in the main area; nothing held yet; the page shows no loading screen');
+      expect(passed(await step(session, 'expect-text "Loaded the late part"'))).toMatch(/^found/);
+      expect(failed(await step(session, 'release-requests'))).toBe('hold-requests held nothing: no address the page asked for had "/late.js" in it.');
+      await pageNow().reload();
+      passed(await step(session, 'hold-requests /moved.js'));
+      expect(passed(await step(session, 'click Load'))).toMatch(/; held 1 request \(\/moved\.js\)/);
+      expect(passed(await step(session, 'release-requests'))).toMatch(/^released 1 held request \(\/moved\.js\)/);
+      expect(passed(await step(session, 'expect-text "Loaded the late part"'))).toMatch(/^found/);
+    });
+
+    it('matches a page the server sends on to another address by the address asked for', async () => {
+      const { session } = await firstOpen();
+      passed(await step(session, 'hold-requests /page'));
+      expect(passed(await within(15_000, step(session, 'open /moved-page')))).toBe('at /page; nothing held yet; the page shows no loading screen');
+      expect(failed(await step(session, 'release-requests'))).toBe('hold-requests held nothing: no address the page asked for had "/page" in it.');
     }, 60_000);
 
     it('names the driver\'s own requests and the page itself together when nothing else was asked for', async () => {
@@ -4462,7 +4492,7 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       passed(await within(15_000, step(session, 'open /own')));
       expect(passed(await step(session, 'click Hooks'))).toBe('clicked button "Hooks" in the main area; nothing held yet; the page shows no loading screen');
       expect(failed(await step(session, 'release-requests'))).toBe(
-        'hold-requests held nothing: no request the page made had "/own" or "shim-hooks" in its address, apart from the driver\'s own (/scripts/drive/shim-hooks/marks.ts) and the page itself (/own), which the driver never holds.',
+        'hold-requests held nothing: no address the page asked for had "/own" or "shim-hooks" in it, apart from the driver\'s own (/scripts/drive/shim-hooks/marks.ts) and the page itself (/own), which the driver never holds.',
       );
     }, 60_000);
 
