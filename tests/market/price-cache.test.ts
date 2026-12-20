@@ -162,7 +162,7 @@ describe('PriceCache', () => {
         ticker: 'VTI', price: 101, changePct: 0, currency: 'USD', fetchedAt: new Date().toISOString(),
       });
       expect(await new PriceCache(db, mockYahoo).currentPrice('VTI')).toBe(101);
-      // The Investments page's own SELECT (loadPriceRows), then the Positions reader.
+      // Every cached row, then the Positions reader.
       const rows = await db.select<PriceCacheRow>(
         `SELECT ticker, date, price, fetched_at FROM price_cache
          WHERE ticker IN (?, ?) ORDER BY ticker ASC, date ASC`,

@@ -23,6 +23,8 @@ import {
   SnapshotSource,
 } from '@/types/enums';
 import type { AppSettings, CardLayoutEntry, GrowthScenario } from '@/types/schema';
+import { SqliteAdapter } from '@/db/sqlite-adapter';
+import { loadAllMigrations, runMigrations } from '@/db/migrations';
 import Investments from '@/pages/Investments';
 
 describe('investments card registry contract', () => {
@@ -452,6 +454,67 @@ describe('Investments Allocation & positions — class table + Positions', () =>
     expect(screen.getByTestId('positions-as-of')).toHaveTextContent(
       /^Prices and day change as of .+ — updated only when you refresh\.$/,
     );
+  });
+
+  it('v1.8.0 r19 (C171): reads the newest two prices of each held ticker, whatever their age, and shows what all of them gave', async () => {
+    const db = new SqliteAdapter(':memory:');
+    await runMigrations(db, await loadAllMigrations());
+    await db.execute(`
+      WITH RECURSIVE back(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM back WHERE n < 399)
+      INSERT INTO price_cache (ticker, date, price, fetched_at)
+      SELECT t.column1, date('2026-08-08', '-' || n || ' days'), t.column2 - n * 0.25, date('2026-08-08', '-' || n || ' days') || ' 20:10:00'
+      FROM back, (VALUES ('VTI', 245.5), ('BND', 172), ('SOLD', 110)) t`);
+    await db.execute(`
+      INSERT INTO price_cache (ticker, date, price, fetched_at) VALUES
+        ('QOLD', '2024-03-05', 52.25, '2024-03-05 20:10:00'),
+        ('QOLD', '2024-03-04', 51.5, '2024-03-04 20:10:00'),
+        ('QONE', '2025-01-02', 30, '2025-01-02 20:10:00')`);
+    const reads: string[][] = [];
+    dbSelectImpl.current = async (sql, params) => {
+      const rows = await db.select<{ ticker: string; date: string }>(sql, params);
+      if (sql.includes('FROM price_cache')) reads.push(rows.map((r) => `${r.ticker} ${r.date}`));
+      return rows;
+    };
+    primeBaseStores();
+    useAccountsStore.setState({
+      accounts: [{ id: 1, name: 'Brokerage', type: AccountType.ACCOUNT_BROKERAGE }],
+      isLoading: false, error: null, load: async () => {},
+    } as never);
+    useHoldingsStore.setState({
+      holdings: [['VTI', 10], ['BND', 4], ['QOLD', 10], ['QONE', 4]].map(([ticker, shareCount], i) => ({
+        id: i + 1, accountId: 1, ticker, shareCount, targetAllocationPct: null, costBasis: null,
+      })),
+      isLoading: false, error: null, load: async () => {},
+    } as never);
+    useSnapshotsStore.setState({ snapshots: [], isLoading: false, error: null, load: async () => {} } as never);
+
+    render(
+      <MemoryRouter>
+        <Investments />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('position-row-1')).toHaveTextContent('$245.50');
+    });
+    const cells = (id: number) => screen.getByTestId(`position-row-${id}`);
+    expect(cells(1)).toHaveTextContent('+$2.50');
+    expect(cells(2)).toHaveTextContent('$172.00');
+    expect(cells(2)).toHaveTextContent('+$1.00');
+    expect(cells(3)).toHaveTextContent('$52.25');
+    expect(cells(3)).toHaveTextContent('+$7.50');
+    expect(cells(4)).toHaveTextContent('$30.00');
+    const fetched = new Date('2026-08-08T20:10:00Z').toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    expect(screen.getByTestId('positions-as-of')).toHaveTextContent(`Prices and day change as of ${fetched} — updated only when you refresh.`);
+
+    expect(reads.length).toBeGreaterThan(0);
+    expect(new Set(reads.map((rows) => rows.length))).toEqual(new Set([7]));
+    for (const rows of reads) {
+      expect(rows).toEqual([
+        'BND 2026-08-07', 'BND 2026-08-08', 'QOLD 2024-03-04', 'QOLD 2024-03-05', 'QONE 2025-01-02', 'VTI 2026-08-07', 'VTI 2026-08-08',
+      ]);
+    }
+    await db.close();
   });
 });
 
