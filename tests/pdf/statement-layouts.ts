@@ -161,6 +161,42 @@ const joined: Layout[] = [
   },
 ];
 
+const UNTITLED = { credit: 'section', chargeTitle: '' } as const;
+const untitled: Layout[] = [
+  {
+    name: 'citi: purchases with no title of their own, two blank lines below unsigned money back under its title',
+    rows: ROWS, style: style('citi', { ...UNTITLED, titles: 'margin', blankLines: 2, dates: 2, dateGap: 8 }),
+  },
+  {
+    name: 'chase: purchases with no title of their own, a blank line below unsigned money back under its title',
+    rows: ROWS, style: style('chase', { ...UNTITLED, titles: 'margin' }),
+  },
+  {
+    name: 'boa: purchases with no title of their own, a blank line below money back whose last description has two lines',
+    rows: WRAPPED_ROWS, style: style('boa', { ...UNTITLED, titles: 'margin', padding: 4 }),
+  },
+  {
+    name: 'lakeshore: purchases with no title of their own, a blank line below money back, titles where descriptions start, rows set apart',
+    rows: ROWS, style: style('lakeshore', { ...UNTITLED, titles: 'description', padding: 9, size: 8 }),
+  },
+  {
+    name: 'amex: purchases with no title of their own, a blank line below money back, every line one run of text',
+    rows: ROWS, style: style('amex', { ...UNTITLED, titles: 'margin', drawn: 'line by line' }),
+  },
+  {
+    name: 'discover: purchases with no title of their own, a blank line below money back, dates and amounts beside the middle of the description',
+    rows: WRAPPED_ROWS, style: style('discover', { ...UNTITLED, titles: 'margin', wrap: 'centred', padding: 4 }),
+  },
+  {
+    name: 'capitalOne: purchases with no title of their own, a blank line below money back, a foreign purchase among them',
+    rows: [...ROWS, FOREIGN_ROW], style: style('capitalOne', { ...UNTITLED, titles: 'margin', foreign: 'three lines', size: 10 }),
+  },
+  {
+    name: 'wellsFargo: purchases with no title of their own, two blank lines below money back, two dates and reference numbers',
+    rows: WRAPPED_ROWS, style: style('wellsFargo', { ...UNTITLED, titles: 'margin', blankLines: 2, dateForm: 'MM/DD', dates: 2, numbers: 'after', size: 7 }),
+  },
+];
+
 const numbers: Layout[] = [
   ...(['chase', 'citi', 'capitalOne', 'boa', 'wellsFargo', 'lakeshore'] as BankName[]).map((bank): Layout => ({
     name: `${bank}: a sale date and a post date`,
@@ -258,7 +294,7 @@ const asPrinted: Layout[] = ([
 export const LAYOUTS: Layout[] = [
   ...close, ...oneRun, ...ground,
   ...credits, ...columns, ...sections,
-  ...pages, ...joined,
+  ...pages, ...joined, ...untitled,
   ...numbers,
   ...issuers,
   ...years,
@@ -312,5 +348,6 @@ export function mixedLayout(seed: number): Pick<Layout, 'name' | 'rows' | 'style
   const rows = ROWS.map((plain, i) => ({ ...wrapped(plain, i), amount: Math.sign(plain.amount) * (1 + Math.floor(random() * one([2_000, 20_000, 300_000]))) / 100 }));
   const all = [...rows, ...(often(0.6) ? [FOREIGN_ROW] : []), ...(often(0.6) ? [RIVAL_ROW] : [])];
   const inOrder = titles === 'none' || often(0.5) ? byDate(all) : all;
-  return { name: `seed ${seed}`, rows: mixed.cycle === NEW_YEAR ? twoMonthsLater(inOrder) : inOrder, style: mixed };
+  const untitledCharges = titles !== 'none' && often(credit === 'section' ? 0.5 : 0.15) ? { chargeTitle: '', blankLines: one([1, 2]) } : {};
+  return { name: `seed ${seed}`, rows: mixed.cycle === NEW_YEAR ? twoMonthsLater(inOrder) : inOrder, style: { ...mixed, ...untitledCharges } };
 }

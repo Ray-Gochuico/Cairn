@@ -158,6 +158,30 @@ describe('a purchase is never turned into money back', () => {
     expect(amounts(on(1, ...REFUND), on(2, row(60, '03/15', 'RAVEN BOOKS', '18.00')))).toEqual([-120, 18]);
   });
 
+  it.each([28, 42])('a blank of %i points below money back, rows 14 points apart, with no title between, ends a section', (gap) => {
+    const items = on(
+      1, ...REFUND, row(114, '03/15', 'OAKMERE RETURN', '7.00'),
+      row(114 + gap, '03/16', 'RAVEN BOOKS', '18.00'), row(128 + gap, '03/17', 'PINE STREET HARDWARE', '3.50'),
+    );
+    expect(amounts(items)).toEqual([-120, -7, 18, 3.5]);
+  });
+
+  it('the blank is measured from the last line of the money back', () => {
+    const items = on(
+      1, ...REFUND, [110.5, [100, 'MERCHANDISE RETURN']], row(124.5, '03/15', 'OAKMERE RETURN', '7.00'),
+      row(152.5, '03/16', 'RAVEN BOOKS', '18.00'), row(166.5, '03/17', 'PINE STREET HARDWARE', '3.50'),
+    );
+    expect(amounts(items)).toEqual([-120, -7, 18, 3.5]);
+  });
+
+  it('money back a row apart, one of it with two lines, stays money back', () => {
+    const items = on(
+      1, ...REFUND, [110.5, [100, 'MERCHANDISE RETURN']], row(124.5, '03/15', 'OAKMERE RETURN', '7.00'), row(138.5, '03/16', 'HARBOR RETURN', '9.00'),
+      [158.5, [50, 'Purchases']], row(178.5, '03/17', 'RAVEN BOOKS', '18.00'),
+    );
+    expect(amounts(items)).toEqual([-120, -7, -9, 18]);
+  });
+
   it('an amount that carries its own sign keeps it, and beside signed amounts one without a sign is a purchase', () => {
     const items = on(1, [80, [50, 'Payments and Credits']], row(100, '03/14', 'CORNER STORE', '-120.00'), row(112, '03/15', 'REVERSED CREDIT', '7.00'));
     expect(amounts(items)).toEqual([-120, 7]);

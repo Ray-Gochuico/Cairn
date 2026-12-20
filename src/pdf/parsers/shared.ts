@@ -306,8 +306,29 @@ function shareLines(gaps: Gap[]): void {
 const linesInRows = (parts: Part[]) =>
   new Set(parts.flatMap((p) => (p.kind === 'row' ? [...p.row.above, p.line, ...p.row.below] : [])));
 
+function blanksBefore(parts: Part[]): Map<Row, number> {
+  const tops = new Set(parts.flatMap((p) => (p.kind === 'row' ? p.row.above : [])));
+  const taken = linesInRows(parts);
+  const blanks = new Map<Row, number>();
+  let last: Line | null = null;
+  for (const part of parts) {
+    if (part.kind === 'row') {
+      const top = part.row.above[0] ?? part.line;
+      if (last && last.page === top.page && top.y > last.y) blanks.set(part.row, top.y - last.y);
+      last = part.line;
+    } else if (part.kind === 'heading' || (part.kind === 'text' && !taken.has(part.line))) {
+      last = null;
+    } else if (!tops.has(part.line)) {
+      last = part.line;
+    }
+  }
+  return blanks;
+}
+
 function markCredits(parts: Part[]): void {
   const taken = linesInRows(parts);
+  const blanks = blanksBefore(parts);
+  const pitch = Math.min(...blanks.values());
   let page = 0;
   let underCredits = false;
   let afterRow = false;
@@ -315,7 +336,7 @@ function markCredits(parts: Part[]): void {
     if (part.line.page !== page) underCredits = false;
     page = part.line.page;
     if (part.kind === 'row') {
-      underCredits = underCredits && !part.row.mayBeHeaded;
+      underCredits = underCredits && !part.row.mayBeHeaded && !((blanks.get(part.row) ?? 0) > pitch * 1.75);
       part.row.underCredits = underCredits;
       afterRow = true;
     } else if (part.kind === 'text') {

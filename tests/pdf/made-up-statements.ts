@@ -312,6 +312,7 @@ export interface Style {
   headed: 'every column' | 'amounts only';
   creditTitle: string | null;
   chargeTitle: string | null;
+  blankLines: number;
   align: 'left' | 'right';
   dollar: boolean;
   amountGap: number | null;
@@ -351,6 +352,7 @@ export const PLAIN: Style = {
   headed: 'every column',
   creditTitle: null,
   chargeTitle: null,
+  blankLines: 1,
   align: 'right',
   dollar: false,
   amountGap: null,
@@ -628,6 +630,10 @@ export function draw(rows: StatementRow[], style: Style): Run[] {
 
   const title = (text: string, again = false) => {
     if (style.titles === 'none') return;
+    if (text === '') {
+      y += (leading + style.padding) * style.blankLines;
+      return;
+    }
     const words = again ? `${text} (continued)` : text;
     const x = style.titles === 'margin' ? LEFT : at.text;
     put(asText ? LEFT : x, asText && style.titles === 'description' ? ' '.repeat(textChars) + words : words, style.titleSize);
