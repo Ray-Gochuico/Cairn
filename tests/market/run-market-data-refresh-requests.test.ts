@@ -9,10 +9,12 @@ import { AccountType } from '@/types/enums';
 import type { AssetClass } from '@/types/schema';
 import { partialWarning } from '@/components/settings/RefreshSection';
 import { runMarketDataRefresh } from '@/market/run-market-data-refresh';
+import { fetchMarketDataOnAdd } from '@/market/fetch-on-add';
 
-type Network = 'answers' | 'silent' | 'offline' | 'refused';
+type Network = 'answers' | 'slow' | 'silent' | 'offline' | 'refused';
 
 const ANSWER_TIMEOUT_MS = 30_000;
+const SLOW_MS = 1_000;
 
 describe('v1.8.0 r19: what a refresh sends, with the plugin\'s own code and a made-up Rust side', () => {
   let db: SqliteAdapter;
@@ -20,6 +22,20 @@ describe('v1.8.0 r19: what a refresh sends, with the plugin\'s own code and a ma
   let sent: string[];
   let charts: Array<{ ticker: string; connectTimeout: number | undefined; cancel: () => void; read: boolean }>;
   let cancelled: string[];
+  let unanswered: string[];
+  let twiceAtOnce: string[];
+
+  function answer<T>(request: string, value: T): T | Promise<T> {
+    if (network(request) !== 'slow') return value;
+    if (unanswered.includes(request)) twiceAtOnce.push(request);
+    unanswered.push(request);
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        unanswered.splice(unanswered.indexOf(request), 1);
+        resolve(value);
+      }, SLOW_MS);
+    });
+  }
 
   function rustSide(cmd: string, payload: unknown): unknown {
     const args = payload as { ticker: string; modules: string[]; rid: number; clientConfig: { url: string; connectTimeout?: number } };
@@ -36,9 +52,9 @@ describe('v1.8.0 r19: what a refresh sends, with the plugin\'s own code and a ma
         case 'refused':
           return Promise.reject(`yahoo quoteSummary ${args.ticker} failed: 429 Too Many Requests`);
         default:
-          return JSON.stringify({
+          return answer(request, JSON.stringify({
             quoteSummary: { result: [{ assetProfile: { sector: 'Utilities', industry: 'Regulated Electric' }, price: { quoteType: 'EQUITY' } }], error: null },
-          });
+          }));
       }
     }
     if (cmd === 'plugin:http|fetch') {
@@ -52,7 +68,7 @@ describe('v1.8.0 r19: what a refresh sends, with the plugin\'s own code and a ma
       const how = network(`${chart.ticker} price`);
       if (how === 'silent') return new Promise((_, reject) => { chart.cancel = () => reject('Request canceled'); });
       if (how === 'offline') return Promise.reject('error sending request for url');
-      return { status: how === 'refused' ? 429 : 200, statusText: '', url: '', headers: [], rid: args.rid };
+      return answer(`${chart.ticker} price`, { status: how === 'refused' ? 429 : 200, statusText: '', url: '', headers: [], rid: args.rid });
     }
     if (cmd === 'plugin:http|fetch_cancel') {
       cancelled.push(chart.ticker);
@@ -78,6 +94,8 @@ describe('v1.8.0 r19: what a refresh sends, with the plugin\'s own code and a ma
     sent = [];
     charts = [];
     cancelled = [];
+    unanswered = [];
+    twiceAtOnce = [];
     mockIPC(rustSide);
   });
 
@@ -212,6 +230,112 @@ describe('v1.8.0 r19: what a refresh sends, with the plugin\'s own code and a ma
         { ticker: 'QNEW', name: null, asset_class: 'OTHER', sector: null },
         { ticker: 'QXYZ', name: null, asset_class: 'OTHER', sector: null },
       ]);
+    });
+  });
+
+  describe('when one is asked for while another runs (C081)', () => {
+    const FIRST_REFRESH = [
+      'AAPL price', 'AAPL summaryDetail+price',
+      'BND price', 'BND summaryDetail+price', 'BND topHoldings', 'BND topHoldings',
+      'QNEW assetProfile', 'QNEW fundProfile+price', 'QNEW price', 'QNEW summaryDetail+price',
+      'QXYZ assetProfile', 'QXYZ fundProfile+price', 'QXYZ price', 'QXYZ summaryDetail+price',
+      'VTI price', 'VTI summaryDetail+price', 'VTI topHoldings', 'VTI topHoldings',
+    ];
+    const NEXT_REFRESH = [
+      'AAPL summaryDetail+price', 'BND summaryDetail+price', 'BND topHoldings', 'BND topHoldings',
+      'QNEW summaryDetail+price', 'QXYZ summaryDetail+price', 'VTI summaryDetail+price', 'VTI topHoldings', 'VTI topHoldings',
+    ];
+
+    it('it joins that one: every request is sent once and both get its result', async () => {
+      await household();
+      network = () => 'slow';
+      const first = runMarketDataRefresh(db);
+      await vi.advanceTimersByTimeAsync(2_500);
+      const { result: [a, b] } = await ends(Promise.all([first, runMarketDataRefresh(db)]));
+
+      expect([...sent].sort()).toEqual(FIRST_REFRESH);
+      expect(twiceAtOnce).toEqual([]);
+      expect(b).toBe(a);
+      expect(a.snapshot).toMatchObject({ status: 'ok', result: { upserted: [1, 2], partial: [] } });
+    });
+
+    it('one that has ended is not answered from memory', async () => {
+      await household();
+      const { result: first } = await ends(runMarketDataRefresh(db));
+      sent = [];
+      const { result: second } = await ends(runMarketDataRefresh(db));
+      expect([...sent].sort()).toEqual(NEXT_REFRESH);
+      expect(second).not.toBe(first);
+    });
+
+    it('a holding added meanwhile is read by one more run after it, however many ask', async () => {
+      const accountId = await account('Brokerage', ['QNEW']);
+      network = () => 'slow';
+      const first = runMarketDataRefresh(db);
+      await vi.advanceTimersByTimeAsync(500);
+      await hold(accountId, 'QXYZ');
+      const asked = [1, 2, 3].map(() => runMarketDataRefresh(db, { afterCurrent: true }));
+      const { result } = await ends(Promise.all([first, ...asked]));
+
+      expect(sent.slice(0, 4).sort()).toEqual(['QNEW assetProfile', 'QNEW fundProfile+price', 'QNEW price', 'QNEW summaryDetail+price']);
+      expect(sent.slice(4).sort()).toEqual([
+        'QNEW summaryDetail+price', 'QXYZ assetProfile', 'QXYZ fundProfile+price', 'QXYZ price', 'QXYZ summaryDetail+price',
+      ]);
+      expect(twiceAtOnce).toEqual([]);
+      expect(result[1]).not.toBe(result[0]);
+      expect(result[2]).toBe(result[1]);
+      expect(result[3]).toBe(result[1]);
+      expect(await rowsOf(['QNEW', 'QXYZ'])).toHaveLength(2);
+      expect(await db.select('SELECT total_value FROM account_snapshots')).toEqual([{ total_value: 2000 }]);
+    });
+
+    it('a holding added during that run gets one more', async () => {
+      const accountId = await account('Brokerage', ['QNEW']);
+      network = () => 'slow';
+      const first = runMarketDataRefresh(db);
+      const second = runMarketDataRefresh(db, { afterCurrent: true });
+      await ends(first);
+      await vi.advanceTimersByTimeAsync(500);
+      await hold(accountId, 'QXYZ');
+      const third = runMarketDataRefresh(db, { afterCurrent: true });
+      await ends(Promise.all([second, third]));
+      expect(sent.filter((r) => r === 'QNEW summaryDetail+price')).toHaveLength(3);
+      expect(sent.filter((r) => r === 'QXYZ price')).toHaveLength(1);
+    });
+
+    it('with none running, a refresh asked for because of a new holding starts at once', async () => {
+      await account('Brokerage', ['QNEW']);
+      const run = runMarketDataRefresh(db, { afterCurrent: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toContain('QNEW price');
+      await ends(run);
+    });
+
+    it('a refresh of another database is another refresh', async () => {
+      await account('Brokerage', ['QNEW']);
+      const other = new SqliteAdapter(':memory:');
+      await runMigrations(other, await loadAllMigrations());
+      network = () => 'slow';
+      const { result: [here, there] } = await ends(Promise.all([runMarketDataRefresh(db), runMarketDataRefresh(other)]));
+      expect(here.snapshot).toMatchObject({ status: 'ok', result: { upserted: [1] } });
+      expect(there.snapshot).toMatchObject({ status: 'ok', result: { upserted: [] } });
+      await other.close();
+    });
+
+    it('holdings added a few seconds apart are asked for by one run after the other', async () => {
+      await household();
+      network = () => 'slow';
+      fetchMarketDataOnAdd(db);
+      await vi.advanceTimersByTimeAsync(2_500);
+      await hold(1, 'QADD');
+      fetchMarketDataOnAdd(db);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(twiceAtOnce).toEqual([]);
+      expect([...sent].sort()).toEqual([
+        ...FIRST_REFRESH, ...NEXT_REFRESH, 'QADD assetProfile', 'QADD fundProfile+price', 'QADD price', 'QADD summaryDetail+price',
+      ].sort());
+      expect(await db.select('SELECT total_value FROM account_snapshots WHERE account_id = 1')).toEqual([{ total_value: 4000 }]);
     });
   });
 });

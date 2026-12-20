@@ -19,7 +19,7 @@ let trailing: ReturnType<typeof setTimeout> | null = null;
  * for the next cadence-due refresh — up to 24h on DAILY, 7d on WEEKLY,
  * forever on MANUAL — so fresh holdings showed $0 with no hint why.
  *
- * Behavior: a lone add runs `runMarketDataRefresh` immediately (leading
+ * Behavior: a lone add queues `runMarketDataRefresh` immediately (leading
  * edge); further adds inside the burst window coalesce into ONE trailing
  * refresh after the window, which picks up every ticker added during the
  * burst (the refresh derives its ticker set from holdings.listAll()). The
@@ -40,14 +40,14 @@ export function fetchMarketDataOnAdd(db: Database): void {
   const now = Date.now();
   if (trailing === null && now - lastRunAt > BURST_WINDOW_MS) {
     lastRunAt = now;
-    void runMarketDataRefresh(db);
+    void runMarketDataRefresh(db, { afterCurrent: true });
     return;
   }
   if (trailing === null) {
     trailing = setTimeout(() => {
       trailing = null;
       lastRunAt = Date.now();
-      void runMarketDataRefresh(db);
+      void runMarketDataRefresh(db, { afterCurrent: true });
     }, BURST_WINDOW_MS);
   }
 }

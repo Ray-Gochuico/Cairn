@@ -35,6 +35,9 @@ function toErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+const running = new WeakMap<Database, Promise<MarketDataRefreshResult>>();
+const queued = new WeakMap<Database, Promise<MarketDataRefreshResult>>();
+
 /**
  * Run the three background market-data derivations — the stale fund-holdings
  * sync, the per-ticker sector/industry enrichment, and today's per-account
@@ -58,7 +61,29 @@ function toErrorMessage(err: unknown): string {
  * snapshots store is reloaded so mounted dashboards refeed (same for the
  * fund stores and the tickers store on their branches).
  */
-export function runMarketDataRefresh(db: Database): Promise<MarketDataRefreshResult> {
+export function runMarketDataRefresh(
+  db: Database,
+  { afterCurrent = false }: { afterCurrent?: boolean } = {},
+): Promise<MarketDataRefreshResult> {
+  const current = running.get(db);
+  if (!current) {
+    const run = refreshOnce(db).finally(() => running.delete(db));
+    running.set(db, run);
+    return run;
+  }
+  if (!afterCurrent) return current;
+  let next = queued.get(db);
+  if (!next) {
+    next = current.then(() => {
+      queued.delete(db);
+      return runMarketDataRefresh(db);
+    });
+    queued.set(db, next);
+  }
+  return next;
+}
+
+function refreshOnce(db: Database): Promise<MarketDataRefreshResult> {
   // Refresh stale fund-of-funds holdings so the Concentration look-through
   // sees up-to-date weights. Independent of snapshot derivation — its own
   // branch so a Yahoo failure in either doesn't block the other, and a
