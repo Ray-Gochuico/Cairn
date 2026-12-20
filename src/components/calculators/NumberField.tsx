@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { NumberValueInput } from '@/components/ui/number-value-input';
 
 interface NumberFieldProps {
   id: string;
@@ -46,20 +46,13 @@ export function NumberField({ id, label, ariaLabel, value, onChange, suffix, ste
         )}
       </Label>
       <div className="flex items-center gap-1">
-        <Input
+        <NumberValueInput
           id={id}
-          type="number"
           step={step}
           min={min}
           aria-label={ariaLabel}
-          value={value === null ? '' : String(value)}
-          onChange={(e) => {
-            const raw = e.target.value;
-            if (raw === '') return onChange(null);
-            const n = Number(raw);
-            if (!Number.isFinite(n)) return onChange(null);
-            onChange(min != null ? Math.max(min, n) : n);
-          }}
+          value={value}
+          onValueChange={(n) => onChange(n !== null && min != null ? Math.max(min, n) : n)}
         />
         {suffix && <span className="text-sm text-muted-foreground">{suffix}</span>}
       </div>
