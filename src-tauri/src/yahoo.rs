@@ -28,7 +28,7 @@
 //! rate-limited — e.g. a "Force refresh sectors" click over N funds previously
 //! fired N separate getcrumb requests in parallel, each compounding the abuse.
 
-use reqwest::Client;
+use reqwest::{Client, ClientBuilder};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -40,6 +40,8 @@ const CRUMB_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// without touching the network, so a single rate-limit response doesn't
 /// snowball into N parallel retries from N concurrent callers.
 const CRUMB_FAILURE_COOLDOWN: Duration = Duration::from_secs(10 * 60);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 const COOKIE_URL: &str = "https://fc.yahoo.com";
 const CRUMB_URL: &str = "https://query1.finance.yahoo.com/v1/test/getcrumb";
 const QUOTE_SUMMARY_BASE: &str = "https://query2.finance.yahoo.com/v10/finance/quoteSummary";
@@ -163,16 +165,26 @@ pub struct YahooState {
     crumb: Arc<Mutex<CrumbState>>,
 }
 
+fn client_builder(connect_timeout: Duration, answer_timeout: Duration) -> ClientBuilder {
+    // The client's DEFAULT UA is the honest price-path UA. The spoofed
+    // composition UA is attached per-request (see `ensure_crumb` /
+    // `send_quote_summary`) so the spoof can't leak onto any request that
+    // doesn't explicitly opt into it. This is the confined-spoof posture
+    // documented above `PRICE_USER_AGENT`.
+    Client::builder()
+        .cookie_store(true)
+        .user_agent(user_agent_for(RequestKind::Price))
+        .connect_timeout(connect_timeout)
+        .timeout(answer_timeout)
+}
+
+fn body_error(e: reqwest::Error, timed_out: &str, broken_off: &str) -> String {
+    format!("{}: {}", if e.is_timeout() { timed_out } else { broken_off }, e)
+}
+
 impl YahooState {
     pub fn new() -> Self {
-        // The client's DEFAULT UA is the honest price-path UA. The spoofed
-        // composition UA is attached per-request (see `ensure_crumb` /
-        // `send_quote_summary`) so the spoof can't leak onto any request that
-        // doesn't explicitly opt into it. This is the confined-spoof posture
-        // documented above `PRICE_USER_AGENT`.
-        let client = Client::builder()
-            .cookie_store(true)
-            .user_agent(user_agent_for(RequestKind::Price))
+        let client = client_builder(CONNECT_TIMEOUT, ANSWER_TIMEOUT)
             .build()
             .expect("reqwest client should build");
         Self {
@@ -256,7 +268,7 @@ impl YahooState {
         let crumb = match res.text().await {
             Ok(body) => body.trim().to_string(),
             Err(e) => {
-                let msg = format!("yahoo getcrumb body error: {}", e);
+                let msg = body_error(e, "yahoo getcrumb network error", "yahoo getcrumb body error");
                 Self::enter_cooldown(&mut guard, msg.clone());
                 return Err(msg);
             }
@@ -354,7 +366,7 @@ impl YahooState {
             return retry
                 .text()
                 .await
-                .map_err(|e| format!("yahoo quoteSummary retry body error: {}", e));
+                .map_err(|e| body_error(e, "yahoo quoteSummary network error", "yahoo quoteSummary retry body error"));
         }
 
         if !status.is_success() {
@@ -362,7 +374,7 @@ impl YahooState {
         }
         res.text()
             .await
-            .map_err(|e| format!("yahoo quoteSummary body error: {}", e))
+            .map_err(|e| body_error(e, "yahoo quoteSummary network error", "yahoo quoteSummary body error"))
     }
 }
 
@@ -447,5 +459,105 @@ mod tests {
             "the confined-spoof posture requires the price path (honest) and \
              composition path (spoofed) to use distinct UAs"
         );
+    }
+
+    const SHORT: Duration = Duration::from_millis(200);
+    const LONG: Duration = Duration::from_secs(60);
+    const PATIENCE: Duration = Duration::from_secs(5);
+
+    fn server_that_stalls_after(answer: &'static [u8]) -> std::net::SocketAddr {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut open = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(answer);
+                open.push(stream);
+            }
+        });
+        addr
+    }
+
+    fn local_client(connect_timeout: Duration, answer_timeout: Duration) -> Client {
+        client_builder(connect_timeout, answer_timeout).no_proxy().build().unwrap()
+    }
+
+    #[test]
+    fn yahoo_gets_ten_seconds_to_connect_and_thirty_for_the_whole_answer() {
+        assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(10));
+        assert_eq!(ANSWER_TIMEOUT, Duration::from_secs(30));
+        let client = format!("{:?}", YahooState::new().client);
+        assert!(client.contains("TotalTimeout: 30s"), "{client}");
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_is_never_completed_is_given_up_after_the_connect_timeout() {
+        let silent = server_that_stalls_after(b"");
+        let request = local_client(SHORT, LONG).get(format!("https://{silent}/")).send();
+        let error = tokio::time::timeout(PATIENCE, request).await.expect("still connecting").unwrap_err();
+        assert!(error.is_timeout() && error.is_connect(), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_request_that_gets_no_answer_is_given_up_after_the_answer_timeout() {
+        let silent = server_that_stalls_after(b"");
+        let request = local_client(LONG, SHORT).get(format!("http://{silent}/")).send();
+        let error = tokio::time::timeout(PATIENCE, request).await.expect("still waiting").unwrap_err();
+        assert!(error.is_timeout(), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_stops_half_way_is_given_up_after_the_answer_timeout() {
+        let stalls = server_that_stalls_after(b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nhalf");
+        let res = local_client(LONG, SHORT).get(format!("http://{stalls}/")).send().await.unwrap();
+        let error = tokio::time::timeout(PATIENCE, res.text()).await.expect("still reading").unwrap_err();
+        assert!(error.is_timeout(), "{error:?}");
+        let message = body_error(error, "yahoo quoteSummary network error", "yahoo quoteSummary body error");
+        assert!(message.starts_with("yahoo quoteSummary network error: "), "{message}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_cut_off_is_still_a_body_error() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nhalf");
+        });
+        let error = local_client(LONG, LONG).get(format!("http://{addr}/")).send().await.unwrap().text().await.unwrap_err();
+        let message = body_error(error, "yahoo quoteSummary network error", "yahoo quoteSummary body error");
+        assert!(message.starts_with("yahoo quoteSummary body error: "), "{message}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_within_the_limits_is_read_whole() {
+        let answers = server_that_stalls_after(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\nbody");
+        let body = local_client(PATIENCE, PATIENCE).get(format!("http://{answers}/")).send().await.unwrap().text().await.unwrap();
+        assert_eq!(body, "body");
+    }
+
+    #[tokio::test]
+    async fn one_silent_request_does_not_hold_back_the_later_ones() {
+        let silent = server_that_stalls_after(b"");
+        let client = ["fc.yahoo.com", "query1.finance.yahoo.com", "query2.finance.yahoo.com"]
+            .into_iter()
+            .fold(client_builder(SHORT, SHORT).no_proxy(), |builder, host| builder.resolve(host, silent))
+            .build()
+            .unwrap();
+        let state = YahooState { client, crumb: Arc::new(Mutex::new(CrumbState::Empty)) };
+        let modules = ["price".to_string()];
+        let both = async {
+            tokio::join!(state.fetch_quote_summary("VTI", &modules), state.fetch_quote_summary("BND", &modules))
+        };
+        let (first, second) = tokio::time::timeout(PATIENCE, both).await.expect("still holding the crumb");
+        let first = first.unwrap_err();
+        assert!(first.starts_with("yahoo getcrumb network error: "), "{first}");
+        let second = second.unwrap_err();
+        assert!(second.starts_with("yahoo getcrumb rate-limited (last error: yahoo getcrumb network error: "), "{second}");
     }
 }
