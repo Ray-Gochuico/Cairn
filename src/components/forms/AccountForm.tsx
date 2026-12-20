@@ -268,7 +268,7 @@ export default function AccountForm({
               <Input
                 id="apyRatePercent"
                 type="number"
-                step="0.01"
+                step="any"
                 min="0"
                 max="15"
                 placeholder="0.0"
@@ -318,7 +318,7 @@ export default function AccountForm({
                     <Input
                       id="employerMatchPctPercent"
                       type="number"
-                      step="1"
+                      step="any"
                       min="0"
                       max="100"
                       placeholder="50"
@@ -336,7 +336,7 @@ export default function AccountForm({
                     <Input
                       id="employerMatchLimitPctPercent"
                       type="number"
-                      step="1"
+                      step="any"
                       min="0"
                       max="100"
                       placeholder="6"

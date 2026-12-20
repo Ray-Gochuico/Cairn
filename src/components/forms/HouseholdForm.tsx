@@ -338,7 +338,7 @@ export default function HouseholdForm({
               <div className="relative">
                 <NumberInput
                   id="withdrawalRatePercent"
-                  step="0.1"
+                  step="any"
                   className="pr-7 tabular-nums"
                   {...form.register('withdrawalRatePercent', { valueAsNumber: true })}
                   aria-invalid={form.formState.errors.withdrawalRatePercent ? true : undefined}
@@ -361,7 +361,7 @@ export default function HouseholdForm({
               <div className="relative">
                 <NumberInput
                   id="inflationAssumptionPercent"
-                  step="0.1"
+                  step="any"
                   className="pr-7 tabular-nums"
                   {...form.register('inflationAssumptionPercent', { valueAsNumber: true })}
                   aria-invalid={form.formState.errors.inflationAssumptionPercent ? true : undefined}
@@ -410,7 +410,7 @@ export default function HouseholdForm({
                     <Label htmlFor={`growth-rate-${i}`} className="text-xs">Rate (%)</Label>
                     <NumberInput
                       id={`growth-rate-${i}`}
-                      step="0.1"
+                      step="any"
                       className="tabular-nums"
                       {...form.register(`growthScenariosPercent.${i}.ratePercent`, { valueAsNumber: true })}
                       aria-invalid={form.formState.errors.growthScenariosPercent?.[i]?.ratePercent ? true : undefined}

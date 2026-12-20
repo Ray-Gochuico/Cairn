@@ -283,7 +283,7 @@ export default function LoanForm({
               <div className="relative">
                 <NumberInput
                   id="interestRatePercent"
-                  step="0.01"
+                  step="any"
                   className="pr-7 tabular-nums"
                   {...form.register('interestRatePercent', { valueAsNumber: true })}
                   onBlur={tryAutoFillMonthlyPayment}

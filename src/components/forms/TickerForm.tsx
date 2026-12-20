@@ -142,7 +142,7 @@ export default function TickerForm({ values, onSubmit, onCancel, submitLabel = '
               <Input
                 id="leverageFactor"
                 type="number"
-                step="0.1"
+                step="any"
                 min="0"
                 {...form.register('leverageFactor', { valueAsNumber: true })}
                 aria-invalid={form.formState.errors.leverageFactor ? true : undefined}

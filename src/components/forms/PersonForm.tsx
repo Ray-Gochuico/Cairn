@@ -291,7 +291,7 @@ export default function PersonForm({
                 <Input
                   id="pretax401kPctPercent"
                   type="number"
-                  step="0.1"
+                  step="any"
                   className="pr-8"
                   {...form.register('pretax401kPctPercent', { valueAsNumber: true })}
                 />

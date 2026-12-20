@@ -202,7 +202,7 @@ export default function HoldingForm({
               ? 'target allocation (%) — margin allowed, sum can exceed 100%'
               : 'target allocation (%)'
           }
-          step="1"
+          step="any"
           // "%" not "30": with a visible Target % title above the column, a
           // numeric placeholder reads like a prefilled value (W19 polish).
           placeholder="%"
