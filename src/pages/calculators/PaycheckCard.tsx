@@ -9,6 +9,7 @@ import { computePaycheck, FEDERAL_LIABILITY_CAVEAT } from '@/lib/calculators/pay
 import { useHouseholdTaxContext } from '@/lib/calculators/use-household-tax-context';
 import { aggregateHouseholdPretax } from '@/lib/calculators/supplemental-wage';
 import { computeTotalTax } from '@/lib/tax';
+import { cityStandardDeduction } from '@/lib/city-standard-deduction';
 import { formatCurrency } from '@/lib/format';
 import { CONTRIBUTION_LIMITS_2026 } from '@/lib/contribution-limits';
 import { PAYCHECK_PERIODS, periodsPerYear, type PaycheckPeriod } from '@/lib/paycheck-periods';
@@ -119,7 +120,7 @@ export function PaycheckCard({ cardId }: PaycheckCardProps = {}) {
       standardDeduction: {
         federal: federal.standardDeduction,
         state: state.standardDeduction,
-        city: city?.standardDeduction ?? 0,
+        city: cityStandardDeduction(city, state),
       },
       pretax,
     });
@@ -167,7 +168,7 @@ export function PaycheckCard({ cardId }: PaycheckCardProps = {}) {
       standardDeduction: {
         federal: federal.standardDeduction,
         state: state.standardDeduction,
-        city: city?.standardDeduction ?? 0,
+        city: cityStandardDeduction(city, state),
       },
       pretax: othersAgg.pretax,
     });

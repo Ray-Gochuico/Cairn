@@ -19,6 +19,9 @@ const NYC_BRACKETS = [
   { min: 50000, max: null, rate: 0.03876 },
 ];
 const NYC_TAX_A_MONTH_ON_100K = `–$${Math.round(
+  (12000 * 0.03078 + 13000 * 0.03762 + 25000 * 0.03819 + (50000 - 8000) * 0.03876) / 12,
+)}`;
+const NYC_TAX_A_MONTH_ON_100K_IN_NJ = `–$${Math.round(
   (12000 * 0.03078 + 13000 * 0.03762 + 25000 * 0.03819 + 50000 * 0.03876) / 12,
 )}`;
 
@@ -95,7 +98,7 @@ describe('PaycheckCalculator — a saved city holds at open', () => {
     await screen.findByTestId('paycheck-calc-takehome');
     expect(stateInput()).toHaveValue('NJ');
     expect(resetButton()).toBeDisabled();
-    expect(within(cityTaxRow()).getByText(NYC_TAX_A_MONTH_ON_100K)).toBeInTheDocument();
+    expect(within(cityTaxRow()).getByText(NYC_TAX_A_MONTH_ON_100K_IN_NJ)).toBeInTheDocument();
   });
 
   it("the user's own state edit to a state the city does not match clears the city, and Reset to my data brings it back (designed)", async () => {

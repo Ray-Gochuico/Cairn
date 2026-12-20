@@ -16,6 +16,7 @@ import { useCalculatorState } from '@/lib/calculator-state';
 import { NumberField } from '@/components/calculators/NumberField';
 import { NotModeledDisclosure } from '@/components/calculators/NotModeledDisclosure';
 import { ResultRow } from '@/components/calculators/ResultRow';
+import { cityStandardDeduction } from '@/lib/city-standard-deduction';
 import { EarnerSelect } from '@/components/calculators/EarnerSelect';
 import { useSelectedEarner } from '@/lib/calculators/use-selected-earner';
 import { useCalcScope } from '@/lib/calculators/use-calc-scope';
@@ -162,7 +163,7 @@ export function SupplementalPayCard({ cardId }: SupplementalPayCardProps = {}) {
       standardDeduction: {
         federal: tax.federal.standardDeduction,
         state: tax.state.standardDeduction,
-        city: tax.city?.standardDeduction ?? 0,
+        city: cityStandardDeduction(tax.city, tax.state),
       },
       // Wave-9 F1: per-earner SS wage bases; the wages ride on the earner.
       perPersonBaseSalary: persons.map((p) => p.annualSalaryPretax),

@@ -18,6 +18,7 @@ import { atLeastDecimals, fractionToPercent, percentToFraction } from '@/lib/per
 import { incomeTrajectory } from '@/lib/whatif/income-trajectory';
 import { formatCurrency } from '@/lib/format';
 import { computeTotalTax } from '@/lib/tax';
+import { cityStandardDeduction } from '@/lib/city-standard-deduction';
 import { taxBucketForAccount } from '@/lib/account-tax-classification';
 import { monthlyExpenseFromPeriods } from '@/lib/scenarios/apply-real';
 import { GapAllocationEditor } from './GapAllocationEditor';
@@ -143,7 +144,7 @@ export default function IncomePopover({ open, onOpenChange }: Props) {
         standardDeduction: {
           federal: fedRule?.standardDeduction ?? 0,
           state: stateRule?.standardDeduction ?? 0,
-          city: cityRule?.standardDeduction ?? 0,
+          city: cityStandardDeduction(cityRule, stateRule),
         },
         pretax: { pretax401k: 0, pretaxHealth: 0, pretaxDcfsa: 0, pretaxHsa: 0 },
       });
