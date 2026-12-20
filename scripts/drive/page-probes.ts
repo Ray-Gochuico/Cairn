@@ -409,6 +409,18 @@ export function mainAreasProbe(args: { roles: readonly string[] }): MainAreas {
     }
     return ['html', ...parts].join(' > ');
   };
+  const keepsItsWords = (el: Element): boolean => {
+    const style = getComputedStyle(el);
+    return style.contentVisibility === 'hidden' && style.display !== 'inline' && style.display !== 'contents';
+  };
+  const keptBack = (el: Element): boolean => {
+    let box = el;
+    while (box.parentElement !== null && getComputedStyle(box).display === 'contents') box = box.parentElement;
+    if (!box.checkVisibility()) return true;
+    if (box === el) return false;
+    if (box instanceof HTMLDetailsElement && !box.open) return !(box.querySelector(':scope > summary')?.contains(el) ?? false);
+    return keepsItsWords(box);
+  };
   const notDrawn = (el: Element): string | null => {
     const marked = el.closest('[hidden]');
     if (marked !== null) return marked === el ? 'it has the hidden attribute' : `${pathOf(marked)} around it has the hidden attribute`;
@@ -416,7 +428,9 @@ export function mainAreasProbe(args: { roles: readonly string[] }): MainAreas {
       if (getComputedStyle(node).display === 'none') return node === el ? 'it is display none' : `${pathOf(node)} around it is display none`;
     }
     const visibility = getComputedStyle(el).visibility;
-    return visibility === 'hidden' || visibility === 'collapse' ? `it is visibility ${visibility}` : null;
+    if (visibility === 'hidden' || visibility === 'collapse') return `it is visibility ${visibility}`;
+    if (keptBack(el)) return 'a box around it keeps the browser from drawing it';
+    return keepsItsWords(el) ? 'it is content-visibility hidden' : null;
   };
   const hiddenBy = (el: Element): string | null => {
     const quiet = el.closest('[aria-hidden="true" i]');

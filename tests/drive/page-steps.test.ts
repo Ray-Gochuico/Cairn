@@ -3714,6 +3714,90 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(passed(one)).toBe('one main area (main#now) at /now\ndiv#root > main:nth-of-type(1) is not counted: it is display none');
     });
 
+    it('does not count a main area that a closed details or content-visibility hidden keeps from being drawn, and counts it once the details is open', async () => {
+      const MAIN = '<main><h1>Setup</h1></main>';
+      const KEPT = (where: string) => `${where} is not counted: a box around it keeps the browser from drawing it`;
+      const refused = async (html: string, details: string[]): Promise<void> => {
+        const outcome = await step(await site(shell(html), '/setup'), 'expect-one-main-area');
+        expect(failed(outcome)).toBe('The page has no main area (at /setup).');
+        expect(outcome.details).toEqual(details);
+        await context?.close();
+      };
+      await refused(`<details><summary>More</summary>${MAIN}</details>`, [KEPT('div#root > details > main')]);
+      await refused(`<div style="content-visibility:hidden">${MAIN}</div>`, [KEPT('div#root > div > main')]);
+      await refused('<main style="content-visibility:hidden"><h1>Setup</h1></main>', ['div#root > main is not counted: it is content-visibility hidden']);
+      const open = await site(shell(`<details open><summary>More</summary>${MAIN}</details>`), '/setup');
+      expect(passed(await step(open, 'expect-one-main-area'))).toBe('one main area (div#root > details > main) at /setup');
+      await context?.close();
+      const beside = await site(shell(`<details><summary>Old</summary>${MAIN}</details><main id="now"><h1>Now</h1></main>`), '/now');
+      expect(passed(await step(beside, 'expect-one-main-area'))).toBe(`one main area (main#now) at /now\n${KEPT('div#root > details > main')}`);
+    });
+
+    it('counts a main area shown with display contents by the box it lies in, since its words are drawn there', async () => {
+      const MAIN = '<main style="display:contents"><h1>Setup</h1></main>';
+      const shown = await site(shell(MAIN), '/setup');
+      expect(passed(await step(shown, 'expect-one-main-area'))).toBe('one main area (div#root > main) at /setup');
+      await context?.close();
+      const closed = await site(shell(`<details><summary>More</summary><div style="display:contents">${MAIN}</div></details>`), '/setup');
+      const outcome = await step(closed, 'expect-one-main-area');
+      expect(failed(outcome)).toBe('The page has no main area (at /setup).');
+      expect(outcome.details).toEqual(['div#root > details > div > main is not counted: a box around it keeps the browser from drawing it']);
+    });
+
+    it('counts a main area by whether it is drawn as the browser tree of a screen reader does, other than in a canvas, below the window and where its own words are kept from being drawn', async () => {
+      await site(shell(''), '/drawn');
+      const MAINS = ['<main><h1>Words</h1></main>', '<main style="display:contents"><h1>Words</h1></main>', '<main style="display:contents">Words</main>', '<main style="display:contents"></main>', '<main style="display:inline">Words</main>', '<main style="width:0;height:0;overflow:hidden"><h1>Words</h1></main>'];
+      const AROUND: Array<(main: string) => string> = [
+        (main) => main,
+        (main) => `<details><summary>S</summary>${main}</details>`,
+        (main) => `<details open><summary>S</summary>${main}</details>`,
+        (main) => `<details><summary>S ${main}</summary><p>x</p></details>`,
+        (main) => `<details><summary>S</summary><summary>${main}</summary></details>`,
+        (main) => `<details><summary><details><summary>S</summary>${main}</details></summary><p>x</p></details>`,
+        (main) => `<details><summary><details open><summary>S</summary>${main}</details></summary><p>x</p></details>`,
+        (main) => `<details><summary>S</summary><details open><summary>S</summary>${main}</details></details>`,
+        (main) => `<details><summary>S</summary><div style="display:contents">${main}</div></details>`,
+        (main) => `<div style="content-visibility:hidden">${main}</div>`,
+        (main) => `<div style="content-visibility:hidden"><div>${main}</div></div>`,
+        (main) => `<span style="content-visibility:hidden">${main}</span>`,
+        (main) => `<div style="display:contents;content-visibility:hidden">${main}</div>`,
+        (main) => `<div style="display:inline-block;content-visibility:hidden">${main}</div>`,
+        (main) => `<div style="content-visibility:auto">${main}</div>`,
+        (main) => `<div hidden="until-found">${main}</div>`,
+        (main) => `<div style="display:none">${main}</div>`,
+        (main) => `<div style="visibility:hidden">${main}</div>`,
+        (main) => `<svg width="200" height="60"><foreignObject width="200" height="60">${main}</foreignObject></svg>`,
+        (main) => `<div style="opacity:0">${main}</div>`,
+        (main) => `<div style="width:0;height:0;overflow:hidden">${main}</div>`,
+      ];
+      const cdp = await context!.newCDPSession(pageNow());
+      const look = async (html: string): Promise<{ counted: number; inTree: number }> => {
+        await pageNow().evaluate(async (inner) => {
+          document.body.innerHTML = `<div id="root">${inner}</div>`;
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        }, html);
+        const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+        const inTree = nodes.filter((node) => !node.ignored && node.role?.value === 'main').length;
+        return { counted: (await pageNow().evaluate(mainAreasProbe, { roles: ARIA_ROLES })).mains.length, inTree };
+      };
+      const differ: string[] = [];
+      const counts = [0, 0];
+      for (const main of MAINS) {
+        for (const around of AROUND) {
+          const { counted, inTree } = await look(around(main));
+          counts[counted] += 1;
+          if (counted !== inTree) differ.push(`${around(main)}: ${counted} counted, ${inTree} in the tree`);
+        }
+      }
+      expect(differ).toEqual([]);
+      expect(counts[0]).toBeGreaterThan(40);
+      expect(counts[1]).toBeGreaterThan(40);
+      expect(await look(`<video>${MAINS[0]}</video>`)).toEqual({ counted: 0, inTree: 0 });
+      expect(await look(`<canvas>${MAINS[0]}</canvas>`)).toEqual({ counted: 0, inTree: 1 });
+      expect(await look(`<div style="height:9000px"></div><div style="content-visibility:auto">${MAINS[0]}</div>`)).toEqual({ counted: 1, inTree: 0 });
+      expect(await look('<main style="content-visibility:hidden"><h1>Words</h1></main>')).toEqual({ counted: 0, inTree: 1 });
+    });
+
     it('reads a role in any case of its letters: a second main area written MAIN is counted, one written Main passes, and a main element made PRESENTATION is not one', async () => {
       const two = await site(shell('<main><h1>One</h1></main><div role="MAIN"><h1>Two</h1></div>'), '/two');
       expect(failed(await step(two, 'expect-one-main-area'))).toBe('The page has 2 main areas (at /two): div#root > main and div#root > div[role=MAIN].');
