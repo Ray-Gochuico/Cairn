@@ -9,6 +9,7 @@ import { useSettingsStore } from '@/stores/settings-store';
 import { useHousingPaymentsStore } from '@/stores/housing-payments-store';
 import { useAssetValueSnapshotsStore } from '@/stores/asset-value-snapshots-store';
 import { latestAssetValue } from '@/lib/latest-value';
+import { linkedLoanBalanceByAssetId } from '@/lib/loan-collateral';
 import { AssetSnapshotOwnerType, LoanType } from '@/types/enums';
 import { filterByOwnerPersonId } from '@/lib/filter-by-view';
 import { useViewFilter } from '@/lib/use-view-filter';
@@ -536,26 +537,10 @@ export default function Property() {
   // type can be explicitly collateralized against a property. Resolve the
   // linked balance from either edge, any type, summing multiple liens and
   // deduping loans linked via both edges at once.
-  const linkedLoanBalanceByPropertyId = useMemo(() => {
-    const map = new Map<number, number>();
-    for (const p of properties) {
-      if (p.id == null) continue;
-      const seen = new Set<number>();
-      let sum = 0;
-      let any = false;
-      for (const l of loans) {
-        const linked =
-          (p.linkedLoanId != null && l.id === p.linkedLoanId) ||
-          (l.linkedPropertyId != null && l.linkedPropertyId === p.id);
-        if (!linked || l.id == null || seen.has(l.id)) continue;
-        seen.add(l.id);
-        sum += l.currentBalance;
-        any = true;
-      }
-      if (any) map.set(p.id, sum);
-    }
-    return map;
-  }, [properties, loans]);
+  const linkedLoanBalanceByPropertyId = useMemo(
+    () => linkedLoanBalanceByAssetId(properties, loans, 'linkedPropertyId'),
+    [properties, loans],
+  );
 
   const personNameById = useMemo(
     () =>

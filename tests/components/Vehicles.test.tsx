@@ -945,6 +945,69 @@ describe('Vehicles page — gas card with configurable category set', () => {
   });
 });
 
+describe('Vehicles page — a linked loan counts from either side (v1.8.0 app-r15 F2, C028)', () => {
+  beforeEach(() => {
+    resetStores();
+  });
+
+  const mkLoan = (overrides: Record<string, unknown>) => ({
+    id: 99, householdId: 1, obligorPersonId: null, name: 'SUV loan', type: 'AUTO',
+    originalAmount: 20000, currentBalance: 18000, interestRate: 0.05, termMonths: 60,
+    firstPaymentDate: '2026-01-01', monthlyPayment: 377.42, extraPaymentDefault: 0,
+    linkedPropertyId: null, linkedVehicleId: null,
+    ...overrides,
+  });
+
+  function renderSuv(linkedLoanId: number | null, loans: Record<string, unknown>[]) {
+    useVehiclesStore.setState({
+      vehicles: [{
+        id: 8, householdId: 1, ownerPersonId: null, name: 'Family SUV', year: null, make: null, model: null,
+        purchaseDate: null, purchasePrice: 30000, currentEstimatedValue: 24000,
+        linkedLoanId, excludedFromNetWorth: false,
+      }] as never,
+      isLoading: false, error: null, load: async () => {},
+    } as never);
+    useLoansStore.setState({
+      loans: loans.map(mkLoan) as never,
+      isLoading: false, error: null, load: async () => {},
+    } as never);
+    renderPage();
+    const balance = screen.getByText('Auto-loan balance').nextElementSibling as HTMLElement;
+    const equity = screen.getByText('Equity').closest('div') as HTMLElement;
+    return [balance.textContent, equity.textContent];
+  }
+
+  it('a loan linked in the loan form only', () => {
+    expect(renderSuv(null, [{ linkedVehicleId: 8 }])).toEqual(['$18,000', 'Equity$6,000']);
+  });
+
+  it('a loan linked in the vehicle form only', () => {
+    expect(renderSuv(99, [{}])).toEqual(['$18,000', 'Equity$6,000']);
+  });
+
+  it('a loan linked in both forms counts once', () => {
+    expect(renderSuv(99, [{ linkedVehicleId: 8 }])).toEqual(['$18,000', 'Equity$6,000']);
+  });
+
+  it('two loans on one vehicle add up', () => {
+    expect(renderSuv(99, [{}, { id: 100, currentBalance: 2500, linkedVehicleId: 8 }])).toEqual([
+      '$20,500',
+      'Equity$3,500',
+    ]);
+  });
+
+  it('a linked loan that is not an Auto loan counts too', () => {
+    expect(renderSuv(null, [{ type: 'PERSONAL', linkedVehicleId: 8 }])).toEqual(['$18,000', 'Equity$6,000']);
+  });
+
+  it('with no loan linked the balance is a dash and the equity is the value', () => {
+    expect(renderSuv(null, [{}, { id: 100, linkedVehicleId: 7 }, { id: 101, linkedPropertyId: 8 }])).toEqual([
+      '—',
+      'Equity$24,000',
+    ]);
+  });
+});
+
 describe('Vehicles page — drawer create submits (W14 page-level create coverage)', () => {
   beforeEach(() => {
     resetStores();
