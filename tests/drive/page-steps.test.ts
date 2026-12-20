@@ -859,6 +859,25 @@ describe.skipIf(!RUN)('the round-2 steps on small fixture pages (DRIVE_E2E=1)', 
       expect(passed(await step(session, 'expect-text Settings'))).toMatch(/found "Settings" in the main area, heading "Settings"/);
     });
 
+    it('does with words, regions and controls inside a shadow root what Limits says', async () => {
+      const inside = (kind: string) => `<section aria-label="${kind} card"><p>${kind} words</p><button>${kind} button</button><label>${kind} field <input></label></section>`;
+      const session = await open(shell('<main><p>Light words</p><div id="open"></div><div id="closed"></div></main>'), VIEWPORT, { timeoutMs: 500, expectMs: 300 });
+      await pageNow().evaluate(([openHtml, closedHtml]) => {
+        document.getElementById('open')!.attachShadow({ mode: 'open' }).innerHTML = openHtml;
+        document.getElementById('closed')!.attachShadow({ mode: 'closed' }).innerHTML = closedHtml;
+      }, [inside('Open'), inside('Closed')]);
+      for (const kind of ['Open', 'Closed']) {
+        for (const line of [`expect-text "${kind} words"`, `wait-text "${kind} words"`]) expect(failed(await step(session, line))).toContain(`"${kind} words" is not shown in the page outside the sidebar`);
+        expect(passed(await step(session, `expect-no-text "${kind} words"`))).toBe(`"${kind} words" is not shown in the whole page`);
+        expect(failed(await step(session, `expect-text "${kind} words" in "${kind} card"`))).toContain(`is named "${kind} card" here`);
+      }
+      expect(passed(await step(session, 'click "Open button"'))).toBe('clicked button "Open button" in the main area');
+      expect(passed(await step(session, 'fill "Open field" "12"'))).toBe('textbox "Open field" holds "12" in the main area');
+      expect(failed(await step(session, 'expect-enabled "Open button"'))).toMatch(/a person cannot use it: it is covered by <div>/);
+      expect(failed(await step(session, 'click "Closed button"'))).toContain('Nothing clickable is named "Closed button" in the page.');
+      expect(failed(await step(session, 'fill "Closed field" "12"'))).toContain('has the label "Closed field" in the page.');
+    });
+
     it('searches a navigation that is not the sidebar beside the main area, as on a page with no main area, and names it by its own name', async () => {
       const session = await open(shell('<div><nav aria-label="Setup progress"><span>About you</span> <span>Work &amp; pay</span> <span>Accounts</span></nav><h1>Tell us about you</h1><p>Your first name.</p></div>'));
       const found = await step(session, 'expect-text "Work & pay"');
