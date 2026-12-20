@@ -4,6 +4,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { HoldingSchema, type Holding } from '@/types/schema';
 import { Button } from '@/components/ui/button';
+import { NumberInput } from '@/components/ui/number-input';
 import { humanizeZodMessage, useFormSubmit } from './form-errors';
 import { Input } from '@/components/ui/input';
 
@@ -185,38 +186,35 @@ export default function HoldingForm({
         />
       </div>
       <div className="col-span-2">
-        <Input
+        <NumberInput
           aria-label="shares"
-          type="number"
           step="any"
           placeholder="shares"
-          className="text-right tabular-nums"
+          className="tabular-nums"
           {...form.register('shareCount', { valueAsNumber: true })}
         />
       </div>
       <div className="col-span-2">
-        <Input
+        <NumberInput
           aria-label={
             allowMarginHint
               ? 'target allocation (%) — margin allowed, sum can exceed 100%'
               : 'target allocation (%)'
           }
-          type="number"
           step="1"
           // "%" not "30": with a visible Target % title above the column, a
           // numeric placeholder reads like a prefilled value (W19 polish).
           placeholder="%"
-          className="text-right tabular-nums"
+          className="tabular-nums"
           {...form.register('targetAllocationPctPercent', { setValueAs: nullableNumber })}
         />
       </div>
       <div className="col-span-2">
-        <Input
+        <NumberInput
           aria-label="cost basis"
-          type="number"
           step="any"
           placeholder="cost basis"
-          className="text-right tabular-nums"
+          className="tabular-nums"
           {...form.register('costBasis', { setValueAs: nullableNumber })}
         />
       </div>

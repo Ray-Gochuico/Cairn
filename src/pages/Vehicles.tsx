@@ -9,6 +9,7 @@ import { useSettingsStore } from '@/stores/settings-store';
 import { useVehicleLeasesStore } from '@/stores/vehicle-leases-store';
 import { useAssetValueSnapshotsStore } from '@/stores/asset-value-snapshots-store';
 import { latestAssetValue } from '@/lib/latest-value';
+import { linkedLoanBalanceByAssetId } from '@/lib/loan-collateral';
 import { AssetSnapshotOwnerType } from '@/types/enums';
 import { filterByOwnerPersonId } from '@/lib/filter-by-view';
 import { useViewFilter } from '@/lib/use-view-filter';
@@ -525,15 +526,10 @@ export default function Vehicles() {
   );
   const gasIdSet = useMemo(() => new Set(gasIds), [gasIds]);
 
-  const autoLoanById = useMemo(() => {
-    const map = new Map<number, number>();
-    for (const l of loans) {
-      if (l.type === LoanType.AUTO && l.id != null) {
-        map.set(l.id, l.currentBalance);
-      }
-    }
-    return map;
-  }, [loans]);
+  const linkedLoanBalanceByVehicleId = useMemo(
+    () => linkedLoanBalanceByAssetId(vehicles, loans, 'linkedVehicleId'),
+    [vehicles, loans],
+  );
 
   const personNameById = useMemo(
     () =>
@@ -760,9 +756,8 @@ export default function Vehicles() {
 
       <div className="space-y-6">
         {visibleVehicles.map((v) => {
-          const loanBalance = v.linkedLoanId != null
-            ? autoLoanById.get(v.linkedLoanId) ?? null
-            : null;
+          const loanBalance =
+            v.id != null ? linkedLoanBalanceByVehicleId.get(v.id) ?? null : null;
           // W10 F7: latest-snapshot-first. No snapshot AND no manual estimate ⇒
           // the value is UNKNOWN — never coerce to $0 and fabricate equity from
           // a real loan.

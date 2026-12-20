@@ -437,4 +437,38 @@ describe('SpendingTransactions page', () => {
       expect(within(rowOf('AMAZON')).getAllByRole('cell')[4].textContent).toBe('$54.23');
     });
   });
+
+  it('an amount typed in front of a saved $0.00 is the amount saved; a click in and out keeps the 0 (v1.8.0 app-r15 F1)', async () => {
+    const user = userEvent.setup();
+    await useCategoriesStore.getState().load();
+    await useTransactionsStore.getState().createMany([mkTxn({ merchant: 'ZERO ROW', amount: 0 })]);
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: 'Edit ZERO ROW' }));
+    const box = screen.getByLabelText('Edit amount for ZERO ROW') as HTMLInputElement;
+    expect(box.value).toBe('0');
+    await user.pointer([{ keys: '[MouseLeft]', target: box, offset: 0 }]);
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull());
+    expect((await new TransactionsRepo(db).list())[0].amount).toBe(0);
+
+    await user.click(screen.getByRole('button', { name: 'Edit ZERO ROW' }));
+    await user.pointer([{ keys: '[MouseLeft]', target: screen.getByLabelText('Edit amount for ZERO ROW'), offset: 0 }]);
+    await user.keyboard('25');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull());
+    expect((await new TransactionsRepo(db).list())[0].amount).toBe(25);
+  });
+
+  it('a saved $0.00 cleared with the keys is refused, as before (v1.8.0 app-r15 F1)', async () => {
+    const user = userEvent.setup();
+    await useCategoriesStore.getState().load();
+    await useTransactionsStore.getState().createMany([mkTxn({ merchant: 'ZERO ROW', amount: 0 })]);
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: 'Edit ZERO ROW' }));
+    await user.click(screen.getByLabelText('Edit amount for ZERO ROW'));
+    await user.keyboard('{Backspace}');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText('Please enter a valid amount.')).toBeInTheDocument();
+    expect((await new TransactionsRepo(db).list())[0].amount).toBe(0);
+  });
 });

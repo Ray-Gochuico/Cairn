@@ -16,7 +16,7 @@
 export function loanHasExcludedCollateral(
   loan: { id?: number | null; linkedPropertyId: number | null; linkedVehicleId: number | null },
   properties: ReadonlyArray<{ id?: number | null; linkedLoanId: number | null; excludedFromNetWorth: boolean }>,
-  vehicles: ReadonlyArray<{ id?: number | null; excludedFromNetWorth: boolean }>,
+  vehicles: ReadonlyArray<{ id?: number | null; linkedLoanId: number | null; excludedFromNetWorth: boolean }>,
 ): boolean {
   const viaProperty = properties.some(
     (p) =>
@@ -27,6 +27,32 @@ export function loanHasExcludedCollateral(
   );
   if (viaProperty) return true;
   return vehicles.some(
-    (v) => v.excludedFromNetWorth && v.id != null && loan.linkedVehicleId != null && v.id === loan.linkedVehicleId,
+    (v) =>
+      v.excludedFromNetWorth &&
+      v.id != null &&
+      ((loan.linkedVehicleId != null && v.id === loan.linkedVehicleId) ||
+        (loan.id != null && v.linkedLoanId != null && v.linkedLoanId === loan.id)),
   );
+}
+
+export function linkedLoanBalanceByAssetId(
+  assets: ReadonlyArray<{ id?: number | null; linkedLoanId: number | null }>,
+  loans: ReadonlyArray<{
+    id?: number | null;
+    currentBalance: number;
+    linkedPropertyId: number | null;
+    linkedVehicleId: number | null;
+  }>,
+  loanSide: 'linkedPropertyId' | 'linkedVehicleId',
+): Map<number, number> {
+  const balances = new Map<number, number>();
+  for (const asset of assets) {
+    if (asset.id == null) continue;
+    for (const loan of loans) {
+      if (loan.id == null) continue;
+      if (loan.id !== asset.linkedLoanId && loan[loanSide] !== asset.id) continue;
+      balances.set(asset.id, (balances.get(asset.id) ?? 0) + loan.currentBalance);
+    }
+  }
+  return balances;
 }

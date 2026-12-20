@@ -43,8 +43,15 @@ export function MoneyInput({ value, onValueChange, className, ...rest }: Props) 
         value={display}
         onFocus={(e) => {
           setFocused(true);
-          setDraft(value === null ? '' : String(value));
+          setDraft(value === null || value === 0 ? '' : String(value));
           rest.onFocus?.(e);
+        }}
+        onKeyDown={(e) => {
+          if (value === 0 && draft === '' && (e.key === 'Backspace' || e.key === 'Delete')) {
+            e.currentTarget.value = '0';
+            e.currentTarget.select();
+          }
+          rest.onKeyDown?.(e);
         }}
         onChange={(e) => {
           const raw = e.target.value.replace(/[^0-9.]/g, '');

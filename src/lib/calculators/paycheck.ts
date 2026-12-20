@@ -15,8 +15,8 @@ export interface PaycheckInput {
   standardDeduction: { federal: number; state: number; city: number };
   /** Pre-derived annual pre-tax deductions. Callers own the derivation:
    *  the card aggregates the profile (aggregateHouseholdPretax, per-return
-   *  caps), the page derives from its editable form (blended % re-capped per
-   *  earner + FSA fold). See Wave-15 D1. */
+   *  caps), the page derives from its editable form (+ FSA fold). See
+   *  Wave-15 D1. */
   pretax: HouseholdPretax;
   /** Roth 401(k) + other post-tax deductions, annual. Default 0 (the card). */
   postTaxAnnual?: number;
