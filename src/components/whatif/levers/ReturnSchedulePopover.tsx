@@ -5,7 +5,7 @@ import { NumberValueInput } from '@/components/ui/number-value-input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { useScenariosStore } from '@/stores/scenarios-store';
-import { fractionToPercent, percentToFraction } from '@/lib/percent-fields';
+import { atLeastDecimals, fractionFromText, fractionToPercent, percentText, percentToFraction } from '@/lib/percent-fields';
 import type { ReturnSchedule } from '@/lib/scenarios';
 import { CompoundingFrequency } from '@/types/enums';
 
@@ -19,13 +19,13 @@ const LOST_DECADE: Record<number, number> = {
 const RECESSION_2008: Record<number, number> = { 0: -0.37, 1: 0.26 };
 
 function pctFromDecimal(d: number): string {
-  return (d * 100).toFixed(2);
+  return percentText(d, 2);
 }
 
 function decimalFromPctInput(s: string): number {
   const n = Number(s);
   if (!Number.isFinite(n)) return 0;
-  return n / 100;
+  return percentToFraction(n);
 }
 
 function emptyDraft(defaultRate: number): ReturnSchedule {
@@ -65,7 +65,7 @@ export default function ReturnSchedulePopover({ open, onOpenChange }: Props) {
       setSelectedYear(years[0]);
       setConstantPrompt(null);
       setCashApyStr(
-        currentReturns.cashRate != null ? (currentReturns.cashRate * 100).toFixed(2) : '',
+        currentReturns.cashRate != null ? percentText(currentReturns.cashRate, 2) : '',
       );
       setCompoundingFrequency(
         currentReturns.compoundingFrequency ?? CompoundingFrequency.MONTHLY,
@@ -125,7 +125,7 @@ export default function ReturnSchedulePopover({ open, onOpenChange }: Props) {
 
   const applyConstantCustom = () => {
     if (constantPrompt == null) return;
-    const decimal = decimalFromPctInput(constantPrompt);
+    const decimal = constantPrompt === pctFromDecimal(draft.defaultRate) ? draft.defaultRate : decimalFromPctInput(constantPrompt);
     setDraft((d) => ({
       defaultRate: decimal,
       overrides: {},
@@ -137,7 +137,7 @@ export default function ReturnSchedulePopover({ open, onOpenChange }: Props) {
 
   const handleApply = async () => {
     if (!active?.id) return;
-    const cashRateDecimal = cashApyStr.trim() === '' ? null : Number(cashApyStr) / 100;
+    const cashRateDecimal = fractionFromText(cashApyStr, active.leverPayload.returns?.cashRate, pctFromDecimal);
     await useScenariosStore.getState().updateLever(active.id, {
       returns: {
         ...draft,
@@ -153,7 +153,7 @@ export default function ReturnSchedulePopover({ open, onOpenChange }: Props) {
       active?.leverPayload.returns ?? emptyDraft(defaultReturnRate);
     setDraft(baseReturns);
     setCashApyStr(
-      baseReturns.cashRate != null ? (baseReturns.cashRate * 100).toFixed(2) : '',
+      baseReturns.cashRate != null ? percentText(baseReturns.cashRate, 2) : '',
     );
     setCompoundingFrequency(
       baseReturns.compoundingFrequency ?? CompoundingFrequency.MONTHLY,
@@ -197,7 +197,7 @@ export default function ReturnSchedulePopover({ open, onOpenChange }: Props) {
               min={-50}
               max={50}
               value={fractionToPercent(selectedOverride ?? draft.defaultRate)}
-              format={(percent) => percent.toFixed(2)}
+              format={(percent) => atLeastDecimals(percent, 2)}
               onValueChange={(v) => setYearOverride(selectedYear, percentToFraction(Math.min(100, Math.max(-100, v ?? 0))))}
               aria-label="Selected year return"
             />

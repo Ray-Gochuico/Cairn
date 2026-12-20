@@ -3,6 +3,7 @@ import { Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { fractionFromText, percentText } from '@/lib/percent-fields';
 
 export interface SwrLeverPillProps {
   swrOverride: number | null;
@@ -23,7 +24,8 @@ export default function SwrLeverPill({
 }: SwrLeverPillProps) {
   const usingDefault = swrOverride == null;
   const effective = usingDefault ? householdWithdrawalRate : swrOverride;
-  const displayPct = (effective * 100).toFixed(1);
+  const shownPct = (fraction: number) => percentText(fraction, 1);
+  const displayPct = shownPct(effective);
 
   const [draft, setDraft] = useState<string>(displayPct);
 
@@ -37,8 +39,8 @@ export default function SwrLeverPill({
     if (raw.trim() === '') return;
     const n = Number(raw);
     if (!Number.isFinite(n)) return;
-    const fraction = n / 100;
-    if (fraction < 0.005 || fraction > 0.15) return;
+    const fraction = fractionFromText(raw, effective, shownPct);
+    if (fraction === null || fraction < 0.005 || fraction > 0.15) return;
     onChange(fraction);
   };
 
@@ -64,7 +66,7 @@ export default function SwrLeverPill({
         onChange={(e) => setDraft(e.target.value)}
         onBlur={(e) => commit(e.target.value)}
         aria-label="SWR percent"
-        className="h-8 w-16 tabular-nums"
+        className="h-8 w-20 tabular-nums"
       />
       <span className="text-xs text-muted-foreground">%</span>
       <Button

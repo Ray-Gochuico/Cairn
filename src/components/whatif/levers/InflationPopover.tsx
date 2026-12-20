@@ -9,7 +9,7 @@ import { useHouseholdStore } from '@/stores/household-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import type { InflationSchedule } from '@/lib/scenarios';
 import { effectiveBaselineInflation } from '@/lib/scenarios';
-import { fractionToPercent, percentToFraction } from '@/lib/percent-fields';
+import { atLeastDecimals, fractionFromText, fractionToPercent, percentText, percentToFraction } from '@/lib/percent-fields';
 
 interface Props { open: boolean; onOpenChange: (n: boolean) => void }
 
@@ -56,7 +56,7 @@ export default function InflationPopover({ open, onOpenChange }: Props) {
   const [selectedYear, setSelectedYear] = useState<number>(years[0]);
   const [defaultStr, setDefaultStr] = useState<string>(
     active?.leverPayload.inflation?.defaultRate != null
-      ? pctFromDecimal(active.leverPayload.inflation.defaultRate)
+      ? percentText(active.leverPayload.inflation.defaultRate, 2)
       : '',
   );
 
@@ -67,7 +67,7 @@ export default function InflationPopover({ open, onOpenChange }: Props) {
         active?.leverPayload.inflation ?? { defaultRate: null, overrides: {} };
       setDraft(current);
       setSelectedYear(years[0]);
-      setDefaultStr(current.defaultRate != null ? pctFromDecimal(current.defaultRate) : '');
+      setDefaultStr(current.defaultRate != null ? percentText(current.defaultRate, 2) : '');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, active?.leverPayload]);
@@ -85,8 +85,11 @@ export default function InflationPopover({ open, onOpenChange }: Props) {
 
   const handleApply = async () => {
     if (!active?.id) return;
-    const defaultRateDecimal =
-      defaultStr.trim() === '' ? null : Number(defaultStr) / 100;
+    const defaultRateDecimal = fractionFromText(
+      defaultStr,
+      active.leverPayload.inflation?.defaultRate,
+      (fraction) => percentText(fraction, 2),
+    );
     await useScenariosStore.getState().updateLever(active.id, {
       inflation: { ...draft, defaultRate: defaultRateDecimal },
     });
@@ -179,7 +182,7 @@ export default function InflationPopover({ open, onOpenChange }: Props) {
               min={-5}
               max={20}
               value={fractionToPercent(selectedOverride ?? referenceRate)}
-              format={(percent) => percent.toFixed(2)}
+              format={(percent) => atLeastDecimals(percent, 2)}
               onValueChange={(v) => setYearOverride(selectedYear, percentToFraction(Math.min(20, Math.max(-5, v ?? 0))))}
               aria-label="Selected year inflation"
             />

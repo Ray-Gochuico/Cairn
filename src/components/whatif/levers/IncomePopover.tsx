@@ -14,7 +14,7 @@ import { useAccountsStore } from '@/stores/accounts-store';
 import { useHousingPaymentsStore } from '@/stores/housing-payments-store';
 import { useVehicleLeasesStore } from '@/stores/vehicle-leases-store';
 import { monthlyRecurringObligation } from '@/lib/recurring-obligations';
-import { fractionToPercent, percentToFraction } from '@/lib/percent-fields';
+import { atLeastDecimals, fractionToPercent, percentToFraction } from '@/lib/percent-fields';
 import { incomeTrajectory } from '@/lib/whatif/income-trajectory';
 import { formatCurrency } from '@/lib/format';
 import { computeTotalTax } from '@/lib/tax';
@@ -383,7 +383,7 @@ export default function IncomePopover({ open, onOpenChange }: Props) {
               min={-5}
               max={15}
               value={fractionToPercent(plan.annualRaiseRate)}
-              format={(percent) => percent.toFixed(2)}
+              format={(percent) => atLeastDecimals(percent, 2)}
               onValueChange={(v) => updatePlan({ annualRaiseRate: percentToFraction(Math.min(50, Math.max(-50, v ?? 0))) })}
               aria-label="Annual raise rate"
             />

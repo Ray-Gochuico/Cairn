@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import LeverPopoverShell from './LeverPopoverShell';
 import { Input } from '@/components/ui/input';
 import { NumberValueInput } from '@/components/ui/number-value-input';
+import { fractionToPercent, percentToFraction } from '@/lib/percent-fields';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { useScenariosStore } from '@/stores/scenarios-store';
@@ -25,6 +26,7 @@ interface DraftRow {
   overrideOn: boolean;
   /** accountId → percent 0..100 (UI representation; converted to 0..1 on save) */
   pcts: Record<number, number>;
+  saved: Record<string, number> | null;
 }
 
 const SUM_TOLERANCE = 0.01;
@@ -35,7 +37,7 @@ function deriveInitialPcts(
 ): Record<number, number> {
   if (allocation) {
     return Object.fromEntries(
-      Object.entries(allocation).map(([k, v]) => [Number(k), Math.round(v * 1000) / 10]),
+      Object.entries(allocation).map(([k, v]) => [Number(k), fractionToPercent(v)]),
     );
   }
   if (investmentAccountIds.length === 0) return {};
@@ -60,6 +62,7 @@ function segmentsToDraft(
       allocationOpen: false,
       overrideOn: alloc !== null,
       pcts: deriveInitialPcts(alloc, investmentAccountIds),
+      saved: alloc,
     };
   });
 }
@@ -76,7 +79,11 @@ function draftToSegments(
       const total = investmentAccountIds.reduce((s, id) => s + (r.pcts[id] ?? 0), 0);
       if (Math.abs(total - 100) < SUM_TOLERANCE) {
         allocation = Object.fromEntries(
-          investmentAccountIds.map((id) => [String(id), (r.pcts[id] ?? 0) / 100]),
+          investmentAccountIds.map((id) => {
+            const pct = r.pcts[id] ?? 0;
+            const kept = r.saved?.[String(id)];
+            return [String(id), kept !== undefined && fractionToPercent(kept) === pct ? kept : percentToFraction(pct)];
+          }),
         );
       }
     }
@@ -100,6 +107,7 @@ function emptyRow(investmentAccountIds: number[]): DraftRow {
     allocationOpen: false,
     overrideOn: false,
     pcts: deriveInitialPcts(null, investmentAccountIds),
+    saved: null,
   };
 }
 

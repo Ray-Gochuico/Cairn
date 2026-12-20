@@ -10,3 +10,18 @@ export const fractionToPercent = (fraction: number): number =>
 
 export const percentToFraction = (percent: number): number =>
   parseFloat((percent / 100).toFixed(10));
+
+export const atLeastDecimals = (value: number, decimals: number): string => {
+  const fixed = value.toFixed(decimals);
+  return Number(fixed) === value ? fixed : String(value);
+};
+
+export const percentText = (fraction: number, decimals: number): string =>
+  atLeastDecimals(fractionToPercent(fraction), decimals);
+
+export const fractionFromText = (
+  text: string,
+  saved: number | null | undefined,
+  filled: (fraction: number) => string,
+): number | null =>
+  saved != null && text === filled(saved) ? saved : text.trim() === '' ? null : percentToFraction(Number(text));
