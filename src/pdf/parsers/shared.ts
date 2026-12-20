@@ -30,6 +30,7 @@ interface Read {
 interface Row extends Read {
   date: string;
   money: Money;
+  description: Word[];
   below: Line[];
   columns: Columns | null;
   inColumns: boolean;
@@ -113,33 +114,62 @@ function linesUp({ line, money }: Read, column: AmountColumn | null): boolean {
     && (meets(money.rights, column.rights, 2) || meets(money.lefts, column.lefts, money.alone ? 2 : line.size * 1.5));
 }
 
+const daysApart = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000;
+
+function hasSecondDate({ date, between }: Read, config: RowShapeConfig): boolean {
+  const second = date && dateAt(between, config);
+  return second !== null && daysApart(date!, second) <= 45;
+}
+
+const NUMBER_COLUMN = /^(?:ref(?:erence)?\.?|acc(?:oun)?t\.?)$/i;
+const TEXT_COLUMN = /^(?:description|merchant|details?)$/i;
+
+function withoutNumbers(words: Word[], columns: Columns | null, inColumns: boolean, size: number): Word[] {
+  const header = columns?.lines.flatMap((l) => l.words) ?? [];
+  const text = header.find((w) => TEXT_COLUMN.test(w.text));
+  const named = header.filter((w) => NUMBER_COLUMN.test(w.text));
+  if (!text) return words;
+  const isNumber = (word: Word, apart: boolean) =>
+    /\d/.test(word.text) && (apart || !inColumns || named.some((n) => word.x <= n.end + size && word.end >= n.x - size));
+  let rest = words;
+  for (const name of named) {
+    if (rest.length === 0) break;
+    const last = rest[rest.length - 1];
+    if (name.x < text.x) rest = isNumber(rest[0], rest[0].closesPiece) ? rest.slice(1) : rest;
+    else rest = isNumber(last, last.opensPiece) ? rest.slice(0, -1) : rest;
+  }
+  return rest;
+}
+
 const isAmount = (word: Word) => parseAmount(word.text) !== null;
 const isDay = (word: Word) => /^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/.test(word.text);
 const LEADS_TO_AMOUNT = /^(?:of|to|is|are|was|were|be|over|under|than|least|by|for|from|at|a|an|the|and|or|up|only|about)$/;
 
-function isRow(read: Read, column: AmountColumn | null, config: RowShapeConfig): boolean {
+function isRow(read: Read, description: Word[], column: AmountColumn | null, config: RowShapeConfig): boolean {
   const { date, money, between } = read;
   if (!date || !money || money.from === 0) return false;
   const lined = linesUp(read, column);
-  if (between.length === 0) return false;
-  if (between.some(isAmount) && between.every((w) => isAmount(w) || isDay(w))) return false;
-  if (isSummary(printed(between)) || (/^(?:[-–—]|to|through)$/i.test(between[0].text) && dateAt(between.slice(1), config))) return false;
+  if (description.length === 0) return false;
+  if (description.some(isAmount) && description.every((w) => isAmount(w) || isDay(w))) return false;
+  if (isSummary(printed(description)) || (/^(?:[-–—]|to|through)$/i.test(between[0].text) && dateAt(between.slice(1), config))) return false;
   if (money.alone && lined) return true;
   return (money.alone || lined || !column) && !LEADS_TO_AMOUNT.test(between[between.length - 1].text);
 }
 
 const closeTo = (a: Line, b: Line) => a.page === b.page && Math.abs(a.y - b.y) <= a.size * 1.2 * 1.5;
 
-function fitsDescription(line: Line, { line: own, money, between, inColumns }: Row): boolean {
+function fitsDescription(line: Line, { line: own, money, description, inColumns }: Row): boolean {
   const { x } = line.words[0];
   if (line.size > own.size * 1.1 || line.words[line.words.length - 1].end > Math.max(...money.rights) + own.size) return false;
-  return between.some((word, i) => {
+  return description.some((word, i) => {
     if (i > 0 && !word.opensPiece) return false;
     return x <= word.x + own.size * 1.5 && x >= (word.opensPiece && inColumns ? word.x - own.size / 2 : own.words[0].x + own.size);
   });
 }
 
 function partsOf(reads: Read[], column: AmountColumn | null, config: RowShapeConfig): Part[] {
+  const dated = reads.filter((r) => r.date && r.money);
+  const twoDates = dated.filter((r) => hasSecondDate(r, config)).length * 2 >= dated.length;
   const parts: Part[] = [];
   let heading: Columns | null = null;
   let columns: Columns | null = null;
@@ -151,9 +181,11 @@ function partsOf(reads: Read[], column: AmountColumn | null, config: RowShapeCon
     if (date && money && heading && splitsMoney(heading)) columns = heading;
     const ownAmount = linesUp(read, column) || (!date && money?.alone);
     const goesOn = open !== null && closeTo(open.last, line) && fitsDescription(line, open.row) && !ownAmount;
-    if (!goesOn && date && money && isRow(read, column, config)) {
+    const posted = hasSecondDate(read, config) && (twoDates || between[0].closesPiece) ? 1 : 0;
+    const description = withoutNumbers(between.slice(posted), columns, column !== null, line.size);
+    if (!goesOn && date && money && isRow(read, description, column, config)) {
       const row: Row = {
-        line, date, money, between, below: [], columns,
+        line, date, money, between, description, below: [], columns,
         inColumns: column !== null, mayBeHeaded: false, underCredits: false,
       };
       parts.push({ line, kind: 'row', row });
@@ -287,8 +319,11 @@ export function extractRowsByShape(
   const rows = parts.flatMap((p) => (p.kind === 'row' ? [p.row] : []));
   const creditsCarrySigns = rows.some((r) => r.underCredits && r.money.amount < 0);
 
-  return rows.map((row) => {
-    const merchantRaw = printed([...row.between, ...row.below.flatMap((l) => l.words)]);
-    return { date: row.date, merchantRaw, merchant: cleanMerchant(merchantRaw), amount: signed(row, creditsCarrySigns) };
+  return rows.flatMap((row) => {
+    const whole = (words: Word[]) => printed([...words, ...row.below.flatMap((l) => l.words)]);
+    const merchantRaw = whole(row.between);
+    if (!merchantRaw) return [];
+    const merchant = cleanMerchant(whole(row.description) || merchantRaw);
+    return [{ date: row.date, merchantRaw, merchant, amount: signed(row, creditsCarrySigns) }];
   });
 }

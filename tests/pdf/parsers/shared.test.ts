@@ -223,3 +223,30 @@ describe('a line joins the row above it only when it is the rest of the descript
     expect(read(items).map(([, amount]) => amount)).toEqual([-120, -18, -3.5]);
   });
 });
+
+describe('the merchant is the description alone', () => {
+  const one = (...lines: PrintedLine[]) => extractRowsByShape(on(1, ...lines), config)[0];
+
+  it.each<[string, ...Cell[]]>([
+    ['in its own column', [50, '03/14'], [90, '03/16'], [130, 'CORNER STORE'], [500, '54.23']],
+    ['close to the description', [50, '03/14 03/16 CORNER STORE'], [500, '54.23']],
+  ])('a second date %s is left out of it and kept in merchantRaw', (_name, ...cells) => {
+    expect(one([100, ...cells])).toMatchObject({ date: '2026-03-14', merchant: 'CORNER STORE', merchantRaw: '03/16 CORNER STORE' });
+  });
+
+  it('a date that is no post date stays', () => {
+    expect(one([100, [50, '03/14'], [90, '07/11 CORNER STORE'], [500, '54.23']]).merchant).toBe('07/11 CORNER STORE');
+    expect(one(row(100, '03/18', '03/16 CHECKIN', '54.23'), row(112, '03/19', 'CORNER STORE', '9.99'), row(124, '03/20', 'RAVEN BOOKS', '18.00')).merchant).toBe('03/16 CHECKIN');
+  });
+
+  const NUMBERED: Cell[] = [[50, '03/14'], [100, 'CORNER STORE 54'], [330, '8329'], [400, '1234'], [500, '54.23']];
+
+  it('reference and account numbers are left out when the header names their columns', () => {
+    const header: PrintedLine = [88, [50, 'Date'], [100, 'Description'], [320, 'Reference'], [390, 'Account'], [500, 'Amount']];
+    expect(one(header, [100, ...NUMBERED])).toMatchObject({ merchant: 'CORNER STORE 54', merchantRaw: 'CORNER STORE 54 8329 1234' });
+  });
+
+  it('they stay when it does not', () => {
+    expect(one([100, ...NUMBERED]).merchant).toBe('CORNER STORE 54 8329 1234');
+  });
+});

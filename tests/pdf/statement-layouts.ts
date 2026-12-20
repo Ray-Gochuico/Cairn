@@ -159,8 +159,41 @@ const joined: Layout[] = [
   },
 ];
 
+const numbers: Layout[] = [
+  ...(['chase', 'citi', 'capitalOne', 'boa', 'wellsFargo', 'lakeshore'] as BankName[]).map((bank): Layout => ({
+    name: `${bank}: a sale date and a post date`,
+    rows: [...WRAPPED_ROWS, FOREIGN_ROW], style: style(bank, { dates: 2, titles: 'margin', dateGap: 8 }),
+  })),
+  {
+    name: 'citi: both dates stand close to the description',
+    rows: WRAPPED, style: style('citi', { dates: 2, dateGap: 3, gap: 3 }),
+  },
+  {
+    name: 'citi: a payment prints its post date only',
+    rows: ROWS.map((r) => (r.amount === -500 ? { ...r, printsOnlyPosted: true } : r)),
+    style: style('citi', { dates: 2, titles: 'margin' }),
+  },
+  {
+    name: 'boa: two dates, a reference number and an account number after the description',
+    rows: WRAPPED_ROWS, style: style('boa', { dates: 2, numbers: 'after', titles: 'margin' }),
+  },
+  {
+    name: 'boa: two dates of two digits, a reference number and an account number after the description, two pages',
+    rows: WRAPPED_ROWS, style: style('boa', { dateForm: 'MM/DD', dates: 2, numbers: 'after', titles: 'margin', rowsPerPage: 8 }),
+  },
+  {
+    name: 'wellsFargo: two dates and a reference number before the description, Credits and Charges',
+    rows: WRAPPED, style: style('wellsFargo', { dateForm: 'MM/DD', dates: 2, numbers: 'before', credit: 'column' }),
+  },
+  {
+    name: 'lakeshore: two dates and reference numbers, every line one run of text',
+    rows: IN_ORDER, style: style('lakeshore', { dates: 2, numbers: 'after', drawn: 'line by line' }),
+  },
+];
+
 export const LAYOUTS: Layout[] = [
   ...close, ...oneRun, ...ground,
   ...credits, ...columns, ...sections,
   ...pages, ...joined,
+  ...numbers,
 ];
