@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import LeverPopoverShell from './LeverPopoverShell';
 import { localTodayISO } from '@/lib/dates';
 import { Input } from '@/components/ui/input';
+import { NumberValueInput } from '@/components/ui/number-value-input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { useScenariosStore } from '@/stores/scenarios-store';
@@ -13,6 +14,7 @@ import { useAccountsStore } from '@/stores/accounts-store';
 import { useHousingPaymentsStore } from '@/stores/housing-payments-store';
 import { useVehicleLeasesStore } from '@/stores/vehicle-leases-store';
 import { monthlyRecurringObligation } from '@/lib/recurring-obligations';
+import { fractionToPercent, percentToFraction } from '@/lib/percent-fields';
 import { incomeTrajectory } from '@/lib/whatif/income-trajectory';
 import { formatCurrency } from '@/lib/format';
 import { computeTotalTax } from '@/lib/tax';
@@ -374,17 +376,15 @@ export default function IncomePopover({ open, onOpenChange }: Props) {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <Label htmlFor="raise-rate" className="text-xs">Annual raise rate (%)</Label>
-            <Input
+            <NumberValueInput
+              key={tab}
               id="raise-rate"
-              type="number"
               step={0.25}
               min={-5}
               max={15}
-              value={(plan.annualRaiseRate * 100).toFixed(2)}
-              onChange={(e) => {
-                const n = Number(e.target.value);
-                updatePlan({ annualRaiseRate: Number.isFinite(n) ? n / 100 : 0 });
-              }}
+              value={fractionToPercent(plan.annualRaiseRate)}
+              format={(percent) => percent.toFixed(2)}
+              onValueChange={(v) => updatePlan({ annualRaiseRate: percentToFraction(Math.min(50, Math.max(-50, v ?? 0))) })}
               aria-label="Annual raise rate"
             />
           </div>
@@ -417,12 +417,11 @@ export default function IncomePopover({ open, onOpenChange }: Props) {
               {ev.type === 'raise' && (
                 <div>
                   <Label htmlFor={`ev-delta-${i}`} className="text-xs">Delta amount</Label>
-                  <Input
+                  <NumberValueInput
                     id={`ev-delta-${i}`}
-                    type="number"
                     step={500}
                     value={(ev as { deltaAmount?: number }).deltaAmount ?? 0}
-                    onChange={(e) => updateEvent(i, { deltaAmount: Number(e.target.value) || 0 } as Partial<IncomeEvent>)}
+                    onValueChange={(v) => updateEvent(i, { deltaAmount: v ?? 0 } as Partial<IncomeEvent>)}
                     aria-label="Delta amount"
                   />
                 </div>
@@ -430,12 +429,11 @@ export default function IncomePopover({ open, onOpenChange }: Props) {
               {(ev.type === 'promotion' || ev.type === 'cut' || ev.type === 'job_change') && (
                 <div>
                   <Label htmlFor={`ev-newsal-${i}`} className="text-xs">New salary</Label>
-                  <Input
+                  <NumberValueInput
                     id={`ev-newsal-${i}`}
-                    type="number"
                     step={1000}
                     value={(ev as { newSalary?: number }).newSalary ?? 0}
-                    onChange={(e) => updateEvent(i, { newSalary: Number(e.target.value) || 0 } as Partial<IncomeEvent>)}
+                    onValueChange={(v) => updateEvent(i, { newSalary: Math.max(0, v ?? 0) } as Partial<IncomeEvent>)}
                     aria-label="New salary"
                   />
                 </div>
@@ -443,13 +441,12 @@ export default function IncomePopover({ open, onOpenChange }: Props) {
               {ev.type === 'sabbatical' && (
                 <div>
                   <Label htmlFor={`ev-dur-${i}`} className="text-xs">Duration (months)</Label>
-                  <Input
+                  <NumberValueInput
                     id={`ev-dur-${i}`}
-                    type="number"
                     min={1}
                     step={1}
                     value={(ev as { durationMonths?: number }).durationMonths ?? 6}
-                    onChange={(e) => updateEvent(i, { durationMonths: Math.max(1, Math.floor(Number(e.target.value) || 1)) } as Partial<IncomeEvent>)}
+                    onValueChange={(v) => updateEvent(i, { durationMonths: Math.max(1, Math.floor(v ?? 1)) } as Partial<IncomeEvent>)}
                     aria-label="Duration (months)"
                   />
                 </div>
@@ -489,13 +486,12 @@ export default function IncomePopover({ open, onOpenChange }: Props) {
               <Label htmlFor="ltcg-amount" className="text-xs">
                 <TermTooltip term="LTCG">Long-term capital gains</TermTooltip>
               </Label>
-              <Input
+              <NumberValueInput
                 id="ltcg-amount"
-                type="number"
                 min={0}
                 step={1000}
                 value={ltcgDraft}
-                onChange={(e) => setLtcgDraft(Math.max(0, Number(e.target.value) || 0))}
+                onValueChange={(v) => setLtcgDraft(Math.max(0, v ?? 0))}
                 aria-label="Annual long-term capital gains"
               />
             </div>
@@ -503,13 +499,12 @@ export default function IncomePopover({ open, onOpenChange }: Props) {
               <Label htmlFor="qualified-divs" className="text-xs">
                 <TermTooltip term="Qualified dividend">Qualified dividends</TermTooltip>
               </Label>
-              <Input
+              <NumberValueInput
                 id="qualified-divs"
-                type="number"
                 min={0}
                 step={500}
                 value={qualDivDraft}
-                onChange={(e) => setQualDivDraft(Math.max(0, Number(e.target.value) || 0))}
+                onValueChange={(v) => setQualDivDraft(Math.max(0, v ?? 0))}
                 aria-label="Annual qualified dividends"
               />
             </div>
@@ -517,13 +512,12 @@ export default function IncomePopover({ open, onOpenChange }: Props) {
               <Label htmlFor="nonqualified-divs" className="text-xs">
                 Non-qualified dividends
               </Label>
-              <Input
+              <NumberValueInput
                 id="nonqualified-divs"
-                type="number"
                 min={0}
                 step={500}
                 value={nonQualDivDraft}
-                onChange={(e) => setNonQualDivDraft(Math.max(0, Number(e.target.value) || 0))}
+                onValueChange={(v) => setNonQualDivDraft(Math.max(0, v ?? 0))}
                 aria-label="Annual non-qualified dividends"
               />
             </div>

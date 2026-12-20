@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import LeverPopoverShell from './LeverPopoverShell';
 import { Input } from '@/components/ui/input';
+import { NumberValueInput } from '@/components/ui/number-value-input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { useScenariosStore } from '@/stores/scenarios-store';
@@ -8,17 +9,12 @@ import { useHouseholdStore } from '@/stores/household-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import type { InflationSchedule } from '@/lib/scenarios';
 import { effectiveBaselineInflation } from '@/lib/scenarios';
+import { fractionToPercent, percentToFraction } from '@/lib/percent-fields';
 
 interface Props { open: boolean; onOpenChange: (n: boolean) => void }
 
 function pctFromDecimal(d: number): string {
   return (d * 100).toFixed(2);
-}
-
-function decimalFromPctInput(s: string): number {
-  const n = Number(s);
-  if (!Number.isFinite(n)) return 0;
-  return n / 100;
 }
 
 /**
@@ -116,11 +112,6 @@ export default function InflationPopover({ open, onOpenChange }: Props) {
   const referenceRate =
     draft.defaultRate != null ? draft.defaultRate : fallbackInflation;
 
-  const selectedDisplayValue =
-    selectedOverride != null
-      ? pctFromDecimal(selectedOverride)
-      : pctFromDecimal(referenceRate);
-
   return (
     <LeverPopoverShell
       open={open}
@@ -181,14 +172,15 @@ export default function InflationPopover({ open, onOpenChange }: Props) {
             <Label htmlFor="inflation-year-input" className="text-xs">
               {selectedYear} inflation (%)
             </Label>
-            <Input
+            <NumberValueInput
+              key={selectedYear}
               id="inflation-year-input"
-              type="number"
               step={0.1}
               min={-5}
               max={20}
-              value={selectedDisplayValue}
-              onChange={(e) => setYearOverride(selectedYear, decimalFromPctInput(e.target.value))}
+              value={fractionToPercent(selectedOverride ?? referenceRate)}
+              format={(percent) => percent.toFixed(2)}
+              onValueChange={(v) => setYearOverride(selectedYear, percentToFraction(Math.min(20, Math.max(-5, v ?? 0))))}
               aria-label="Selected year inflation"
             />
           </div>

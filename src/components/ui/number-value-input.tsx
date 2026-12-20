@@ -1,8 +1,7 @@
-import { useRef, useState } from 'react';
-import { NumberInput } from '@/components/ui/number-input';
-import { cn } from '@/lib/utils';
+import { useState } from 'react';
+import { Input } from '@/components/ui/input';
 
-type Props = Omit<React.ComponentPropsWithoutRef<typeof NumberInput>, 'value' | 'defaultValue' | 'onChange'> & {
+type Props = Omit<React.ComponentPropsWithoutRef<typeof Input>, 'type' | 'value' | 'defaultValue' | 'onChange'> & {
   value: number | null;
   onValueChange: (value: number | null) => void;
   format?: (value: number) => string;
@@ -13,54 +12,30 @@ function numberIn(text: string): number | null {
   return text === '' || !Number.isFinite(n) ? null : n;
 }
 
-export function NumberValueInput({
-  value,
-  onValueChange,
-  format = String,
-  className,
-  onFocus,
-  onKeyDown,
-  onInput,
-  onBlur,
-  ...rest
-}: Props) {
-  const focused = useRef(false);
+export function NumberValueInput({ value, onValueChange, format = String, onKeyDown, onInput, onBlur, ...rest }: Props) {
   const [typed, setTyped] = useState<string | null>(null);
   const held = value === null ? '' : format(value);
 
-  const take = (box: HTMLInputElement, event: Event) => {
-    const number = numberIn(box.value);
-    if (number !== (typed === null ? value : numberIn(typed))) onValueChange(number);
-    const stepped = event.type === 'input' && !(event instanceof InputEvent);
-    setTyped(focused.current && !stepped ? box.value : null);
-  };
-
   return (
-    <NumberInput
+    <Input
       {...rest}
-      className={cn('text-left', className)}
+      type="number"
       value={typed ?? held}
-      onFocus={(e) => {
-        focused.current = true;
-        onFocus?.(e);
-      }}
       onKeyDown={(e) => {
-        if (value === 0 && typed === null && /^[-.\d]$/.test(e.key)) e.currentTarget.select();
+        if (typed === null && Number(held) === 0 && /^[-.\d]$/.test(e.key) && !e.metaKey && !e.ctrlKey) e.currentTarget.select();
         onKeyDown?.(e);
       }}
       onInput={(e) => {
-        take(e.currentTarget, e.nativeEvent);
+        const box = e.currentTarget;
+        setTyped(e.nativeEvent instanceof InputEvent && box === document.activeElement ? box.value : null);
         onInput?.(e);
       }}
-      onChange={(e) => {
-        if (e.nativeEvent.type !== 'input') take(e.currentTarget, e.nativeEvent);
-      }}
+      onChange={(e) => onValueChange(numberIn(e.currentTarget.value))}
       onBlur={(e) => {
         if (typed !== null) {
           e.currentTarget.value = '';
           e.currentTarget.value = held;
         }
-        focused.current = false;
         setTyped(null);
         onBlur?.(e);
       }}

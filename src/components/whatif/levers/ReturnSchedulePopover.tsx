@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import LeverPopoverShell from './LeverPopoverShell';
 import { Input } from '@/components/ui/input';
+import { NumberValueInput } from '@/components/ui/number-value-input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { useScenariosStore } from '@/stores/scenarios-store';
+import { fractionToPercent, percentToFraction } from '@/lib/percent-fields';
 import type { ReturnSchedule } from '@/lib/scenarios';
 import { CompoundingFrequency } from '@/types/enums';
 
@@ -158,9 +160,6 @@ export default function ReturnSchedulePopover({ open, onOpenChange }: Props) {
     );
   };
 
-  const selectedDisplayValue =
-    selectedOverride != null ? pctFromDecimal(selectedOverride) : pctFromDecimal(draft.defaultRate);
-
   return (
     <LeverPopoverShell open={open} title="Return schedule" onOpenChange={onOpenChange} onApply={handleApply} onReset={handleReset}>
       <div className="space-y-3">
@@ -191,14 +190,15 @@ export default function ReturnSchedulePopover({ open, onOpenChange }: Props) {
         <div className="flex items-end gap-3">
           <div className="flex-1">
             <Label htmlFor="returns-slider" className="text-xs">{selectedYear} return (%)</Label>
-            <Input
+            <NumberValueInput
+              key={selectedYear}
               id="returns-slider"
-              type="number"
               step={0.5}
               min={-50}
               max={50}
-              value={selectedDisplayValue}
-              onChange={(e) => setYearOverride(selectedYear, decimalFromPctInput(e.target.value))}
+              value={fractionToPercent(selectedOverride ?? draft.defaultRate)}
+              format={(percent) => percent.toFixed(2)}
+              onValueChange={(v) => setYearOverride(selectedYear, percentToFraction(Math.min(100, Math.max(-100, v ?? 0))))}
               aria-label="Selected year return"
             />
           </div>

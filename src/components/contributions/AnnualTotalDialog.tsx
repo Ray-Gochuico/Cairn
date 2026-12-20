@@ -9,6 +9,7 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { NumberValueInput } from '@/components/ui/number-value-input';
 import { Label } from '@/components/ui/label';
 import { useContributionsStore } from '@/stores/contributions-store';
 import { ContributionSource } from '@/types/enums';
@@ -174,11 +175,10 @@ export function AnnualTotalDialog({ open, onOpenChange, accounts, persons }: Pro
             </div>
             <div>
               <Label htmlFor="annual-total-year">Year</Label>
-              <Input
+              <NumberValueInput
                 id="annual-total-year"
-                type="number"
-                value={year}
-                onChange={(e) => setYear(e.target.value === '' ? '' : Number(e.target.value))}
+                value={year === '' ? null : year}
+                onValueChange={(v) => setYear(v ?? '')}
                 min={1900}
                 max={CURRENT_YEAR}
               />

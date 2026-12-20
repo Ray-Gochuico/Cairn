@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
+import { Input } from '@/components/ui/input';
 import { NumberValueInput } from '@/components/ui/number-value-input';
 import { typingIn } from '../../helpers/number-box-typing';
 
@@ -39,11 +40,10 @@ const box = () => screen.getByLabelText('Amount') as HTMLInputElement;
 const kept = () => JSON.parse(screen.getByTestId('kept').textContent!);
 
 describe('NumberValueInput: a box that keeps a number (v1.8.0 app-r18 N1 and N2, C053, C051)', () => {
-  it('is a number box aligned as any other text box, with the classes it is given', () => {
-    render(<Kept start={4} className="w-20 tabular-nums" />);
+  it('is a number box that looks as any other text box, with the classes it is given', () => {
+    render(<><Kept start={4} className="w-20 tabular-nums" /><Input aria-label="Plain" className="w-20 tabular-nums" /></>);
     expect(box().type).toBe('number');
-    expect(box()).toHaveClass('text-left', 'w-20', 'tabular-nums');
-    expect(box()).not.toHaveClass('text-right');
+    expect(box().className).toBe(screen.getByLabelText('Plain').className);
   });
 
   it('draws what is typed while it is typed, and reads in the page\'s form when it is left', () => {
@@ -59,15 +59,40 @@ describe('NumberValueInput: a box that keeps a number (v1.8.0 app-r18 N1 and N2,
     expect(kept()).toBe(4);
   });
 
-  it('tells the page each number once', () => {
+  it('gives the page what the box reports whenever that changes', () => {
     const onHeard = vi.fn();
     render(<Kept start={6} onHeard={onHeard} />);
     const amount = typingIn(box());
     amount.typeOver('2.00');
-    expect(onHeard.mock.calls).toEqual([[2], [null], [2]]);
+    expect(onHeard.mock.calls).toEqual([[2], [null], [2], [2]]);
     amount.leave();
     amount.typeOver('2');
-    expect(onHeard).toHaveBeenCalledTimes(3);
+    expect(onHeard).toHaveBeenCalledTimes(4);
+  });
+
+  it('gives the page a 7 typed over a 7.00', () => {
+    const onHeard = vi.fn();
+    render(<Kept start={7} format={(n) => n.toFixed(2)} onHeard={onHeard} />);
+    typingIn(box()).typeOver('7');
+    expect(onHeard.mock.calls).toEqual([[7]]);
+  });
+
+  it.each([
+    ['an engine that reports nothing for "0."', {}],
+    ['an engine that reports 0 for "0."', { dropsTrailingPoint: true }],
+  ])('0.05 typed over a 0 is drawn key by key in %s', (_engine, model) => {
+    render(<Kept start={0} />);
+    const amount = typingIn(box(), model);
+    expect(amount.click('end').type('0.05')).toEqual(['0', '0.', '0.0', '0.05']);
+    expect(kept()).toBe(0.05);
+    expect(amount.leave()).toBe('0.05');
+  });
+
+  it.each([{}, { dropsTrailingPoint: true }])('0. typed over a 0 and left reads 0 (%o)', (model) => {
+    render(<Kept start={0} />);
+    const amount = typingIn(box(), model);
+    expect(amount.typeOver('0.')).toEqual(['0', '0.']);
+    expect(amount.leave()).toBe(model.dropsTrailingPoint ? '0' : '');
   });
 
   it('a limit of the page holds for the number it keeps and never for the text', () => {
@@ -121,13 +146,15 @@ describe('NumberValueInput: a box that keeps a number (v1.8.0 app-r18 N1 and N2,
     expect(kept()).toBe(25);
   });
 
-  it('copying from a box that shows 0 leaves it alone', () => {
+  it('a shortcut or an arrow in a box that shows 0 leaves it alone', () => {
     render(<Kept start={7} />);
     const amount = typingIn(box());
     amount.focus('end');
     act(() => put(0));
     const select = vi.spyOn(box(), 'select');
     fireEvent.keyDown(box(), { key: 'c', metaKey: true });
+    fireEvent.keyDown(box(), { key: '0', metaKey: true });
+    fireEvent.keyDown(box(), { key: '-', ctrlKey: true });
     fireEvent.keyDown(box(), { key: 'ArrowLeft' });
     expect(select).not.toHaveBeenCalled();
   });
