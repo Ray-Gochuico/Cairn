@@ -211,7 +211,7 @@ function partsOf(reads: Read[], column: AmountColumn | null, config: RowShapeCon
       parts.push({ line, kind: 'aside' });
     } else if (money && ((!date && ownAmount) || isTitle(printed(between)))) {
       parts.push({ line, kind: 'heading', names: [] });
-    } else if (isTitle(text)) {
+    } else if (isTitle(text) && !(goesOn && isCreditTitle(text))) {
       parts.push({ line, kind: 'heading', names: [text] });
     } else if (isPageMark(text)) {
       parts.push({ line, kind: 'aside' });

@@ -239,6 +239,28 @@ describe('a line joins the row above it only when it is the rest of the descript
     expect(read(items).map(([, amount]) => amount)).toEqual([-120, 18, 3.5]);
   });
 
+  it.each(['PAYMENTS', 'CREDITS', 'PAYMENTS AND CREDITS'])('a second line that reads %s stays in the merchant and turns no purchase', (words) => {
+    const items = on(
+      1, [80, [50, 'Purchases']], row(100, '03/14', 'ATT BILL', '80.00'), [110.5, [100, words]],
+      row(124.5, '03/15', 'RAVEN BOOKS', '18.00'), row(138.5, '03/16', 'PINE STREET HARDWARE', '3.50'),
+    );
+    expect(read(items)).toEqual([[`ATT BILL ${words}`, 80], ['RAVEN BOOKS', 18], ['PINE STREET HARDWARE', 3.5]]);
+  });
+
+  it('under money back such a line stays in the merchant and the section goes on', () => {
+    const items = on(
+      1, [80, [50, 'Payments and Credits']], row(100, '03/14', 'OAKMERE STORE', '120.00'), [110.5, [100, 'CREDITS']],
+      row(124.5, '03/15', 'OAKMERE RETURN', '7.00'), row(138.5, '03/15', 'HARBOR RETURN', '9.00'),
+      [158.5, [50, 'Purchases']], row(178.5, '03/16', 'RAVEN BOOKS', '18.00'),
+    );
+    expect(read(items)).toEqual([['OAKMERE STORE CREDITS', -120], ['OAKMERE RETURN', -7], ['HARBOR RETURN', -9], ['RAVEN BOOKS', 18]]);
+  });
+
+  it('a title of money back at the margin, close below a purchase, still opens its section', () => {
+    const items = on(1, row(100, '03/14', 'RAVEN BOOKS', '18.00'), [114, [50, 'Payments and Credits']], row(128, '03/15', 'OAKMERE RETURN', '7.00'));
+    expect(read(items)).toEqual([['RAVEN BOOKS', 18], ['OAKMERE RETURN', -7]]);
+  });
+
   it('a second line set tighter than the rows leaves the section open', () => {
     const items = on(
       1, [84, [50, 'Payments and Credits']], row(100, '03/14', 'CORNER STORE', '120.00'), [110, [100, 'MERCHANDISE RETURN']],

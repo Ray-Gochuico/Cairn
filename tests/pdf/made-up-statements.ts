@@ -429,6 +429,22 @@ export const WRAPPED_ROWS: StatementRow[] = ROWS.map((r) => {
   }
 });
 
+export const TITLE_LIKE_LINES = ['PAYMENTS', 'CREDITS', 'PAYMENTS AND CREDITS'] as const;
+
+export const withTitleLikeLine = (r: StatementRow, words: string): StatementRow => ({
+  ...r, lines: [r.lines[0], words], merchant: `${r.lines[0]} ${words}`,
+});
+
+export const TITLE_LIKE_ROWS: StatementRow[] = ROWS.map((r) => {
+  switch (r.merchant) {
+    case 'OAKMERE DEPARTMENT STORE': return withTitleLikeLine(r, 'CREDITS');
+    case 'LAKESIDE CREDIT UNION CAFE': return withTitleLikeLine(r, 'PAYMENTS');
+    case 'JUNIPER CORNER STORE': return withTitleLikeLine(r, 'PAYMENTS AND CREDITS');
+    case 'SUNRISE YOGA STUDIO': return withTitleLikeLine(r, 'CREDITS');
+    default: return r;
+  }
+});
+
 export const FOREIGN_ROW = row('2025-10-21', '2025-10-22', 'CAFE MIRABELLE PARIS', 'CAFE MIRABELLE PARIS', 103.27, {
   reference: '5533', foreign: EURO,
 });

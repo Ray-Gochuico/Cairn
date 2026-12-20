@@ -1,6 +1,6 @@
 import {
-  AUTUMN, BANKS, CREDIT_FORMS, CYCLE_FORMS, DATE_FORMS, FOREIGN_ROW, NEW_YEAR, PLAIN, RIVAL_ROW, ROWS, WRAPPED_ROWS,
-  byDate, row, twoMonthsLater,
+  AUTUMN, BANKS, CREDIT_FORMS, CYCLE_FORMS, DATE_FORMS, FOREIGN_ROW, NEW_YEAR, PLAIN, RIVAL_ROW, ROWS, TITLE_LIKE_LINES, TITLE_LIKE_ROWS, WRAPPED_ROWS,
+  byDate, row, twoMonthsLater, withTitleLikeLine,
   type BankName, type CreditForm, type CycleForm, type DateForm, type StatementRow, type Style,
 } from './made-up-statements';
 
@@ -197,6 +197,38 @@ const untitled: Layout[] = [
   },
 ];
 
+const TITLE_LIKE = byDate(TITLE_LIKE_ROWS);
+const titleLike: Layout[] = [
+  {
+    name: 'chase: second lines that read PAYMENTS, CREDITS or PAYMENTS AND CREDITS are the rest of their descriptions',
+    rows: TITLE_LIKE, style: style('chase'),
+  },
+  {
+    name: 'chase: purchases only, under their title, second lines that read like titles',
+    rows: TITLE_LIKE.filter((r) => r.amount > 0), style: style('chase', { titles: 'margin' }),
+  },
+  {
+    name: 'citi: second lines that read like titles, under titles, with unsigned money back',
+    rows: TITLE_LIKE_ROWS, style: style('citi', { credit: 'section', titles: 'margin' }),
+  },
+  {
+    name: 'boa: second lines that read like titles, titles where descriptions start, rows set close',
+    rows: TITLE_LIKE_ROWS, style: style('boa', { titles: 'description', padding: 0 }),
+  },
+  {
+    name: 'lakeshore: second lines that read like titles, every line one run of text',
+    rows: TITLE_LIKE, style: style('lakeshore', { drawn: 'line by line' }),
+  },
+  {
+    name: 'discover: second lines that read like titles, dates and amounts beside the middle of the description',
+    rows: TITLE_LIKE, style: style('discover', { wrap: 'centred', padding: 4 }),
+  },
+  {
+    name: 'amex: second lines that read like titles, set in from the description, under titles',
+    rows: TITLE_LIKE_ROWS, style: style('amex', { indent: 8, titles: 'margin', padding: 3 }),
+  },
+];
+
 const numbers: Layout[] = [
   ...(['chase', 'citi', 'capitalOne', 'boa', 'wellsFargo', 'lakeshore'] as BankName[]).map((bank): Layout => ({
     name: `${bank}: a sale date and a post date`,
@@ -294,7 +326,7 @@ const asPrinted: Layout[] = ([
 export const LAYOUTS: Layout[] = [
   ...close, ...oneRun, ...ground,
   ...credits, ...columns, ...sections,
-  ...pages, ...joined, ...untitled,
+  ...pages, ...joined, ...untitled, ...titleLike,
   ...numbers,
   ...issuers,
   ...years,
@@ -349,5 +381,9 @@ export function mixedLayout(seed: number): Pick<Layout, 'name' | 'rows' | 'style
   const all = [...rows, ...(often(0.6) ? [FOREIGN_ROW] : []), ...(often(0.6) ? [RIVAL_ROW] : [])];
   const inOrder = titles === 'none' || often(0.5) ? byDate(all) : all;
   const untitledCharges = titles !== 'none' && often(credit === 'section' ? 0.5 : 0.15) ? { chargeTitle: '', blankLines: one([1, 2]) } : {};
-  return { name: `seed ${seed}`, rows: mixed.cycle === NEW_YEAR ? twoMonthsLater(inOrder) : inOrder, style: { ...mixed, ...untitledCharges } };
+  const titleLike = often(0.3) ? one(TITLE_LIKE_LINES) : null;
+  const plainLines = inOrder.flatMap((r, i) => (r.lines.length === 1 && r.lines[0] === r.merchant ? [i] : []));
+  const lined = titleLike !== null && plainLines.length > 0 ? one(plainLines) : -1;
+  const printed = inOrder.map((r, i) => (titleLike !== null && i === lined ? withTitleLikeLine(r, titleLike) : r));
+  return { name: `seed ${seed}`, rows: mixed.cycle === NEW_YEAR ? twoMonthsLater(printed) : printed, style: { ...mixed, ...untitledCharges } };
 }
