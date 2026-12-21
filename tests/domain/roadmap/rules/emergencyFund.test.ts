@@ -15,6 +15,7 @@ import type { Account, AccountSnapshot, Category, Household, Person, Transaction
 import { AccountType, CategoryType, SnapshotSource } from '@/types/enums';
 import { makeHousehold } from '../../../factories';
 import { dateFromLocalISO, localTodayISO } from '@/lib/dates';
+import { REFUNDS_CATEGORIES, REFUNDS_HOUSEHOLD, REFUNDS_TODAY, refundsRow } from '../../../helpers/refunds-household';
 
 
 function makePerson(stability: 'stable' | 'unstable' | null = null): Person {
@@ -495,5 +496,30 @@ describe('efContext — cross-month-boundary anchor: a row posting on the 1st ne
     // June 30: the two-month figure — the single move on the 1st is JUNE entering, not the July row.
     expect(evaluateSmallEmergencyFund(at('2026-06-30', [...THREE, JULY_1])).evidence)
       .toBe('$30,000 cash ≥ $5,856 target from 2 months of spending'); // (5800 + 5911.12) / 2 = 5,855.56
+  });
+});
+
+describe('R1 (Q03): the EF targets follow spending net of refunds (today 2026-12-20)', () => {
+  const at = (transactions: Transaction[], categories: Category[], stability: 'stable' | null = null): RoadmapContext => ({
+    ...makeContext({ baseline: 5000, cash: 100, stability, transactions, categories }),
+    today: dateFromLocalISO(REFUNDS_TODAY),
+  });
+
+  it('the worked household: one-month target $2,320 and three-month target $6,960, from 2 months of spending', () => {
+    expect(rolling12mBaselineDetail(REFUNDS_HOUSEHOLD, REFUNDS_CATEGORIES, REFUNDS_TODAY).average).toBe(2320);
+    expect(evaluateSmallEmergencyFund(at(REFUNDS_HOUSEHOLD, REFUNDS_CATEGORIES)).evidence)
+      .toBe('$100 / $2,320 (4% from 2 months of spending)');
+    expect(evaluateEmergencyFund3Months(at(REFUNDS_HOUSEHOLD, REFUNDS_CATEGORIES, 'stable')).evidence)
+      .toBe('$100 / $6,960 (3-mo target, 1% from 2 months of spending)');
+  });
+
+  it('a history refunded in full to the cent is exactly $0 and falls back to the household figure', () => {
+    const rows = [
+      refundsRow(1, '2026-11-02', 'NORTHGATE', 0.1, 37),
+      refundsRow(2, '2026-11-05', 'NORTHGATE', 0.2, 37),
+      refundsRow(3, '2026-11-09', 'NORTHGATE', -0.3, 37),
+    ];
+    expect(efContext(at(rows, REFUNDS_CATEGORIES))).toMatchObject({ baseline: 5000, baselineSource: 'household', monthsObserved: 0 });
+    expect(evaluateSmallEmergencyFund(at(rows, REFUNDS_CATEGORIES)).evidence).toBe('$100 / $5,000 (2% from Household)');
   });
 });

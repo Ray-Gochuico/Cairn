@@ -20,6 +20,7 @@ import { emptyLeverPayload } from '@/lib/scenarios';
 import { ADVICE_LEXICON } from '../../helpers/advice-lexicon';
 import type { Scenario } from '@/types/scenario';
 import type { ExpensePeriod } from '@/lib/scenarios';
+import { REFUNDS_CATEGORIES, REFUNDS_HOUSEHOLD } from '../../helpers/refunds-household';
 
 function resetStores(opts: { expensePeriods?: ExpensePeriod[] } = {}) {
   const payload = emptyLeverPayload();
@@ -514,4 +515,25 @@ describe('ExpensePeriodsPopover — a new period\'s Start is the LOCAL day', () 
     vi.setSystemTime(new Date('2026-09-30T21:00:00Z'));
     expect(await addRowStart()).toBe('2026-10-01');
   });
+});
+
+describe('ExpensePeriodsPopover — R1 (Q03): the base nets refunds (fake Date: local 2026-12-20)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 20, 12));
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  for (const [mode, base, source] of [
+    ['rolling12m', '$2,320', '(average of 2 complete months)'],
+    ['latestMonth', '$2,250', null],
+  ] as const) {
+    it(`the worked household, ${mode}: base ${base}`, () => {
+      seedAllStores({ transactions: REFUNDS_HOUSEHOLD as any, expenseSource: mode });
+      useCategoriesStore.setState({ categories: REFUNDS_CATEGORIES, isLoading: false, error: null });
+      render(<MemoryRouter><ExpensePeriodsPopover open onOpenChange={() => {}} /></MemoryRouter>);
+      expect(screen.getByTestId('expense-base')).toHaveTextContent(base);
+      if (source) expect(screen.getByTestId('expense-base-source')).toHaveTextContent(source);
+    });
+  }
 });

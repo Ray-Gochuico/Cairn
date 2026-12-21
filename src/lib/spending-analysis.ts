@@ -57,6 +57,51 @@ export function effectiveSpendingAmount(txn: Transaction): number {
   return txn.amount;
 }
 
+export function sumSpendingBy<K>(
+  transactions: Transaction[],
+  categoriesById: Map<number, Category>,
+  groupOf: (txn: Transaction) => K,
+  excludeCategoryIds?: ReadonlySet<number>,
+): Map<K, { total: number; count: number; firstDate: string }> {
+  const bucketOf = (t: Transaction) => `${t.categoryId}|${t.date.slice(0, 7)}`;
+  const addTo = (sums: Map<K, Map<string, number>>, key: K, bucket: string, amount: number) => {
+    const byBucket = sums.get(key) ?? new Map<string, number>();
+    byBucket.set(bucket, (byBucket.get(bucket) ?? 0) + amount);
+    sums.set(key, byBucket);
+  };
+
+  const refunds = new Map<K, Map<string, number>>();
+  for (const t of transactions) {
+    if (t.amount >= 0 || t.categoryId == null || !categoriesById.has(t.categoryId)) continue;
+    if (excludeCategoryIds?.has(t.categoryId)) continue;
+    if (!isRealSpending({ ...t, amount: -t.amount }, categoriesById)) continue;
+    addTo(refunds, groupOf(t), bucketOf(t), -t.amount);
+  }
+
+  const groups = new Map<K, { total: number; count: number; firstDate: string }>();
+  const refundedPurchases = new Map<K, Map<string, number>>();
+  for (const t of transactions) {
+    if (!isRealSpending(t, categoriesById)) continue;
+    const key = groupOf(t);
+    const group = groups.get(key) ?? { total: 0, count: 0, firstDate: t.date };
+    group.count += 1;
+    if (t.date < group.firstDate) group.firstDate = t.date;
+    groups.set(key, group);
+    if (t.categoryId != null && excludeCategoryIds?.has(t.categoryId)) continue;
+    if (refunds.get(key)?.has(bucketOf(t))) addTo(refundedPurchases, key, bucketOf(t), effectiveSpendingAmount(t));
+    else group.total += effectiveSpendingAmount(t);
+  }
+
+  for (const [key, byBucket] of refundedPurchases) {
+    const group = groups.get(key)!;
+    for (const [bucket, bought] of byBucket) {
+      const refunded = refunds.get(key)!.get(bucket)!;
+      group.total += Math.round(refunded * 100) >= Math.round(bought * 100) ? 0 : bought - refunded;
+    }
+  }
+  return groups;
+}
+
 /**
  * Aggregate transactions into the Spending-page summary. `asOf` defaults to
  * the LOCAL calendar day through its UTC-noon bridge (v1.8.0 A-2′, the
@@ -69,31 +114,19 @@ export function summarizeSpending(
 ): SpendingSummary {
   const byId = new Map<number, Category>();
   for (const c of categories) if (c.id != null) byId.set(c.id, c);
-  const spend = transactions.filter((t) => isRealSpending(t, byId));
 
-  const monthCat = new Map<string, number>(); // "YYYY-MM|catId" -> total
-  const monthTot = new Map<string, number>();
-  const merchant = new Map<string, { total: number; count: number }>();
-
-  for (const t of spend) {
-    const amt = effectiveSpendingAmount(t);
-    const m = t.date.slice(0, 7);
-    const ck = `${m}|${t.categoryId ?? 0}`;
-    monthCat.set(ck, (monthCat.get(ck) ?? 0) + amt);
-    monthTot.set(m, (monthTot.get(m) ?? 0) + amt);
-    const mk = t.merchant.toUpperCase();
-    const cur = merchant.get(mk) ?? { total: 0, count: 0 };
-    merchant.set(mk, { total: cur.total + amt, count: cur.count + 1 });
-  }
+  const monthCat = sumSpendingBy(transactions, byId, (t) => `${t.date.slice(0, 7)}|${t.categoryId ?? 0}`);
+  const monthTot = sumSpendingBy(transactions, byId, (t) => t.date.slice(0, 7));
+  const merchant = sumSpendingBy(transactions, byId, (t) => t.merchant.toUpperCase());
 
   const monthlyByCategory: MonthlyCategoryTotal[] = [...monthCat.entries()].map(
-    ([k, total]) => {
+    ([k, { total }]) => {
       const [month, cid] = k.split('|');
       return { month, categoryId: cid === '0' ? null : Number(cid), total };
     },
   );
   const monthlyTotals = [...monthTot.entries()]
-    .map(([month, total]) => ({ month, total }))
+    .map(([month, { total }]) => ({ month, total }))
     .sort((a, b) => a.month.localeCompare(b.month));
   const topMerchants = [...merchant.entries()]
     .map(([m, v]) => ({ merchant: m, total: v.total, count: v.count }))
@@ -112,7 +145,7 @@ export function summarizeSpending(
     monthlyTotals,
     topMerchants,
     currentMonth,
-    currentMonthTotal: monthTot.get(currentMonth) ?? 0,
-    previousMonthTotal: monthTot.get(prevMonth) ?? 0,
+    currentMonthTotal: monthTot.get(currentMonth)?.total ?? 0,
+    previousMonthTotal: monthTot.get(prevMonth)?.total ?? 0,
   };
 }

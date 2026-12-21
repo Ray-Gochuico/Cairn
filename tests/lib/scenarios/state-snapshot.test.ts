@@ -3,6 +3,7 @@ import { captureRealState, type RealStateInputs } from '@/lib/scenarios/state-sn
 import { computeTotalTax } from '@/lib/tax';
 import type { Account, Holding, Loan, Transaction, Household, TaxRule } from '@/types/schema';
 import { AccountType } from '@/types/enums';
+import { REFUNDS_CATEGORIES, REFUNDS_HOUSEHOLD } from '../../helpers/refunds-household';
 
 const household = {
   id: 1,
@@ -413,5 +414,18 @@ describe('captureRealState — initialPhysicalAssets (Wave 2 §5)', () => {
   it('legacy inputs without the new fields seed 0 (back-compat)', () => {
     const real = captureRealState(baseInputs());
     expect(real.initialPhysicalAssets).toBe(0);
+  });
+});
+
+describe('R1 (Q03): expenseBasis nets refunds in their category and month', () => {
+  it('the worked household captured for 2026-12: latest complete month $2,250, average $2,320 over 2 months', () => {
+    const real = captureRealState({
+      accounts: [], holdings: [], loans: [], loanPayments: [],
+      household: { filingStatus: 'SINGLE', state: 'TX', city: null, monthlyExpenseBaseline: 0, withdrawalRate: 0.04, inflationAssumption: 0.03, growthScenarios: [] } as never as Household,
+      persons: [], appSettings: { defaultInflation: 0.03, defaultCashApy: null, defaultDrawdownTaxRate: null },
+      startISO: '2026-12', taxRules: [],
+      transactions: REFUNDS_HOUSEHOLD, categories: REFUNDS_CATEGORIES,
+    });
+    expect(real.expenseBasis).toEqual({ latestMonth: 2250, rolling12m: 2320, rolling12mMonths: 2 });
   });
 });

@@ -218,3 +218,21 @@ describe('parent-categorized spending (wave-9 M6)', () => {
     expect(s.rows.every((r) => r.categoryId !== 1)).toBe(true);
   });
 });
+
+describe('R1 (Q03): a refund comes off its category\'s month on Budget, never below $0', () => {
+  it('Groceries 250 + 150 with a 100 refund is 300 of 600; Maintenance 80 with a 120 refund is 0 of 200; a refund on the Home parent adds no row', () => {
+    const s = summarizeBudget(categories, [
+      txn({ id: 1, categoryId: 33, amount: 250 }),
+      txn({ id: 2, categoryId: 33, amount: 150 }),
+      txn({ id: 3, categoryId: 33, amount: -100 }),
+      txn({ id: 4, categoryId: 7, amount: 80 }),
+      txn({ id: 5, categoryId: 7, amount: -120 }),
+      txn({ id: 6, categoryId: 1, amount: -40 }),
+      txn({ id: 7, categoryId: 33, amount: -900, date: '2026-04-02' }),
+    ], '2026-03');
+    expect(s.rows.find((r) => r.categoryId === 33)).toMatchObject({ actual: 300, remaining: 300, overBudget: false });
+    expect(s.rows.find((r) => r.categoryId === 7)).toMatchObject({ actual: 0, remaining: 200, pct: 0, overBudget: false });
+    expect(s.rows.some((r) => r.categoryId === 1)).toBe(false);
+    expect(s.totalActual).toBe(300);
+  });
+});

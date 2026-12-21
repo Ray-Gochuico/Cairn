@@ -49,6 +49,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { PersonsRepo } from '@/domain/persons';
 import type { Transaction, Person } from '@/types/schema';
+import { REFUNDS_HOUSEHOLD } from '../helpers/refunds-household';
 
 const mig = (file: string) => ({
   version: file,
@@ -1285,6 +1286,34 @@ describe('Spending page', () => {
       );
       const link = await screen.findByRole('link', { name: 'Open all transactions' });
       expect(link).toHaveAttribute('href', '/spending/transactions?view=p2');
+    });
+  });
+
+  describe('R1 (Q03): a refund comes off the hero and Money out (fake Date: local 2026-12-20)', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(2026, 11, 20, 12));
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('the worked household: This month $100, −$2,150 vs last month; Money out $100.00 with Groceries $100.00 and Shopping $0.00', async () => {
+      await useCategoriesStore.getState().load();
+      await useTransactionsStore.getState().createMany(
+        REFUNDS_HOUSEHOLD.map(({ id: _id, ...t }) => ({ ...t, sourceAccountId: null })),
+      );
+      renderPage();
+      const hero = await screen.findByTestId('spending-hero');
+      expect(within(hero).getByRole('tab', { name: 'This month' })).toHaveAttribute('aria-selected', 'true');
+      await waitFor(() => expect(within(hero).getByTestId('spending-hero-total')).toHaveTextContent(/^\$100$/));
+      expect(within(hero).getByText("−$2,150 vs last month's full total (month in progress)")).toBeInTheDocument();
+      const section = screen.getByRole('heading', { name: 'Money in vs out (last 30 days)' }).closest('section')!;
+      const moneyOut = within(section).getAllByTestId('metric-card')
+        .find((c) => within(c).getByTestId('metric-card-label').textContent === 'Money out')!;
+      expect(within(moneyOut).getByTestId('metric-card-value')).toHaveTextContent(/^\$100\.00$/);
+      expect(within(section).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+        'Groceries$100.00',
+        'Shopping$0.00',
+      ]);
     });
   });
 });
