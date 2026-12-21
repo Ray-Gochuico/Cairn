@@ -18,10 +18,7 @@ import { useHouseholdStore } from '@/stores/household-store';
 import { useHoldingsStore } from '@/stores/holdings-store';
 import { useDependentsStore } from '@/stores/dependents-store';
 import { Plan529Section } from '@/components/goals/Plan529Section';
-import {
-  computeGoalProgress,
-  type GoalProgressResult,
-} from '@/lib/goal-progress';
+import { projectGoals, type GoalProjection } from '@/lib/goal-projection';
 import { filterByForPersonId } from '@/lib/filter-by-view';
 import { useViewFilter } from '@/lib/use-view-filter';
 import { useViewScope } from '@/lib/use-view-scope';
@@ -35,7 +32,6 @@ import { useConfirm } from '@/components/ui/confirm-dialog';
 import { NoWidthSpace } from '@/components/ui/no-width-space';
 import { GoalType } from '@/types/enums';
 import type {
-  AccountSnapshot,
   Goal,
 } from '@/types/schema';
 import {
@@ -46,7 +42,7 @@ import {
 } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { formatCurrency, formatPercent, formatDate } from '@/lib/format';
-import { monthlyContributionAvg, pickModerateRate } from '@/lib/growth-scenario';
+import { pickModerateRate } from '@/lib/growth-scenario';
 import { useLocalToday } from '@/lib/use-local-today';
 import { utcNoonOf } from '@/lib/dates';
 import { UpdateAccountBalanceDialog } from '@/components/dialogs/UpdateAccountBalanceDialog';
@@ -87,29 +83,7 @@ const TYPE_ICONS: Record<GoalType, LucideIcon> = {
   [GoalType.GENERIC]: Target,
 };
 
-/**
- * Walk all snapshots once and keep the max-by-date entry per accountId. ISO
- * date strings sort lexicographically the same as chronologically, so a
- * string compare is sufficient. Returns a plain map of accountId -> value
- * (the date is dropped once we've picked a winner).
- */
-function latestSnapshotPerAccount(snapshots: AccountSnapshot[]): Map<number, number> {
-  const winner = new Map<number, { date: string; value: number }>();
-  for (const s of snapshots) {
-    const prev = winner.get(s.accountId);
-    if (!prev || s.snapshotDate > prev.date) {
-      winner.set(s.accountId, { date: s.snapshotDate, value: s.totalValue });
-    }
-  }
-  return new Map([...winner.entries()].map(([k, v]) => [k, v.value]));
-}
-
-
-
-export interface GoalProjection extends GoalProgressResult {
-  goal: Goal;
-  recentMonthlyContribution: number;
-}
+export type { GoalProjection };
 
 interface LinkedAccountInfo {
   name: string;
@@ -478,30 +452,10 @@ export default function Goals() {
     [personById],
   );
 
-  const projections = useMemo<GoalProjection[]>(() => {
-    const latestMap = latestSnapshotPerAccount(snapshots);
-    return visibleGoals.map((g) => {
-      const currentSaved = g.linkedAccountIds.reduce(
-        (sum, id) => sum + (latestMap.get(id) ?? 0),
-        0,
-      );
-      const recentMonthlyContribution = monthlyContributionAvg(
-        contributions,
-        g.linkedAccountIds,
-        today,
-        6,
-      );
-      const result = computeGoalProgress({
-        targetAmount: g.targetAmount,
-        targetDate: g.targetDate,
-        currentSaved,
-        recentMonthlyContribution,
-        annualGrowthRate: annualRate,
-        today,
-      });
-      return { goal: g, recentMonthlyContribution, ...result };
-    });
-  }, [visibleGoals, snapshots, contributions, today, annualRate]);
+  const projections = useMemo<GoalProjection[]>(
+    () => projectGoals({ goals: visibleGoals, snapshots, contributions, household, today }),
+    [visibleGoals, snapshots, contributions, household, today],
+  );
 
   // W14 drawer wiring — copied from GoalsTab verbatim (same DEFAULT_GOAL,
   // same initial mapping, same person/account options, same delete confirm

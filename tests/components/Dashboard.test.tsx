@@ -32,6 +32,8 @@ import {
 } from '@/types/enums';
 import type { Account, Contribution, Goal, GrowthScenario } from '@/types/schema';
 import Dashboard from '@/pages/Dashboard';
+import Goals from '@/pages/Goals';
+import { useDependentsStore } from '@/stores/dependents-store';
 import { SqliteAdapter } from '@/db/sqlite-adapter';
 import { loadAllMigrations, runMigrations } from '@/db/migrations';
 import { setDatabase } from '@/db/db';
@@ -1291,5 +1293,63 @@ describe('R1 (Q03): the Spending vs Budget tile nets a refund (fake Date: local 
       .find((c) => within(c).getByTestId('metric-card-label').textContent === 'Spending vs Budget')!;
     expect(within(tile).getByTestId('metric-card-value')).toHaveTextContent(/^\$100$/);
     expect(tile).toHaveTextContent('$2,900 under');
+  });
+});
+
+describe('Q06 R1: the Goals page and the Dashboard strip read one projection per goal (fake Date: local 2026-12-20)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-20T12:00:00'));
+    resetStores();
+    useDependentsStore.setState({ dependents: [], isLoading: false, error: null, load: async () => {} } as never);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const reads = (name: string) => {
+    const bar = screen.getByRole('progressbar', { name: `${name} progress` });
+    const fill = (bar.firstElementChild as HTMLElement).className;
+    const box = bar.closest('.rounded-lg') as HTMLElement;
+    return {
+      name,
+      badge: within(box).getByText(/^(On track|Off track|Funded ✓)$/).textContent,
+      bar: fill.includes('bg-success') ? 'green' : fill.includes('bg-warning') ? 'amber' : fill,
+    };
+  };
+
+  const onBothPages = (names: string[]) => {
+    const goalsPage = render(<MemoryRouter><Goals /></MemoryRouter>);
+    const onGoals = names.map(reads);
+    goalsPage.unmount();
+    render(<MemoryRouter><Dashboard /></MemoryRouter>);
+    const onDashboard = names.map(reads);
+    return { onGoals, onDashboard };
+  };
+
+  it('brokerage goals at the Moderate rate: each goal\'s badge and bar colour are the same on both pages', () => {
+    primeStores({
+      goals: [
+        { name: 'Steady', targetAmount: 50_000, targetDate: '2031-01-01', linkedAccountIds: [1] },
+        { name: 'Stretch', targetAmount: 1_000_000, targetDate: '2027-06-01', linkedAccountIds: [2] },
+        { name: 'Close call', targetAmount: 36_000, targetDate: '2027-12-01', linkedAccountIds: [3] },
+      ],
+      accounts: [
+        { id: 1, name: 'Brokerage A' },
+        { id: 2, name: 'Brokerage B' },
+        { id: 3, name: 'Brokerage C' },
+      ],
+      snapshotValues: [
+        { accountId: 1, snapshotDate: '2026-12-01', totalValue: 10_000 },
+        { accountId: 2, snapshotDate: '2026-12-01', totalValue: 5_000 },
+        { accountId: 3, snapshotDate: '2026-12-01', totalValue: 34_000 },
+      ],
+      contributions: ['2026-07-20', '2026-08-20', '2026-09-20', '2026-10-20', '2026-11-20', '2026-12-20']
+        .map((date) => ({ accountId: 1, date, amount: 1_000 })),
+    });
+    const { onGoals, onDashboard } = onBothPages(['Steady', 'Stretch', 'Close call']);
+    expect(onDashboard).toEqual(onGoals);
+    expect(onGoals.map((r) => r.badge)).toEqual(['On track', 'Off track', 'On track']);
+    expect(onGoals.map((r) => r.bar)).toEqual(['green', 'amber', 'green']);
   });
 });
