@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import LeverPopoverShell from './LeverPopoverShell';
 import { Input } from '@/components/ui/input';
+import { NumberValueInput } from '@/components/ui/number-value-input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { useScenariosStore } from '@/stores/scenarios-store';
@@ -8,17 +9,12 @@ import { useHouseholdStore } from '@/stores/household-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import type { InflationSchedule } from '@/lib/scenarios';
 import { effectiveBaselineInflation } from '@/lib/scenarios';
+import { atLeastDecimals, fractionFromText, fractionToPercent, percentText, percentToFraction } from '@/lib/percent-fields';
 
 interface Props { open: boolean; onOpenChange: (n: boolean) => void }
 
 function pctFromDecimal(d: number): string {
   return (d * 100).toFixed(2);
-}
-
-function decimalFromPctInput(s: string): number {
-  const n = Number(s);
-  if (!Number.isFinite(n)) return 0;
-  return n / 100;
 }
 
 /**
@@ -60,7 +56,7 @@ export default function InflationPopover({ open, onOpenChange }: Props) {
   const [selectedYear, setSelectedYear] = useState<number>(years[0]);
   const [defaultStr, setDefaultStr] = useState<string>(
     active?.leverPayload.inflation?.defaultRate != null
-      ? pctFromDecimal(active.leverPayload.inflation.defaultRate)
+      ? percentText(active.leverPayload.inflation.defaultRate, 2)
       : '',
   );
 
@@ -71,7 +67,7 @@ export default function InflationPopover({ open, onOpenChange }: Props) {
         active?.leverPayload.inflation ?? { defaultRate: null, overrides: {} };
       setDraft(current);
       setSelectedYear(years[0]);
-      setDefaultStr(current.defaultRate != null ? pctFromDecimal(current.defaultRate) : '');
+      setDefaultStr(current.defaultRate != null ? percentText(current.defaultRate, 2) : '');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, active?.leverPayload]);
@@ -89,8 +85,11 @@ export default function InflationPopover({ open, onOpenChange }: Props) {
 
   const handleApply = async () => {
     if (!active?.id) return;
-    const defaultRateDecimal =
-      defaultStr.trim() === '' ? null : Number(defaultStr) / 100;
+    const defaultRateDecimal = fractionFromText(
+      defaultStr,
+      active.leverPayload.inflation?.defaultRate,
+      (fraction) => percentText(fraction, 2),
+    );
     await useScenariosStore.getState().updateLever(active.id, {
       inflation: { ...draft, defaultRate: defaultRateDecimal },
     });
@@ -115,11 +114,6 @@ export default function InflationPopover({ open, onOpenChange }: Props) {
   // already accounts for household and settings) as the reference point.
   const referenceRate =
     draft.defaultRate != null ? draft.defaultRate : fallbackInflation;
-
-  const selectedDisplayValue =
-    selectedOverride != null
-      ? pctFromDecimal(selectedOverride)
-      : pctFromDecimal(referenceRate);
 
   return (
     <LeverPopoverShell
@@ -181,14 +175,15 @@ export default function InflationPopover({ open, onOpenChange }: Props) {
             <Label htmlFor="inflation-year-input" className="text-xs">
               {selectedYear} inflation (%)
             </Label>
-            <Input
+            <NumberValueInput
+              key={selectedYear}
               id="inflation-year-input"
-              type="number"
               step={0.1}
               min={-5}
               max={20}
-              value={selectedDisplayValue}
-              onChange={(e) => setYearOverride(selectedYear, decimalFromPctInput(e.target.value))}
+              value={fractionToPercent(selectedOverride ?? referenceRate)}
+              format={(percent) => atLeastDecimals(percent, 2)}
+              onValueChange={(v) => setYearOverride(selectedYear, percentToFraction(Math.min(20, Math.max(-5, v ?? 0))))}
               aria-label="Selected year inflation"
             />
           </div>

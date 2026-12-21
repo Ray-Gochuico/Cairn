@@ -2,6 +2,7 @@ import type { Account, AccountSnapshot, Holding, Loan, LoanPayment, Transaction,
 import type { Bracket } from '@/lib/tax';
 import { AccountType, type FilingStatus } from '@/types/enums';
 import { taxBucketForAccount } from '@/lib/account-tax-classification';
+import { cityStandardDeduction } from '@/lib/city-standard-deduction';
 import { latestCompleteMonthBaseline, rolling12mBaselineDetail } from '@/lib/expense-baseline';
 
 export interface AppSettingsSlice {
@@ -78,11 +79,11 @@ export interface RealStateTaxBrackets {
    * sourced from the FEDERAL row and applied to state/city tax as well —
    * MA (state SD = $0) was getting the federal $32,200 SD against its
    * 5% bracket, under-collecting ~$1,460/year for a $300k MFJ household.
-   * Now each jurisdiction's own seeded SD is consulted (see
-   * pickStandardDeductionFor below).
+   * Now each jurisdiction's SD is consulted; NYC and Yonkers take the
+   * state's.
    *
    * Cities that tax gross wages (Ohio cities, Kentucky cities, the PA
-   * EIT cities, NYC) seed standardDeduction = 0 and that 0 flows through
+   * EIT cities) seed standardDeduction = 0 and that 0 flows through
    * here cleanly.
    */
   standardDeduction: {
@@ -281,10 +282,24 @@ function pickBrackets(
   return match ? match.brackets : [];
 }
 
+function pickRule(
+  rules: TaxRule[],
+  jurisdictionType: JurisdictionType,
+  jurisdictionCode: string,
+  filingStatus: FilingStatus,
+): TaxRule | undefined {
+  return rules.find(
+    (r) =>
+      r.jurisdictionType === jurisdictionType &&
+      r.jurisdictionCode === jurisdictionCode &&
+      r.filingStatus === filingStatus,
+  );
+}
+
 /**
- * Look up the standard deduction for a specific jurisdiction (federal / state /
- * city). Returns 0 when no rule matches — that's the correct fall-through for
- * no-state-tax states (TX, FL) and for cities that tax gross wages.
+ * Look up the standard deduction for a specific jurisdiction (federal / state).
+ * Returns 0 when no rule matches — that's the correct fall-through for
+ * no-state-tax states (TX, FL).
  */
 function pickStandardDeductionFor(
   rules: TaxRule[],
@@ -362,7 +377,10 @@ export function captureRealState(inputs: RealStateInputs): RealState {
     standardDeduction: {
       federal: pickStandardDeductionFor(inputs.taxRules, 'FEDERAL', 'US', filingStatus),
       state: state ? pickStandardDeductionFor(inputs.taxRules, 'STATE', state, filingStatus) : 0,
-      city: city ? pickStandardDeductionFor(inputs.taxRules, 'CITY', city, filingStatus) : 0,
+      city: cityStandardDeduction(
+        city ? pickRule(inputs.taxRules, 'CITY', city, filingStatus) : undefined,
+        state ? pickRule(inputs.taxRules, 'STATE', state, filingStatus) : undefined,
+      ),
     },
   };
 

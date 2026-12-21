@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { Input } from '@/components/ui/input';
+import { useMemo, useRef } from 'react';
+import { NumberValueInput } from '@/components/ui/number-value-input';
 import { Button } from '@/components/ui/button';
 import type { Account } from '@/types/schema';
 import type {
@@ -9,6 +9,7 @@ import type {
   PerAccountSplit,
 } from '@/lib/scenarios';
 import { formatCurrency } from '@/lib/format';
+import { fractionToPercent, percentToFraction } from '@/lib/percent-fields';
 import { sequencingBucketForAccount } from '@/lib/account-tax-classification';
 
 export interface GapAllocationEditorProps {
@@ -30,6 +31,11 @@ function bucketAmount(cfg: BucketAllocation | null, gap: number): number {
   if (!cfg || cfg.value <= 0) return 0;
   if (cfg.mode === 'fixed') return Math.min(cfg.value, gap);
   return gap * cfg.value;
+}
+
+function splitPercent(share: number): number {
+  const percent = fractionToPercent(share);
+  return percent === Number(percent.toFixed(4)) ? percent : Number(percent.toFixed(1));
 }
 
 /**
@@ -62,6 +68,7 @@ function bucketAmount(cfg: BucketAllocation | null, gap: number): number {
  */
 export function GapAllocationEditor(props: GapAllocationEditorProps) {
   const { gap, gapAllocation, accountsByBucket, onChange } = props;
+  const splitsBeforeTyping = useRef<{ accountId: number; splits: PerAccountSplit[] } | null>(null);
 
   // Cash remainder: gap − (allocated to tax-advantaged + brokerage), clamped >= 0.
   const cashRemainder = useMemo(() => {
@@ -90,39 +97,41 @@ export function GapAllocationEditor(props: GapAllocationEditorProps) {
     }
   };
 
-  const setValue = (bucket: Bucket, raw: string) => {
-    const n = Number(raw);
-    if (!Number.isFinite(n) || n < 0) return;
+  const setValue = (bucket: Bucket, n: number) => {
+    if (n < 0) return;
     const current = gapAllocation[bucket];
     if (!current) {
       // No mode yet — assume percent by default.
-      updateBucket(bucket, { mode: 'percent', value: n / 100, accountSplits: null });
+      updateBucket(bucket, { mode: 'percent', value: percentToFraction(n), accountSplits: null });
       return;
     }
     // For percent: input is 0..100; store 0..1.
     // For fixed: input is the dollar amount.
-    const value = current.mode === 'percent' ? n / 100 : n;
+    const value = current.mode === 'percent' ? percentToFraction(n) : n;
     updateBucket(bucket, { ...current, value });
   };
 
-  const setAccountSplit = (bucket: Bucket, accountId: number, rawPct: string) => {
-    const n = Number(rawPct);
-    if (!Number.isFinite(n) || n < 0) return;
-    const newPct = n / 100;
+  const setAccountSplit = (bucket: Bucket, accountId: number, n: number) => {
+    if (n < 0) return;
+    const newPct = percentToFraction(Math.min(100, n));
     const current = gapAllocation[bucket];
     if (!current) return;
     const accts = accountsByBucket[bucket];
 
     // Rebuild the splits array. If accountSplits is null, start from even
     // split (so the user's edit becomes a delta against the even baseline).
-    const baseSplits: PerAccountSplit[] =
-      current.accountSplits ??
-      accts
-        .map((a) => a.id)
-        .filter((id): id is number => id != null)
-        .map((id) => ({ accountId: id, pct: 1 / accts.length }));
+    if (splitsBeforeTyping.current?.accountId !== accountId) {
+      splitsBeforeTyping.current = {
+        accountId,
+        splits: current.accountSplits ??
+          accts
+            .map((a) => a.id)
+            .filter((id): id is number => id != null)
+            .map((id) => ({ accountId: id, pct: 1 / accts.length })),
+      };
+    }
 
-    const updated = baseSplits.map((sp) =>
+    const updated = splitsBeforeTyping.current.splits.map((sp) =>
       sp.accountId === accountId ? { ...sp, pct: newPct } : sp,
     );
     // Redistribute the REMAINING (1 - newPct) over the other ids
@@ -168,7 +177,7 @@ export function GapAllocationEditor(props: GapAllocationEditorProps) {
         const mode: BucketAllocationMode = cfg?.mode ?? 'percent';
         const valueForInput = cfg
           ? cfg.mode === 'percent'
-            ? Math.round(cfg.value * 1000) / 10
+            ? fractionToPercent(cfg.value)
             : cfg.value
           : 0;
 
@@ -176,12 +185,11 @@ export function GapAllocationEditor(props: GapAllocationEditorProps) {
           <div key={bucket} className="space-y-1">
             <div className="flex items-center gap-2 text-sm">
               <span className="w-40 font-medium">{BUCKET_LABELS[bucket]}</span>
-              <Input
-                type="number"
+              <NumberValueInput
                 min={0}
                 step={mode === 'percent' ? 1 : 100}
                 value={valueForInput}
-                onChange={(e) => setValue(bucket, e.target.value)}
+                onValueChange={(v) => setValue(bucket, v ?? 0)}
                 aria-label={`${BUCKET_LABELS[bucket]} ${mode === 'percent' ? 'percent' : 'dollar'} amount`}
                 className="w-20"
               />
@@ -228,17 +236,17 @@ export function GapAllocationEditor(props: GapAllocationEditorProps) {
                             .filter((id): id is number => id != null)
                             .map((id) => ({ accountId: id, pct: 1 / accts.length }));
                         const sp = splits.find((s) => s.accountId === acct.id);
-                        const pct = sp ? Math.round(sp.pct * 1000) / 10 : 0;
+                        const pct = sp ? splitPercent(sp.pct) : 0;
                         return (
                           <div key={acct.id} className="flex items-center gap-2 text-xs">
                             <span className="w-32 truncate">{acct.name}</span>
-                            <Input
-                              type="number"
+                            <NumberValueInput
                               min={0}
                               max={100}
                               step={0.1}
                               value={pct}
-                              onChange={(e) => setAccountSplit(bucket, acct.id!, e.target.value)}
+                              onValueChange={(v) => setAccountSplit(bucket, acct.id!, v ?? 0)}
+                              onBlur={() => { splitsBeforeTyping.current = null; }}
                               aria-label={`${acct.name} percent`}
                               className="w-20"
                             />

@@ -147,9 +147,10 @@ describe('CompoundInterestCard', () => {
     const apyInput = screen.getByLabelText('Return') as HTMLInputElement;
     await user.clear(apyInput);
     await user.type(apyInput, '-5');
-    // NumberField's min=0 clamp: on blur/change the value is Math.max(0, -5) = 0.
-    // The input should not hold a value below 0 after the change fires.
-    expect(Number(apyInput.value)).toBeGreaterThanOrEqual(0);
+    await user.tab();
+    // NumberField's min=0 clamp: the page gets Math.max(0, -5) = 0.
+    // The input should not hold a value below 0 once it is left.
+    expect(apyInput).toHaveValue(0);
   });
 
   it('annual compounding @ 7% input yields ~1.07^N * PV (APY semantics, no compounding amplification)', async () => {

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import LeverPopoverShell from './LeverPopoverShell';
 import { localTodayISO } from '@/lib/dates';
 import { Input } from '@/components/ui/input';
+import { NumberValueInput } from '@/components/ui/number-value-input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { useScenariosStore } from '@/stores/scenarios-store';
@@ -50,7 +51,7 @@ export default function LumpSumsPopover({ open, onOpenChange }: Props) {
             </div>
             <div>
               <Label htmlFor={`amount-${i}`} className="text-xs">Amount</Label>
-              <Input id={`amount-${i}`} type="number" step={100} value={row.amount} onChange={(e) => setRow(i, { amount: Number(e.target.value) || 0 })} aria-label="Amount" />
+              <NumberValueInput id={`amount-${i}`} step={100} value={row.amount} onValueChange={(v) => setRow(i, { amount: v ?? 0 })} aria-label="Amount" />
             </div>
             <div>
               <Label htmlFor={`dest-${i}`} className="text-xs">Destination</Label>

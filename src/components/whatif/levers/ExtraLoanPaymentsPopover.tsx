@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import LeverPopoverShell from './LeverPopoverShell';
 import { Input } from '@/components/ui/input';
+import { NumberValueInput } from '@/components/ui/number-value-input';
 import { Label } from '@/components/ui/label';
 import { useScenariosStore } from '@/stores/scenarios-store';
 import { useLoansStore } from '@/stores/loans-store';
@@ -107,13 +108,12 @@ export default function ExtraLoanPaymentsPopover({ open, onOpenChange }: Props) 
               <div className="font-medium">{loan.name}</div>
               <div>
                 <Label htmlFor={`extra-${loan.id}`} className="text-xs">Extra / mo</Label>
-                <Input
+                <NumberValueInput
                   id={`extra-${loan.id}`}
-                  type="number"
                   min={0}
                   step={25}
                   value={row.extraMonthly}
-                  onChange={(e) => setRow(i, { extraMonthly: Math.max(0, Number(e.target.value) || 0) })}
+                  onValueChange={(v) => setRow(i, { extraMonthly: Math.max(0, v ?? 0) })}
                 />
               </div>
               <div>

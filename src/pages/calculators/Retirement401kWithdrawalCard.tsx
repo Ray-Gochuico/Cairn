@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useHouseholdStore } from '@/stores/household-store';
 import { CalculatorCard, EmptyMeaning, RailReset } from './CalculatorCard';
 import { calculate401kWithdrawalTax } from '@/lib/tax';
+import { cityStandardDeduction } from '@/lib/city-standard-deduction';
 import { useHouseholdTaxContext } from '@/lib/calculators/use-household-tax-context';
 import { useCalculatorState } from '@/lib/calculator-state';
 import { NumberField } from '@/components/calculators/NumberField';
@@ -111,7 +112,7 @@ export function Retirement401kWithdrawalCard({
       federalStandardDeduction: {
         federal: federal.standardDeduction,
         state: state.standardDeduction,
-        city: city?.standardDeduction ?? 0,
+        city: cityStandardDeduction(city, state),
       },
       taxYear: resolvedYear ?? new Date().getFullYear(),
       ltcgBrackets: ltcg?.brackets,

@@ -77,7 +77,7 @@ function SalaryBarField(props: {
   onReset: () => void;
 }) {
   const { id, label, committed, edited, onCommit, onReset } = props;
-  const [local, setLocal] = useState<number | null>(committed);
+  const [local, setLocal] = useState(committed);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -91,11 +91,12 @@ function SalaryBarField(props: {
   );
 
   const schedule = (v: number | null) => {
-    setLocal(v);
+    const next = v ?? 0;
+    setLocal(next);
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       timer.current = null;
-      onCommit(v ?? 0);
+      onCommit(next);
     }, COMMIT_DELAY_MS);
   };
 
@@ -149,7 +150,7 @@ function ScenarioBarField(props: {
   const { spec, committed, edited, provenance, hint, onCommit, onReset } = props;
   // Local per-keystroke echo; commits trail 150ms behind typing (D5) so the
   // heavy chart builders downstream never recompute per keystroke.
-  const [local, setLocal] = useState<number | null>(committed);
+  const [local, setLocal] = useState(committed);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // External commits (reset, another consumer) resync the echo — but never
@@ -165,11 +166,12 @@ function ScenarioBarField(props: {
   );
 
   const schedule = (v: number | null) => {
-    setLocal(v);
+    const next = v ?? 0; // blank commits as 0 (house NumberField idiom, D10)
+    setLocal(next);
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       timer.current = null;
-      onCommit(spec.field, v ?? 0); // blank commits as 0 (house NumberField idiom, D10)
+      onCommit(spec.field, next);
     }, COMMIT_DELAY_MS);
   };
 

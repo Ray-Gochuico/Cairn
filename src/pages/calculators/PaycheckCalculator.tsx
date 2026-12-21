@@ -8,6 +8,7 @@ import { withViewSearch } from '@/lib/view-scope';
 import { useHouseholdStore } from '@/stores/household-store';
 import { useDependentsStore } from '@/stores/dependents-store';
 import { useTaxRulesStore } from '@/stores/tax-rules-store';
+import { cityStandardDeduction } from '@/lib/city-standard-deduction';
 import { aggregateHouseholdPretax } from '@/lib/calculators/supplemental-wage';
 // Wave 15 T1: the shared paycheck composition engine (tax + per-earner FICA +
 // take-home) — the same one PaycheckCard summarizes.
@@ -352,7 +353,7 @@ export default function PaycheckCalculator() {
       standardDeduction: {
         federal: federal.standardDeduction,
         state: state.standardDeduction,
-        city: city?.standardDeduction ?? 0,
+        city: cityStandardDeduction(city, state),
       },
       pretax: {
         ...pretax,

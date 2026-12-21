@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { z } from 'zod';
-import { Input } from '@/components/ui/input';
+import { NumberValueInput } from '@/components/ui/number-value-input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { NumberField } from '@/components/calculators/NumberField';
+import { fractionToPercent, percentToFraction } from '@/lib/percent-fields';
 import type { BacktestConfig, WithdrawalStrategyId } from '@/lib/backtest';
 
 // BT-4 — the page validates config against this BEFORE calling backtestPlan, so
@@ -12,7 +13,7 @@ import type { BacktestConfig, WithdrawalStrategyId } from '@/lib/backtest';
 // Messages are user-facing (the page shows issues[0].message). `superRefine`
 // enforces min ≤ max only when the variable strategy is active. NOTE: zod v4
 // `z.number()` already rejects NaN at the base — `.finite()` is deprecated in
-// v4 — so an empty input (num('') → 0) is caught by `.min(1)`, and a NaN by
+// v4 — so an empty input (→ 0) is caught by `.min(1)`, and a NaN by
 // the base number check; no explicit `.finite()` needed.
 export const BacktestParamsSchema = z
   .object({
@@ -58,7 +59,6 @@ export function BacktestParamsForm({ initial, onChange, onRun, isRunning = false
     setCfg(next);
     onChange(next);
   };
-  const num = (v: string) => (v === '' ? 0 : Number(v));
 
   return (
     <div className="space-y-4">
@@ -84,11 +84,10 @@ export function BacktestParamsForm({ initial, onChange, onRun, isRunning = false
         </div>
         <div>
           <Label htmlFor="bt-length">Retirement length (years)</Label>
-          <Input
+          <NumberValueInput
             id="bt-length"
-            type="number"
             value={cfg.horizonYears}
-            onChange={(e) => set({ horizonYears: num(e.target.value) })}
+            onValueChange={(v) => set({ horizonYears: v ?? 0 })}
           />
         </div>
         <div>
@@ -119,11 +118,10 @@ export function BacktestParamsForm({ initial, onChange, onRun, isRunning = false
         </div>
         <div>
           <Label htmlFor="bt-stock">Stocks (%)</Label>
-          <Input
+          <NumberValueInput
             id="bt-stock"
-            type="number"
-            value={Math.round(cfg.stockPct * 100)}
-            onChange={(e) => set({ stockPct: num(e.target.value) / 100 })}
+            value={fractionToPercent(cfg.stockPct)}
+            onValueChange={(v) => set({ stockPct: percentToFraction(v ?? 0) })}
           />
           <span className="text-xs text-muted-foreground">Annual rebalance · bonds = remainder</span>
         </div>
@@ -142,11 +140,10 @@ export function BacktestParamsForm({ initial, onChange, onRun, isRunning = false
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <Label htmlFor="bt-rate">Withdrawal rate (%)</Label>
-              <Input
+              <NumberValueInput
                 id="bt-rate"
-                type="number"
-                value={Math.round(cfg.variableRate * 1000) / 10}
-                onChange={(e) => set({ variableRate: num(e.target.value) / 100 })}
+                value={fractionToPercent(cfg.variableRate)}
+                onValueChange={(v) => set({ variableRate: percentToFraction(v ?? 0) })}
               />
             </div>
             <NumberField

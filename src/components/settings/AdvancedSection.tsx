@@ -13,6 +13,10 @@ import { CategoryMultiSelect } from '@/components/categories/CategoryMultiSelect
 import { FiPillsPosition, ProjectionDetailLevel, CompoundingFrequency } from '@/types/enums';
 import { ResetDisclaimersDialog } from './ResetDisclaimersDialog';
 import { TermTooltip } from '@/components/ui/glossary-tooltip';
+import { fractionFromText, fractionToPercent } from '@/lib/percent-fields';
+
+const percentShown = (fraction: number | null | undefined): string =>
+  fraction == null ? '' : String(fractionToPercent(fraction));
 
 /**
  * Settings → Advanced. Collapsed by default to keep the section
@@ -108,16 +112,8 @@ export function AdvancedSection() {
   // What-If defaults persist as fractions on app_settings; surface them
   // as whole-percent values in the inputs.
   useEffect(() => {
-    setInflation(
-      settings?.defaultInflation == null
-        ? ''
-        : String(Math.round(settings.defaultInflation * 1000) / 10),
-    );
-    setReturnRate(
-      settings?.defaultReturnRate == null
-        ? ''
-        : String(Math.round(settings.defaultReturnRate * 1000) / 10),
-    );
+    setInflation(percentShown(settings?.defaultInflation));
+    setReturnRate(percentShown(settings?.defaultReturnRate));
   }, [settings?.defaultInflation, settings?.defaultReturnRate]);
 
   // FI/Coast FI pill row position — household-default surfaced in the same
@@ -135,11 +131,7 @@ export function AdvancedSection() {
   // Default cash APY — household-level fallback used when an account's APY is
   // blank. Persists as a fraction; surfaced as a percentage value.
   useEffect(() => {
-    setCashApy(
-      settings?.defaultCashApy == null
-        ? ''
-        : String(Math.round(settings.defaultCashApy * 1000) / 10),
-    );
+    setCashApy(percentShown(settings?.defaultCashApy));
   }, [settings?.defaultCashApy]);
 
   // Default compounding frequency — household-level default for the Returns
@@ -154,11 +146,7 @@ export function AdvancedSection() {
   // Trad-bucket gross-up under the sequential withdrawal strategy. Persists
   // as a fraction; surfaced as a whole-percent value.
   useEffect(() => {
-    setDrawdownTaxRate(
-      settings?.defaultDrawdownTaxRate == null
-        ? ''
-        : String(Math.round(settings.defaultDrawdownTaxRate * 1000) / 10),
-    );
+    setDrawdownTaxRate(percentShown(settings?.defaultDrawdownTaxRate));
   }, [settings?.defaultDrawdownTaxRate]);
 
   const lowNum = low.trim() === '' ? null : Number(low);
@@ -204,14 +192,13 @@ export function AdvancedSection() {
         interestThresholdHighPct: highNum,
       });
       await updateSettings({
-        defaultInflation: inflationNum === null ? null : inflationNum / 100,
-        defaultReturnRate: returnNum === null ? null : returnNum / 100,
+        defaultInflation: fractionFromText(inflation, settings?.defaultInflation, percentShown),
+        defaultReturnRate: fractionFromText(returnRate, settings?.defaultReturnRate, percentShown),
         defaultFiPillsPosition: pillsPosition,
         defaultProjectionDetailLevel: projDetailLevel,
-        defaultCashApy: cashApyNum === null ? null : cashApyNum / 100,
+        defaultCashApy: fractionFromText(cashApy, settings?.defaultCashApy, percentShown),
         defaultCompoundingFrequency: compoundingFrequency,
-        defaultDrawdownTaxRate:
-          drawdownTaxRateNum === null ? null : drawdownTaxRateNum / 100,
+        defaultDrawdownTaxRate: fractionFromText(drawdownTaxRate, settings?.defaultDrawdownTaxRate, percentShown),
       });
       setSavedAt(Date.now());
     } catch (e) {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import LeverPopoverShell from './LeverPopoverShell';
 import { localTodayISO } from '@/lib/dates';
 import { Input } from '@/components/ui/input';
+import { NumberValueInput } from '@/components/ui/number-value-input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { NumberField } from '@/components/calculators/NumberField';
@@ -261,11 +262,11 @@ export default function ExpensePeriodsPopover({ open, onOpenChange }: Props) {
               </div>
               <div>
                 <Label htmlFor={`epdelta-${i}`} className="text-xs">Monthly expense</Label>
-                <Input id={`epdelta-${i}`} type="number" step={50} value={row.monthlyDelta} onChange={(e) => setRow(i, { monthlyDelta: Number(e.target.value) || 0 })} aria-label="Monthly expense" />
+                <NumberValueInput id={`epdelta-${i}`} step={50} value={row.monthlyDelta} onValueChange={(v) => setRow(i, { monthlyDelta: v ?? 0 })} aria-label="Monthly expense" />
               </div>
               <div>
                 <Label htmlFor={`epdur-${i}`} className="text-xs">Duration (months)</Label>
-                <Input id={`epdur-${i}`} type="number" min={1} step={1} value={row.durationMonths} onChange={(e) => setRow(i, { durationMonths: Math.max(1, Math.floor(Number(e.target.value) || 1)) })} aria-label="Duration" />
+                <NumberValueInput id={`epdur-${i}`} min={1} step={1} value={row.durationMonths} onValueChange={(v) => setRow(i, { durationMonths: Math.max(1, Math.floor(v ?? 1)) })} aria-label="Duration" />
               </div>
               <div>
                 <Label htmlFor={`eplabel-${i}`} className="text-xs">Label</Label>

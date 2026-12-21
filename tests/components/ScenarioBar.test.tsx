@@ -17,6 +17,7 @@ import { useContributionsStore } from '@/stores/contributions-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useTaxRulesStore } from '@/stores/tax-rules-store';
 import { FilingStatus } from '@/types/enums';
+import { typingIn } from '../helpers/number-box-typing';
 
 // Federal SINGLE brackets (2026 approximate) — same fixture as CalculatorsLayout.test.tsx
 const federalSingleBrackets = [
@@ -692,5 +693,99 @@ describe('ScenarioBar — two-row layout + app-defaults qualifier (Wave C N1+N8)
     expect(grid.className).not.toContain('xl:grid-cols-6');
     expect(grid.className).toContain('grid-cols-2');
     expect(grid.className).toContain('md:grid-cols-3');
+  });
+});
+
+describe('ScenarioBar, one key at a time (v1.8.0 app-r18 N1, C053)', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    __resetDollarBasisForTests();
+    __resetScenarioAssumptionsForTests();
+    __resetCalcScopeForTests();
+    resetStores();
+    primeBaseline();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-05-14T12:00:00Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const box = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
+  const saved = () => JSON.parse(sessionStorage.getItem(SCENARIO_STORAGE_KEY) ?? '{}');
+  const pause = () => act(() => vi.advanceTimersByTime(400));
+
+  it('a pause after the point keeps the point: 3. then 25 is a return of 3.25', () => {
+    renderBar();
+    const rate = typingIn(box('Return'));
+    rate.typeOver('3.');
+    pause();
+    expect(rate.drawn).toBe('3.');
+    expect(rate.type('25')).toEqual(['3.2', '3.25']);
+    pause();
+    expect(saved()).toEqual({ returnPct: 3.25 });
+    expect(rate.leave()).toBe('3.25');
+  });
+
+  it('0.05 typed with a pause after every key is an inflation of 0.05', () => {
+    renderBar();
+    const rate = typingIn(box('Inflation'));
+    rate.focus('all');
+    const drawn = [...'0.05'].map((ch) => {
+      rate.key(ch);
+      pause();
+      return rate.drawn;
+    });
+    expect(drawn).toEqual(['0', '0.', '0.0', '0.05']);
+    expect(saved()).toEqual({ inflationPct: 0.05 });
+  });
+
+  it('a salary of 150000.50 typed over 100000 is kept, and reads 150000.5 when left', () => {
+    renderBar();
+    const salary = typingIn(box('Salary'));
+    salary.typeOver('150000.');
+    pause();
+    salary.type('50');
+    pause();
+    expect(JSON.parse(sessionStorage.getItem('calc-scenario:salaries')!)).toEqual({ '1': 150000.5 });
+    expect(salary.leave()).toBe('150000.5');
+  });
+
+  it("the reset puts the focus back in the box and the box shows the household's number", () => {
+    renderBar();
+    const rate = typingIn(box('Return'));
+    rate.typeOver('7.5');
+    pause();
+    rate.leave();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Return to your data' }));
+    expect(box('Return')).toHaveFocus();
+    expect(rate.drawn).toBe('6');
+  });
+
+  it("a household number of 0 shows after the reset too, and what is typed then is the whole number", () => {
+    renderBar();
+    const contribution = typingIn(box('Annual contribution'));
+    contribution.typeOver('500');
+    pause();
+    contribution.leave();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Annual contribution to your data' }));
+    expect(box('Annual contribution')).toHaveFocus();
+    expect(contribution.drawn).toBe('0');
+    contribution.click('start').type('25');
+    expect(contribution.drawn).toBe('25');
+    pause();
+    expect(saved()).toEqual({ annualContribution: 25 });
+  });
+
+  it('a box cleared and left shows the 0 the page holds', () => {
+    renderBar();
+    const contribution = typingIn(box('Annual contribution'));
+    contribution.focus('all').key('Backspace');
+    expect(contribution.drawn).toBe('');
+    pause();
+    expect(saved()).toEqual({ annualContribution: 0 });
+    expect(contribution.drawn).toBe('');
+    expect(contribution.leave()).toBe('0');
   });
 });

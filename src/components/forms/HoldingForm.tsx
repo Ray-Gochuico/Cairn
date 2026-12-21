@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { NumberInput } from '@/components/ui/number-input';
 import { humanizeZodMessage, useFormSubmit } from './form-errors';
 import { Input } from '@/components/ui/input';
+import { fractionToPercent, percentToFraction } from '@/lib/percent-fields';
 
 export type HoldingFormValues = Omit<Holding, 'id'>;
 
@@ -36,7 +37,7 @@ function toForm(values: HoldingFormValues): HoldingRowFormValues {
   return {
     ...rest,
     targetAllocationPctPercent:
-      targetAllocationPct === null ? null : targetAllocationPct * 100,
+      targetAllocationPct === null ? null : fractionToPercent(targetAllocationPct),
   };
 }
 
@@ -46,7 +47,7 @@ function fromForm(values: HoldingRowFormValues, accountId: number): HoldingFormV
     ...rest,
     accountId,
     targetAllocationPct:
-      targetAllocationPctPercent === null ? null : targetAllocationPctPercent / 100,
+      targetAllocationPctPercent === null ? null : percentToFraction(targetAllocationPctPercent),
   };
 }
 
@@ -201,7 +202,7 @@ export default function HoldingForm({
               ? 'target allocation (%) — margin allowed, sum can exceed 100%'
               : 'target allocation (%)'
           }
-          step="1"
+          step="any"
           // "%" not "30": with a visible Target % title above the column, a
           // numeric placeholder reads like a prefilled value (W19 polish).
           placeholder="%"

@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import LeverPopoverShell from './LeverPopoverShell';
 import { Input } from '@/components/ui/input';
+import { NumberValueInput } from '@/components/ui/number-value-input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { useScenariosStore } from '@/stores/scenarios-store';
+import { atLeastDecimals, fractionFromText, fractionToPercent, percentText, percentToFraction } from '@/lib/percent-fields';
 import type { ReturnSchedule } from '@/lib/scenarios';
 import { CompoundingFrequency } from '@/types/enums';
 
@@ -17,13 +19,13 @@ const LOST_DECADE: Record<number, number> = {
 const RECESSION_2008: Record<number, number> = { 0: -0.37, 1: 0.26 };
 
 function pctFromDecimal(d: number): string {
-  return (d * 100).toFixed(2);
+  return percentText(d, 2);
 }
 
 function decimalFromPctInput(s: string): number {
   const n = Number(s);
   if (!Number.isFinite(n)) return 0;
-  return n / 100;
+  return percentToFraction(n);
 }
 
 function emptyDraft(defaultRate: number): ReturnSchedule {
@@ -63,7 +65,7 @@ export default function ReturnSchedulePopover({ open, onOpenChange }: Props) {
       setSelectedYear(years[0]);
       setConstantPrompt(null);
       setCashApyStr(
-        currentReturns.cashRate != null ? (currentReturns.cashRate * 100).toFixed(2) : '',
+        currentReturns.cashRate != null ? percentText(currentReturns.cashRate, 2) : '',
       );
       setCompoundingFrequency(
         currentReturns.compoundingFrequency ?? CompoundingFrequency.MONTHLY,
@@ -123,7 +125,7 @@ export default function ReturnSchedulePopover({ open, onOpenChange }: Props) {
 
   const applyConstantCustom = () => {
     if (constantPrompt == null) return;
-    const decimal = decimalFromPctInput(constantPrompt);
+    const decimal = constantPrompt === pctFromDecimal(draft.defaultRate) ? draft.defaultRate : decimalFromPctInput(constantPrompt);
     setDraft((d) => ({
       defaultRate: decimal,
       overrides: {},
@@ -135,7 +137,7 @@ export default function ReturnSchedulePopover({ open, onOpenChange }: Props) {
 
   const handleApply = async () => {
     if (!active?.id) return;
-    const cashRateDecimal = cashApyStr.trim() === '' ? null : Number(cashApyStr) / 100;
+    const cashRateDecimal = fractionFromText(cashApyStr, active.leverPayload.returns?.cashRate, pctFromDecimal);
     await useScenariosStore.getState().updateLever(active.id, {
       returns: {
         ...draft,
@@ -151,15 +153,12 @@ export default function ReturnSchedulePopover({ open, onOpenChange }: Props) {
       active?.leverPayload.returns ?? emptyDraft(defaultReturnRate);
     setDraft(baseReturns);
     setCashApyStr(
-      baseReturns.cashRate != null ? (baseReturns.cashRate * 100).toFixed(2) : '',
+      baseReturns.cashRate != null ? percentText(baseReturns.cashRate, 2) : '',
     );
     setCompoundingFrequency(
       baseReturns.compoundingFrequency ?? CompoundingFrequency.MONTHLY,
     );
   };
-
-  const selectedDisplayValue =
-    selectedOverride != null ? pctFromDecimal(selectedOverride) : pctFromDecimal(draft.defaultRate);
 
   return (
     <LeverPopoverShell open={open} title="Return schedule" onOpenChange={onOpenChange} onApply={handleApply} onReset={handleReset}>
@@ -191,14 +190,15 @@ export default function ReturnSchedulePopover({ open, onOpenChange }: Props) {
         <div className="flex items-end gap-3">
           <div className="flex-1">
             <Label htmlFor="returns-slider" className="text-xs">{selectedYear} return (%)</Label>
-            <Input
+            <NumberValueInput
+              key={selectedYear}
               id="returns-slider"
-              type="number"
               step={0.5}
               min={-50}
               max={50}
-              value={selectedDisplayValue}
-              onChange={(e) => setYearOverride(selectedYear, decimalFromPctInput(e.target.value))}
+              value={fractionToPercent(selectedOverride ?? draft.defaultRate)}
+              format={(percent) => atLeastDecimals(percent, 2)}
+              onValueChange={(v) => setYearOverride(selectedYear, percentToFraction(Math.min(100, Math.max(-100, v ?? 0))))}
               aria-label="Selected year return"
             />
           </div>

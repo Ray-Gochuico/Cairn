@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import LeverPopoverShell from './LeverPopoverShell';
 import { Input } from '@/components/ui/input';
+import { NumberValueInput } from '@/components/ui/number-value-input';
+import { fractionToPercent, percentToFraction } from '@/lib/percent-fields';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { useScenariosStore } from '@/stores/scenarios-store';
@@ -24,6 +26,7 @@ interface DraftRow {
   overrideOn: boolean;
   /** accountId → percent 0..100 (UI representation; converted to 0..1 on save) */
   pcts: Record<number, number>;
+  saved: Record<string, number> | null;
 }
 
 const SUM_TOLERANCE = 0.01;
@@ -34,7 +37,7 @@ function deriveInitialPcts(
 ): Record<number, number> {
   if (allocation) {
     return Object.fromEntries(
-      Object.entries(allocation).map(([k, v]) => [Number(k), Math.round(v * 1000) / 10]),
+      Object.entries(allocation).map(([k, v]) => [Number(k), fractionToPercent(v)]),
     );
   }
   if (investmentAccountIds.length === 0) return {};
@@ -59,6 +62,7 @@ function segmentsToDraft(
       allocationOpen: false,
       overrideOn: alloc !== null,
       pcts: deriveInitialPcts(alloc, investmentAccountIds),
+      saved: alloc,
     };
   });
 }
@@ -75,7 +79,11 @@ function draftToSegments(
       const total = investmentAccountIds.reduce((s, id) => s + (r.pcts[id] ?? 0), 0);
       if (Math.abs(total - 100) < SUM_TOLERANCE) {
         allocation = Object.fromEntries(
-          investmentAccountIds.map((id) => [String(id), (r.pcts[id] ?? 0) / 100]),
+          investmentAccountIds.map((id) => {
+            const pct = r.pcts[id] ?? 0;
+            const kept = r.saved?.[String(id)];
+            return [String(id), kept !== undefined && fractionToPercent(kept) === pct ? kept : percentToFraction(pct)];
+          }),
         );
       }
     }
@@ -99,6 +107,7 @@ function emptyRow(investmentAccountIds: number[]): DraftRow {
     allocationOpen: false,
     overrideOn: false,
     pcts: deriveInitialPcts(null, investmentAccountIds),
+    saved: null,
   };
 }
 
@@ -230,42 +239,35 @@ export default function ContributionsPopover({ open, onOpenChange }: Props) {
               <div key={i} className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end border-b py-2">
                 <div>
                   <Label htmlFor={`cstart-${i}`} className="text-xs">From year</Label>
-                  <Input
+                  <NumberValueInput
                     id={`cstart-${i}`}
-                    type="number"
                     min={1}
                     step={1}
                     value={row.startYear}
-                    onChange={(e) => setRow(i, { startYear: Math.max(1, Math.floor(Number(e.target.value) || 1)) })}
+                    onValueChange={(v) => setRow(i, { startYear: Math.max(1, Math.floor(v ?? 1)) })}
                     aria-label="From year"
                   />
                 </div>
                 <div>
                   <Label htmlFor={`cend-${i}`} className="text-xs">Through year</Label>
-                  <Input
+                  <NumberValueInput
                     id={`cend-${i}`}
-                    type="number"
                     min={1}
                     step={1}
                     placeholder="open"
-                    value={row.endYear ?? ''}
-                    onChange={(e) => {
-                      const raw = e.target.value.trim();
-                      if (raw === '') setRow(i, { endYear: null });
-                      else setRow(i, { endYear: Math.max(row.startYear, Math.floor(Number(raw) || row.startYear)) });
-                    }}
+                    value={row.endYear}
+                    onValueChange={(v) => setRow(i, { endYear: v === null ? null : Math.max(row.startYear, Math.floor(v)) })}
                     aria-label="Through year (blank = open-ended)"
                   />
                 </div>
                 <div>
                   <Label htmlFor={`camt-${i}`} className="text-xs">Monthly ($)</Label>
-                  <Input
+                  <NumberValueInput
                     id={`camt-${i}`}
-                    type="number"
                     min={0}
                     step={50}
                     value={row.monthlyAmount}
-                    onChange={(e) => setRow(i, { monthlyAmount: Math.max(0, Number(e.target.value) || 0) })}
+                    onValueChange={(v) => setRow(i, { monthlyAmount: Math.max(0, v ?? 0) })}
                     aria-label="Monthly amount"
                   />
                 </div>
@@ -339,16 +341,15 @@ export default function ContributionsPopover({ open, onOpenChange }: Props) {
                                       <label htmlFor={`alloc-${i}-${acct.id}`} className="text-xs w-32 truncate">
                                         {acct.name}
                                       </label>
-                                      <Input
+                                      <NumberValueInput
                                         id={`alloc-${i}-${acct.id}`}
-                                        type="number"
                                         min={0}
                                         max={100}
                                         step={0.1}
                                         value={pct}
-                                        onChange={(e) =>
+                                        onValueChange={(v) =>
                                           setRow(i, {
-                                            pcts: { ...row.pcts, [acct.id!]: Number(e.target.value) || 0 },
+                                            pcts: { ...row.pcts, [acct.id!]: Math.max(0, v ?? 0) },
                                           })
                                         }
                                         aria-label={acct.name}

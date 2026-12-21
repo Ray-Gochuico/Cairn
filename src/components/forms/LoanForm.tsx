@@ -31,7 +31,12 @@ const toFormShape = (v: LoanFormValues): LoanFormShape => {
 };
 const fromFormShape = (v: LoanFormShape): LoanFormValues => {
   const { interestRatePercent, ...rest } = v;
-  return { ...rest, interestRate: percentToFraction(interestRatePercent) };
+  return {
+    ...rest,
+    interestRate: percentToFraction(interestRatePercent),
+    linkedPropertyId: rest.type === LoanType.MORTGAGE ? rest.linkedPropertyId : null,
+    linkedVehicleId: rest.type === LoanType.AUTO ? rest.linkedVehicleId : null,
+  };
 };
 
 export const DEFAULT_LOAN: LoanFormValues = {
@@ -108,17 +113,6 @@ export default function LoanForm({
       form.setValue('obligorPersonId', persons[0].id, { shouldDirty: false });
     }
   }, [onlyOnePerson, persons, form]);
-
-  // When type changes off MORTGAGE/AUTO, null out the conditionally-rendered FK so it
-  // doesn't leak a stale value into a write.
-  useEffect(() => {
-    if (!isMortgage) {
-      form.setValue('linkedPropertyId', null, { shouldDirty: false });
-    }
-    if (!isAuto) {
-      form.setValue('linkedVehicleId', null, { shouldDirty: false });
-    }
-  }, [isMortgage, isAuto, form]);
 
   const tryAutoFillMonthlyPayment = () => {
     if (monthlyPaymentEditedManually) return;
@@ -289,7 +283,7 @@ export default function LoanForm({
               <div className="relative">
                 <NumberInput
                   id="interestRatePercent"
-                  step="0.01"
+                  step="any"
                   className="pr-7 tabular-nums"
                   {...form.register('interestRatePercent', { valueAsNumber: true })}
                   onBlur={tryAutoFillMonthlyPayment}
