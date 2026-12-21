@@ -36,7 +36,6 @@ import { AccountType, GoalType } from '@/types/enums';
 import { netWorthForMonth, type NetWorthInput } from '@/lib/networth';
 import { netWorthAsOfFactory, deltaPctOrNull } from '@/lib/asset-value-chart';
 import { GROWTH_HORIZONS } from '@/lib/growth-horizons';
-import { monthlyContributionAvg, pickModerateRate } from '@/lib/growth-scenario';
 import { useAssetValueSnapshotsStore } from '@/stores/asset-value-snapshots-store';
 import { includedAccountIds, filterSnapshotsForNetWorth } from '@/lib/account-inclusion';
 import { summarizeSpending } from '@/lib/spending-analysis';
@@ -45,7 +44,7 @@ import { countOutstandingLoanPayments, nextLoanPaymentStatuses } from '@/lib/mon
 import { getDatabase } from '@/db/db';
 import { LoansRepo } from '@/domain/loans';
 import { LoanPaymentsRepo } from '@/domain/loan-payments';
-import { computeGoalProgress, type GoalProgressResult } from '@/lib/goal-progress';
+import { projectGoals, type GoalProjection } from '@/lib/goal-projection';
 import {
   filterByForPersonId,
   filterByObligorPersonId,
@@ -93,7 +92,6 @@ import { isTourDone, markTourDone } from '@/lib/onboarding-state';
 import type {
   Account,
   AccountSnapshot,
-  Goal,
 } from '@/types/schema';
 
 /**
@@ -180,26 +178,6 @@ const GOAL_TYPE_ICONS: Record<GoalType, LucideIcon> = {
   [GoalType.GENERIC]: Target,
 };
 
-
-/**
- * Build a map of accountId → latest snapshot total. ISO date strings sort
- * lexicographically, so a string compare picks the chronologically latest.
- */
-function latestSnapshotPerAccount(snapshots: AccountSnapshot[]): Map<number, number> {
-  const winner = new Map<number, { date: string; value: number }>();
-  for (const s of snapshots) {
-    const prev = winner.get(s.accountId);
-    if (!prev || s.snapshotDate > prev.date) {
-      winner.set(s.accountId, { date: s.snapshotDate, value: s.totalValue });
-    }
-  }
-  return new Map([...winner.entries()].map(([k, v]) => [k, v.value]));
-}
-
-
-interface GoalProjection extends GoalProgressResult {
-  goal: Goal;
-}
 
 /**
  * Compact, single-row goal preview for the dashboard. One line of identity
@@ -652,41 +630,15 @@ export default function Dashboard() {
   /**
    * Compute on-track / off-track projections per goal using the same machinery
    * as the Goals page. Renders only the first 3 in the strip; the rest live
-   * behind the "View all" link. We resolve currentSaved + recent contribution
-   * average per goal (mirrors Goals.tsx) so the dashboard agrees with the
-   * detail page.
+   * behind the "View all" link.
    */
-  const annualGrowthRate = useMemo(() => pickModerateRate(household), [household]);
-
   const goalProjections = useMemo<GoalProjection[]>(() => {
-    if (visibleGoals.length === 0) return [];
     // currentSaved/contributions still derive from the full snapshots and
     // contributions stores — a goal's `linkedAccountIds` already constrains
     // which accounts feed the projection, so there's no need to re-filter
     // here.
-    const latestMap = latestSnapshotPerAccount(snapshots);
-    return visibleGoals.map((g) => {
-      const currentSaved = g.linkedAccountIds.reduce(
-        (sum, id) => sum + (latestMap.get(id) ?? 0),
-        0,
-      );
-      const recentMonthlyContribution = monthlyContributionAvg(
-        contributions,
-        g.linkedAccountIds,
-        todayUtcNoon,
-        6,
-      );
-      const result = computeGoalProgress({
-        targetAmount: g.targetAmount,
-        targetDate: g.targetDate,
-        currentSaved,
-        recentMonthlyContribution,
-        annualGrowthRate,
-        today: todayUtcNoon,
-      });
-      return { goal: g, ...result };
-    });
-  }, [visibleGoals, snapshots, contributions, todayUtcNoon, annualGrowthRate]);
+    return projectGoals({ goals: visibleGoals, accounts, snapshots, contributions, household, settings, today: todayUtcNoon });
+  }, [visibleGoals, accounts, snapshots, contributions, household, settings, todayUtcNoon]);
 
   // Pending-input detection lives in `src/lib/input-pending.ts`. Wave A: the
   // pending flag and the briefing close-row counts are HOUSEHOLD (unfiltered):

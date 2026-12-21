@@ -32,6 +32,8 @@ import {
 } from '@/types/enums';
 import type { Account, Contribution, Goal, GrowthScenario } from '@/types/schema';
 import Dashboard from '@/pages/Dashboard';
+import Goals from '@/pages/Goals';
+import { useDependentsStore } from '@/stores/dependents-store';
 import { SqliteAdapter } from '@/db/sqlite-adapter';
 import { loadAllMigrations, runMigrations } from '@/db/migrations';
 import { setDatabase } from '@/db/db';
@@ -1291,5 +1293,125 @@ describe('R1 (Q03): the Spending vs Budget tile nets a refund (fake Date: local 
       .find((c) => within(c).getByTestId('metric-card-label').textContent === 'Spending vs Budget')!;
     expect(within(tile).getByTestId('metric-card-value')).toHaveTextContent(/^\$100$/);
     expect(tile).toHaveTextContent('$2,900 under');
+  });
+});
+
+describe('Q06 R1: the Goals page and the Dashboard strip read one projection per goal (fake Date: local 2026-12-20)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-20T12:00:00'));
+    resetStores();
+    useDependentsStore.setState({ dependents: [], isLoading: false, error: null, load: async () => {} } as never);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const reads = (name: string) => {
+    const bar = screen.getByRole('progressbar', { name: `${name} progress` });
+    const fill = (bar.firstElementChild as HTMLElement).className;
+    const box = bar.closest('.rounded-lg') as HTMLElement;
+    return {
+      name,
+      badge: within(box).getByText(/^(On track|Off track|Funded ✓)$/).textContent,
+      bar: fill.includes('bg-success') ? 'green' : fill.includes('bg-warning') ? 'amber' : fill,
+    };
+  };
+
+  const onBothPages = (names: string[]) => {
+    const goalsPage = render(<MemoryRouter><Goals /></MemoryRouter>);
+    const onGoals = names.map(reads);
+    goalsPage.unmount();
+    render(<MemoryRouter><Dashboard /></MemoryRouter>);
+    const onDashboard = names.map(reads);
+    return { onGoals, onDashboard };
+  };
+
+  it('brokerage goals at the Moderate rate: each goal\'s badge and bar colour are the same on both pages (at rate / 12; Q46 re-pins)', () => {
+    primeStores({
+      goals: [
+        { name: 'Steady', targetAmount: 50_000, targetDate: '2031-01-01', linkedAccountIds: [1] },
+        { name: 'Stretch', targetAmount: 1_000_000, targetDate: '2027-06-01', linkedAccountIds: [2] },
+        { name: 'Close call', targetAmount: 36_000, targetDate: '2027-12-01', linkedAccountIds: [3] },
+      ],
+      accounts: [
+        { id: 1, name: 'Brokerage A' },
+        { id: 2, name: 'Brokerage B' },
+        { id: 3, name: 'Brokerage C' },
+      ],
+      snapshotValues: [
+        { accountId: 1, snapshotDate: '2026-12-01', totalValue: 10_000 },
+        { accountId: 2, snapshotDate: '2026-12-01', totalValue: 5_000 },
+        { accountId: 3, snapshotDate: '2026-12-01', totalValue: 34_000 },
+      ],
+      contributions: ['2026-07-20', '2026-08-20', '2026-09-20', '2026-10-20', '2026-11-20', '2026-12-20']
+        .map((date) => ({ accountId: 1, date, amount: 1_000 })),
+    });
+    const { onGoals, onDashboard } = onBothPages(['Steady', 'Stretch', 'Close call']);
+    expect(onDashboard).toEqual(onGoals);
+    expect(onGoals.map((r) => r.badge)).toEqual(['On track', 'Off track', 'On track']);
+    expect(onGoals.map((r) => r.bar)).toEqual(['green', 'amber', 'green']);
+  });
+
+  it('GOALS-RATE (d): checking only, $34,000 toward $36,000 by Dec 1, 2027, grows at 0% and reads Off track with an amber bar on both pages (on main: On track on both, at 6%)', () => {
+    primeStores({
+      goals: [{ name: 'Checking goal', targetAmount: 36_000, targetDate: '2027-12-01', linkedAccountIds: [1] }],
+      accounts: [{ id: 1, name: 'Goal Checking', type: AccountType.ACCOUNT_CASH }],
+      snapshotValues: [{ accountId: 1, snapshotDate: '2026-12-20', totalValue: 34_000 }],
+    });
+    const { onGoals, onDashboard } = onBothPages(['Checking goal']);
+    expect(onGoals).toEqual([{ name: 'Checking goal', badge: 'Off track', bar: 'amber' }]);
+    expect(onDashboard).toEqual(onGoals);
+  });
+
+  it('GOALS-RATE: the sample-shaped Emergency fund ($22,000 savings + $8,000 checking toward $36,000) stays Off track at 83.3% in the strip', () => {
+    primeStores({
+      goals: [{ name: 'Emergency fund', type: GoalType.EMERGENCY_FUND, targetAmount: 36_000, targetDate: '2027-12-01', linkedAccountIds: [5, 6] }],
+      accounts: [
+        { id: 5, name: 'Partner Savings', type: AccountType.ACCOUNT_SAVINGS },
+        { id: 6, name: 'Joint Checking', type: AccountType.ACCOUNT_CASH },
+      ],
+      snapshotValues: [
+        { accountId: 5, snapshotDate: '2026-12-20', totalValue: 22_000 },
+        { accountId: 6, snapshotDate: '2026-12-20', totalValue: 8_000 },
+      ],
+    });
+    const { onGoals, onDashboard } = onBothPages(['Emergency fund']);
+    expect(onDashboard).toEqual([{ name: 'Emergency fund', badge: 'Off track', bar: 'amber' }]);
+    expect(onGoals).toEqual(onDashboard);
+    expect(within(screen.getByTestId('widget-goals')).getByText('83.3% complete')).toBeInTheDocument();
+  });
+
+  it('GOALS-PACE (c): six monthly check-ins of +$500 on a savings account, $13,000 toward $18,500 by Dec 1, 2027, read On track with a green bar on both pages (on main: Off track on both)', () => {
+    primeStores({
+      goals: [{ name: 'Rainy goal', targetAmount: 18_500, targetDate: '2027-12-01', linkedAccountIds: [1] }],
+      accounts: [{ id: 1, name: 'Rainy Savings', type: AccountType.ACCOUNT_SAVINGS }],
+      snapshotValues: ['2026-06-20', '2026-07-20', '2026-08-20', '2026-09-20', '2026-10-20', '2026-11-20', '2026-12-20'].map(
+        (snapshotDate, i) => ({ accountId: 1, snapshotDate, totalValue: 10_000 + 500 * i }),
+      ),
+    });
+    const { onGoals, onDashboard } = onBothPages(['Rainy goal']);
+    expect(onGoals).toEqual([{ name: 'Rainy goal', badge: 'On track', bar: 'green' }]);
+    expect(onDashboard).toEqual(onGoals);
+  });
+
+  it('GOALS-PACE: the sample-shaped Emergency fund with its November-close snapshots ($33 from balance changes, Projected $30,400) stays Off track at 83.3% on both pages', () => {
+    primeStores({
+      goals: [{ name: 'Emergency fund', type: GoalType.EMERGENCY_FUND, targetAmount: 36_000, targetDate: '2027-12-01', linkedAccountIds: [5, 6] }],
+      accounts: [
+        { id: 5, name: 'Partner Savings', type: AccountType.ACCOUNT_SAVINGS },
+        { id: 6, name: 'Joint Checking', type: AccountType.ACCOUNT_CASH },
+      ],
+      snapshotValues: [
+        { accountId: 5, snapshotDate: '2026-11-30', totalValue: 21_800 },
+        { accountId: 5, snapshotDate: '2026-12-20', totalValue: 22_000 },
+        { accountId: 6, snapshotDate: '2026-11-30', totalValue: 7_600 },
+        { accountId: 6, snapshotDate: '2026-12-20', totalValue: 8_000 },
+      ],
+    });
+    const { onGoals, onDashboard } = onBothPages(['Emergency fund']);
+    expect(onDashboard).toEqual([{ name: 'Emergency fund', badge: 'Off track', bar: 'amber' }]);
+    expect(onGoals).toEqual(onDashboard);
+    expect(within(screen.getByTestId('widget-goals')).getByText('83.3% complete')).toBeInTheDocument();
   });
 });
