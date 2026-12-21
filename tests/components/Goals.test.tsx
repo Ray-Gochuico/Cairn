@@ -10,6 +10,7 @@ import { useHouseholdStore } from '@/stores/household-store';
 import { useHoldingsStore } from '@/stores/holdings-store';
 import { usePersonsStore } from '@/stores/persons-store';
 import { useDependentsStore } from '@/stores/dependents-store';
+import { useSettingsStore } from '@/stores/settings-store';
 import {
   AccountType,
   ContributionSource,
@@ -68,6 +69,7 @@ function resetStores() {
   // W14 T8: the page now gates on dependents too (Plan529Section's
   // beneficiary picker) — stub its load so the gate settles without a DB.
   useDependentsStore.setState({ dependents: [], isLoading: false, error: null, load: async () => {} } as never);
+  useSettingsStore.setState({ settings: null, isLoading: false, error: null, load: async () => {} } as never);
 }
 
 interface PrimeOpts {

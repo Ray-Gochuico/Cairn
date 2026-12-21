@@ -637,8 +637,8 @@ export default function Dashboard() {
     // contributions stores — a goal's `linkedAccountIds` already constrains
     // which accounts feed the projection, so there's no need to re-filter
     // here.
-    return projectGoals({ goals: visibleGoals, snapshots, contributions, household, today: todayUtcNoon });
-  }, [visibleGoals, snapshots, contributions, household, todayUtcNoon]);
+    return projectGoals({ goals: visibleGoals, accounts, snapshots, contributions, household, settings, today: todayUtcNoon });
+  }, [visibleGoals, accounts, snapshots, contributions, household, settings, todayUtcNoon]);
 
   // Pending-input detection lives in `src/lib/input-pending.ts`. Wave A: the
   // pending flag and the briefing close-row counts are HOUSEHOLD (unfiltered):

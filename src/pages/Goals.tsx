@@ -17,6 +17,7 @@ import { useContributionsStore } from '@/stores/contributions-store';
 import { useHouseholdStore } from '@/stores/household-store';
 import { useHoldingsStore } from '@/stores/holdings-store';
 import { useDependentsStore } from '@/stores/dependents-store';
+import { useSettingsStore } from '@/stores/settings-store';
 import { Plan529Section } from '@/components/goals/Plan529Section';
 import { projectGoals, type GoalProjection } from '@/lib/goal-projection';
 import { filterByForPersonId } from '@/lib/filter-by-view';
@@ -64,9 +65,6 @@ import { EmptyState } from '@/components/layout/EmptyState';
  *   - recentMonthlyContribution: 6-month rolling contribution average across
  *     the same linked accounts (matches the "recent flow" the user actually
  *     experiences in the Monthly mini-window).
- *   - growth rate: pulled from household.growthScenarios — prefer the entry
- *     labelled "Moderate", then the second entry, then the first, then 6%.
- *     Mirrors FinancialIndependenceCard's resolution so the two pages agree on one default.
  */
 
 // Lucide-icon mapping for goal types. Replaces the prior emoji vocabulary
@@ -84,6 +82,14 @@ const TYPE_ICONS: Record<GoalType, LucideIcon> = {
 };
 
 export type { GoalProjection };
+
+const ratePercent = (f: number): string => `${Number((f * 100).toFixed(2))}%`;
+
+function rateWords(rate: GoalProjection['rate']): string {
+  if (rate?.basis === 'cash') return `at your cash rate (${ratePercent(rate.annual)})`;
+  if (rate?.basis === 'mixed') return `at a blended rate (${ratePercent(rate.annual)})`;
+  return 'at the household growth scenario';
+}
 
 interface LinkedAccountInfo {
   name: string;
@@ -210,10 +216,8 @@ export function GoalProgressCard({
               {monthlyNeededDisplay}
             </dd>
             <dd className="text-xs text-muted-foreground mt-0.5">
-              {/* Wave A C21: the Moderate rate is a household setting in
-                  every view — say so.
-                  W5.1 (F8, D-W51-8): a nominal annuity — phrase it as future dollars. */}
-              at the household growth scenario, in future dollars · vs{' '}
+              {/* W5.1 (F8, D-W51-8): a nominal annuity — phrase it as future dollars. */}
+              {rateWords(projection.rate)}, in future dollars · vs{' '}
               <span className="tabular-nums" data-testid="goal-recent-contribution">
                 {formatCurrency(projection.recentMonthlyContribution)}
               </span>{' '}
@@ -313,6 +317,10 @@ export default function Goals() {
   const loadDependents = useDependentsStore((s) => s.load);
   const dependentsError = useDependentsStore((s) => s.error);
   const dependentsLoading = useDependentsStore((s) => s.isLoading);
+  const settings = useSettingsStore((s) => s.settings);
+  const loadSettings = useSettingsStore((s) => s.load);
+  const settingsError = useSettingsStore((s) => s.error);
+  const settingsLoading = useSettingsStore((s) => s.isLoading);
 
   const createGoal = useGoalsStore((s) => s.create);
   const updateGoal = useGoalsStore((s) => s.update);
@@ -348,8 +356,7 @@ export default function Goals() {
   );
 
   // Goals page also reads accounts so the side-effect loads keep accounts
-  // warm for downstream linking, but the projection itself doesn't need
-  // anything beyond ID lookups already handled via snapshots/contributions.
+  // warm for downstream linking.
   // `reload` is also the Retry handler for the store-error banner.
   const reload = useCallback(() => {
     loadGoals();
@@ -359,6 +366,7 @@ export default function Goals() {
     loadHousehold();
     loadHoldings();
     loadDependents();
+    loadSettings();
   }, [
     loadGoals,
     loadAccounts,
@@ -367,6 +375,7 @@ export default function Goals() {
     loadHousehold,
     loadHoldings,
     loadDependents,
+    loadSettings,
   ]);
 
   // Any consumed store that failed to load. Surfaced as a banner above the
@@ -380,12 +389,13 @@ export default function Goals() {
     householdError,
     holdingsError,
     dependentsError,
+    settingsError,
   ];
   const hasStoreError = storeErrors.some((e) => e != null);
 
   // W10 T1: never flash "No goals yet" while the loads are in flight.
   const gate = useLoadGate(
-    [goalsLoading, accountsLoading, snapshotsLoading, contributionsLoading, householdLoading, holdingsLoading, dependentsLoading],
+    [goalsLoading, accountsLoading, snapshotsLoading, contributionsLoading, householdLoading, holdingsLoading, dependentsLoading, settingsLoading],
     storeErrors,
     reload,
   );
@@ -453,8 +463,8 @@ export default function Goals() {
   );
 
   const projections = useMemo<GoalProjection[]>(
-    () => projectGoals({ goals: visibleGoals, snapshots, contributions, household, today }),
-    [visibleGoals, snapshots, contributions, household, today],
+    () => projectGoals({ goals: visibleGoals, accounts, snapshots, contributions, household, settings, today }),
+    [visibleGoals, accounts, snapshots, contributions, household, settings, today],
   );
 
   // W14 drawer wiring — copied from GoalsTab verbatim (same DEFAULT_GOAL,
@@ -575,7 +585,7 @@ export default function Goals() {
           {/* Wave A C20: person views declare that progress counts each
               goal's linked accounts in full. */}
           <p className="text-sm text-muted-foreground">
-            {`Projections use the last 6 months of contributions and the Moderate growth scenario (${(annualRate * 100).toFixed(1)}%).${isFiltered ? " Progress counts each goal's linked accounts in full, including joint accounts." : ''}`}
+            {`Projections use the last 6 months of contributions; a savings account with none logged uses its balance changes. Investments grow at the Moderate growth scenario (${(annualRate * 100).toFixed(1)}%). Cash and savings grow at their own APY (else the Settings cash APY, else 0%). A mixed goal blends by balance.${isFiltered ? " Progress counts each goal's linked accounts in full, including joint accounts." : ''}`}
           </p>
           <ScopeCaption noun="goals" jointWord="shared" otherVerb="for" partition={goalPartition} />
         </div>
@@ -595,7 +605,7 @@ export default function Goals() {
           otherVerb="for"
           partition={goalPartition}
         />
-      ) : (
+      ) : settingsError ? null : (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {projections.map((p) => (
           <GoalProgressCard
