@@ -1,5 +1,5 @@
 import type { Transaction, Category } from '@/types/schema';
-import { isRealSpending, effectiveSpendingAmount } from '@/lib/spending-analysis';
+import { sumSpendingBy } from '@/lib/spending-analysis';
 import { MONTHLY_INPUT_GRACE_DAY } from '@/lib/input-pending';
 
 // NOTE (Wave 2 §8): the legacy raw `amount > 0` baseline helper — which
@@ -71,8 +71,8 @@ export interface RollingBaselineDetail {
  *
  * Divisor = distinct observed months (a 3-month history averages over 3, not
  * 12) — `monthsObserved` is returned so every consumer can state it. Routes
- * through isRealSpending/effectiveSpendingAmount (Spending-page parity:
- * TRANSFER/INCOME out, pending reimbursables out, reimbursed rows at net).
+ * through sumSpendingBy (Spending-page parity: TRANSFER/INCOME out, pending
+ * reimbursables out, refunds and reimbursements netted).
  *
  * First-month guard (⚑ R1-F6 ON): a history that BEGINS mid-month yields a
  * half-observed "complete" first month. If the earliest real-spending row of
@@ -86,6 +86,7 @@ export function rolling12mBaselineDetail(
   transactions: Transaction[],
   categories: Category[],
   asOfISO: string,
+  excludeCategoryIds?: ReadonlySet<number>,
 ): RollingBaselineDetail {
   const byId = new Map<number, Category>();
   for (const c of categories) if (c.id != null) byId.set(c.id, c);
@@ -94,12 +95,10 @@ export function rolling12mBaselineDetail(
   const window = { fromMonth: monthFromIndex(asOfIdx - 12), toMonth: monthFromIndex(asOfIdx - 1) };
   const byMonth = new Map<string, number>();
   let earliestRealDate: string | null = null; // across the ENTIRE set — the guard asks where the history begins
-  for (const t of transactions) {
-    if (!isRealSpending(t, byId)) continue;
-    if (earliestRealDate === null || t.date < earliestRealDate) earliestRealDate = t.date;
-    const month = t.date.slice(0, 7);
+  for (const [month, { total, firstDate }] of sumSpendingBy(transactions, byId, (t) => t.date.slice(0, 7), excludeCategoryIds)) {
+    if (earliestRealDate === null || firstDate < earliestRealDate) earliestRealDate = firstDate;
     if (month < window.fromMonth || month > window.toMonth) continue; // complete-month window
-    byMonth.set(month, (byMonth.get(month) ?? 0) + effectiveSpendingAmount(t));
+    byMonth.set(month, total);
   }
   let droppedFirstMonth: string | null = null;
   if (earliestRealDate !== null) {
@@ -135,16 +134,15 @@ export function latestCompleteMonthBaseline(
   transactions: Transaction[],
   categories: Category[],
   asOfISO: string,
+  excludeCategoryIds?: ReadonlySet<number>,
 ): number {
   const byId = new Map<number, Category>();
   for (const c of categories) if (c.id != null) byId.set(c.id, c);
   const asOfMonth = asOfISO.slice(0, 7);
   const byMonth = new Map<string, number>();
-  for (const t of transactions) {
-    if (!isRealSpending(t, byId)) continue;
-    const month = t.date.slice(0, 7);
+  for (const [month, { total }] of sumSpendingBy(transactions, byId, (t) => t.date.slice(0, 7), excludeCategoryIds)) {
     if (month >= asOfMonth) continue; // exclude in-progress + future months
-    byMonth.set(month, (byMonth.get(month) ?? 0) + effectiveSpendingAmount(t));
+    byMonth.set(month, total);
   }
   if (byMonth.size === 0) return 0;
   let latest = '';

@@ -1,5 +1,5 @@
 import type { Transaction, Category } from '@/types/schema';
-import { isRealSpending, effectiveSpendingAmount } from './spending-analysis';
+import { sumSpendingBy } from './spending-analysis';
 
 export type SpendingRange =
   | 'this-month'
@@ -93,7 +93,7 @@ const UNCATEGORIZED_NAME = 'Uncategorized';
 
 /**
  * Aggregate spending transactions for the dashboard widget. Wraps
- * `isRealSpending` + `effectiveSpendingAmount` so only purchases count
+ * `sumSpendingBy` so purchases count net of refunds
  * (income/transfer categories are excluded automatically). Misc/Other
  * categories are *included* — this widget surfaces full category coverage;
  * the concentration-style Misc filter only applies to investments.
@@ -124,7 +124,6 @@ export function summarizeSpendingForRange(
   const inRange = transactions.filter((t) => {
     if (t.date < range.startInclusive) return false;
     if (t.date > range.endInclusive) return false;
-    if (!isRealSpending(t, byId)) return false;
     if (accountFilter != null && t.sourceAccountId !== accountFilter) return false;
     if (merchantNeedle && !t.merchant.toUpperCase().includes(merchantNeedle)) return false;
     return true;
@@ -132,14 +131,7 @@ export function summarizeSpendingForRange(
 
   // Aggregate by category. Null categoryId rolls up to "Uncategorized" with
   // a neutral color so the donut still shows a wedge for it.
-  const buckets = new Map<number | 'NONE', { total: number; count: number }>();
-  for (const t of inRange) {
-    const key: number | 'NONE' = t.categoryId ?? 'NONE';
-    const cur = buckets.get(key) ?? { total: 0, count: 0 };
-    cur.total += effectiveSpendingAmount(t);
-    cur.count += 1;
-    buckets.set(key, cur);
-  }
+  const buckets = sumSpendingBy(inRange, byId, (t): number | 'NONE' => t.categoryId ?? 'NONE');
 
   const byCategory: SpendingByCategory[] = [];
   for (const [key, agg] of buckets) {

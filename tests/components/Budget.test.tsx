@@ -14,6 +14,7 @@ import { makePerson } from '../factories';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Transaction } from '@/types/schema';
+import { REFUNDS_HOUSEHOLD } from '../helpers/refunds-household';
 
 const mig = (file: string) => ({
   version: file,
@@ -468,5 +469,18 @@ describe('Budget page', () => {
       expect(screen.getByText(/all categories are tracked/i)).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /\+ add category$/i })).toBeInTheDocument();
     });
+  });
+
+  it('R1 (Q03): November of the worked household with a $300 Shopping budget: Shopping $0 of $300, $300 left; the month $2,250 of $300', async () => {
+    await new CategoriesRepo(db).update(37, { monthlyBudget: 300 });
+    await useTransactionsStore.getState().createMany(
+      REFUNDS_HOUSEHOLD.filter((t) => t.date.startsWith(BUDGET_MONTH)).map(({ id: _id, ...t }) => ({ ...t, sourceAccountId: null })),
+    );
+    render(<MemoryRouter><Budget /></MemoryRouter>);
+    await screen.findByText(/^spending$/i);
+    expect(screen.getAllByText('$0 of $300').length).toBeGreaterThan(0);
+    expect(screen.getByText('$300 left')).toBeInTheDocument();
+    expect(screen.queryByText('$100 over')).not.toBeInTheDocument();
+    expect(screen.getAllByText('$2,250 of $300').length).toBeGreaterThan(0);
   });
 });

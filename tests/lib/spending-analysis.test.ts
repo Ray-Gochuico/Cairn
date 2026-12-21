@@ -150,3 +150,26 @@ describe('v1.8.0 A-2′: summarizeSpending\'s asOf default is the LOCAL month', 
     expect([s.currentMonth, s.currentMonthTotal, s.previousMonthTotal]).toEqual(['2026-01', 40, 100]);
   });
 });
+
+describe('R1 (Q03): a refund in the purchase\'s category comes off its month, never below $0', () => {
+  it('Mar 40 + 60 with a 30 refund is 70; Feb 100 with a 500 refund is 0; merchants net only within one name; counts are purchases', () => {
+    const txns = [
+      txn({ id: 1, date: '2026-02-10', merchant: 'STORE A', amount: 100 }),
+      txn({ id: 2, date: '2026-02-12', merchant: 'STORE A', amount: -500 }),
+      txn({ id: 3, date: '2026-03-04', merchant: 'STORE A', amount: 40 }),
+      txn({ id: 4, date: '2026-03-06', merchant: 'STORE B', amount: 60 }),
+      txn({ id: 5, date: '2026-03-08', merchant: 'STORE A', amount: -30 }),
+    ];
+    const s = summarizeSpending(txns, cats, new Date('2026-03-15T00:00:00Z'));
+    expect(s.currentMonthTotal).toBe(70);
+    expect(s.previousMonthTotal).toBe(0);
+    expect(s.monthlyByCategory).toEqual([
+      { month: '2026-02', categoryId: 33, total: 0 },
+      { month: '2026-03', categoryId: 33, total: 70 },
+    ]);
+    expect(s.topMerchants).toEqual([
+      { merchant: 'STORE B', total: 60, count: 1 },
+      { merchant: 'STORE A', total: 10, count: 2 },
+    ]);
+  });
+});

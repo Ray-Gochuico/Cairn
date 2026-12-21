@@ -272,3 +272,18 @@ describe('defaultSpendingRange (round-3 S12)', () => {
     expect(defaultSpendingRange([tx('2025-12-28')], '2026-01-05')).toBe('last-month');
   });
 });
+
+describe('R1 (Q03): the widget nets a refund in its category and month, never below $0', () => {
+  it('Shopping 60 with a 90 refund is $0 and still listed; Groceries 100 stays; an uncategorized credit changes nothing; counts are purchases', () => {
+    const cats = [cat({ id: 33, name: 'Groceries', type: CategoryType.NEED }), cat({ id: 37, name: 'Shopping' })];
+    const out = summarizeSpendingForRange([
+      txn({ id: 1, date: '2026-05-02', categoryId: 33, amount: 100 }),
+      txn({ id: 2, date: '2026-05-04', categoryId: 37, amount: 60 }),
+      txn({ id: 3, date: '2026-05-06', categoryId: 37, amount: -90 }),
+      txn({ id: 4, date: '2026-05-07', categoryId: null, amount: -25 }),
+    ], cats, { startInclusive: '2026-05-01', endInclusive: '2026-05-31' });
+    expect(out.total).toBe(100);
+    expect(out.totalCount).toBe(2);
+    expect(out.byCategory.map((c) => [c.name, c.total, c.count])).toEqual([['Groceries', 100, 1], ['Shopping', 0, 1]]);
+  });
+});

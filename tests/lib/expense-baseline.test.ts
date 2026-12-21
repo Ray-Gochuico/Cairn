@@ -283,3 +283,29 @@ describe('latestCompleteMonthBaseline — excludes the in-progress month', () =>
     expect(latestCompleteMonthBaseline(txs, categories, '2026-05-20')).toBeCloseTo(2000, 0);
   });
 });
+
+describe('R1 (Q03): the baselines net a refund in its category and month, never below $0', () => {
+  it('Feb 1,000 with a 400 refund, Mar 500 with a 900 refund, an Apr refund alone: average (600 + 0) / 2 = 300 over 2 months, latest month 0', () => {
+    const txs = [
+      txc(1, '2026-02-03', 1000, 1),
+      txc(2, '2026-02-20', -400, 1),
+      txc(3, '2026-03-04', 500, 1),
+      txc(4, '2026-03-09', -900, 1),
+      txc(5, '2026-04-10', -50, 1),
+    ];
+    expect(rolling12mBaselineDetail(txs, categories, '2026-05-15')).toMatchObject({ average: 300, monthsObserved: 2 });
+    expect(latestCompleteMonthBaseline(txs, categories, '2026-05-15')).toBe(0);
+  });
+
+  it('excludeCategoryIds (rule 10): a left-out purchase marks its month and counts in months observed; its amount and refunds leave the sum', () => {
+    const txs = [
+      txc(1, '2026-02-03', 1000, 1),
+      txc(2, '2026-03-04', 500, 4),
+      txc(3, '2026-03-09', -200, 4),
+    ];
+    const cats = [...categories, cat(4, 'EXPENSE')];
+    expect(rolling12mBaselineDetail(txs, cats, '2026-05-15', new Set([4]))).toMatchObject({ average: 500, monthsObserved: 2 });
+    expect(latestCompleteMonthBaseline(txs, cats, '2026-05-15', new Set([4]))).toBe(0);
+    expect(rolling12mBaselineDetail(txs, cats, '2026-05-15')).toMatchObject({ average: 650, monthsObserved: 2 });
+  });
+});

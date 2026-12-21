@@ -1,12 +1,12 @@
 import type { Transaction, Category } from '@/types/schema';
-import { isRealSpending, effectiveSpendingAmount } from '@/lib/spending-analysis';
+import { sumSpendingBy } from '@/lib/spending-analysis';
 
 export interface BudgetRow {
   categoryId: number;
   categoryName: string;
   parentCategoryId: number | null;
   budget: number | null;     // monthly_budget; null = unbudgeted
-  actual: number;            // real spending in the selected month
+  actual: number;            // net spending in the selected month
   remaining: number | null;  // budget - actual, when a budget is set
   pct: number | null;        // actual / budget, when budget > 0
   overBudget: boolean;
@@ -109,14 +109,9 @@ export function summarizeBudget(
 
   // Actual real spending per category id, restricted to `month`.
   const actualByCat = new Map<number, number>();
-  for (const t of transactions) {
-    if (t.date.slice(0, 7) !== month) continue;
-    if (t.categoryId == null) continue;
-    if (!isRealSpending(t, byId)) continue;
-    actualByCat.set(
-      t.categoryId,
-      (actualByCat.get(t.categoryId) ?? 0) + effectiveSpendingAmount(t),
-    );
+  const inMonth = transactions.filter((t) => t.date.slice(0, 7) === month && t.categoryId != null);
+  for (const [categoryId, { total }] of sumSpendingBy(inMonth, byId, (t) => t.categoryId as number)) {
+    actualByCat.set(categoryId, total);
   }
 
   const rows: BudgetRow[] = budgetableCategories(categories).map((c) => {

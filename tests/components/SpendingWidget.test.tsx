@@ -236,6 +236,22 @@ describe('SpendingWidget', () => {
     // accounts. The trigger is rendered with the placeholder for "all".
     expect(screen.getByTestId('spending-widget-account-select')).toBeInTheDocument();
   });
+
+  it('R1 (Q03): a refund comes off its category for the month; a category refunded in full stays listed at $0; the merchant search covers only the rows it finds', () => {
+    const txns: Transaction[] = [
+      txn({ id: 1, date: '2026-05-02', categoryId: 1, amount: 100, merchant: 'GREEN BASKET' }),
+      txn({ id: 2, date: '2026-05-04', categoryId: 2, amount: 60, merchant: 'NORTHGATE' }),
+      txn({ id: 3, date: '2026-05-06', categoryId: 2, amount: -90, merchant: 'NORTHGATE' }),
+      txn({ id: 4, date: '2026-05-07', categoryId: null, amount: -25, merchant: 'STATEMENT CREDIT' }),
+    ];
+    renderWidget(txns, [FOOD, TRAVEL]);
+    expect(screen.getByTestId('spending-widget-center')).toHaveTextContent(/^Total spending\$100$/);
+    const items = within(screen.getByTestId('spending-widget-list')).getAllByRole('listitem');
+    expect(items.map((li) => li.textContent)).toEqual(['Food$100', 'Travel$0']);
+    expect(screen.getByTestId('spending-widget-most-purchases')).toHaveTextContent('Food');
+    fireEvent.change(screen.getByTestId('spending-widget-merchant-input'), { target: { value: 'northgate' } });
+    expect(screen.getByTestId('spending-widget-center')).toHaveTextContent(/^Total spending\$0$/);
+  });
 });
 
 // v1.7.0 R4 smoke (reader half): the dashboard widget's ranges share the

@@ -40,6 +40,7 @@ import { LoanPaymentsRepo } from '@/domain/loan-payments';
 import { makeLoan } from '../factories';
 import { clearExploreFlag, clearExplorePrefs, setExploreFlag } from '@/lib/explore-mode';
 import { localTodayISO } from '@/lib/dates';
+import { REFUNDS_CATEGORIES, REFUNDS_HOUSEHOLD } from '../helpers/refunds-household';
 
 const moderateScenarios: GrowthScenario[] = [
   { label: 'Conservative', rate: 0.05 },
@@ -1261,5 +1262,34 @@ describe('G4-09: the close row counts only the loan payments /monthly still list
     // While the per-loan reads are pending, no loan count shows.
     expect(within(briefing).getByText('Close October — confirm 1 balance.')).toBeInTheDocument();
     expect(await within(briefing).findByText('Close October — confirm 1 balance, record 1 loan payment.')).toBeInTheDocument();
+  });
+});
+
+describe('R1 (Q03): the Spending vs Budget tile nets a refund (fake Date: local 2026-12-20)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-20T12:00:00'));
+    resetStores();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('the worked household with a $3,000 budget: $100 this month, $2,900 under', () => {
+    useHouseholdStore.setState({
+      household: {
+        filingStatus: FilingStatus.SINGLE, state: 'CA', city: null,
+        monthlyExpenseBaseline: 3000, withdrawalRate: 0.04,
+        inflationAssumption: 0.03, growthScenarios: moderateScenarios,
+      },
+      isLoading: false, error: null,
+    });
+    useCategoriesStore.setState({ categories: REFUNDS_CATEGORIES, isLoading: false, error: null, load: async () => {} });
+    useTransactionsStore.setState({ transactions: REFUNDS_HOUSEHOLD, isLoading: false, error: null, load: async () => {} });
+    render(<MemoryRouter><Dashboard /></MemoryRouter>);
+    const tile = screen.getAllByTestId('metric-card')
+      .find((c) => within(c).getByTestId('metric-card-label').textContent === 'Spending vs Budget')!;
+    expect(within(tile).getByTestId('metric-card-value')).toHaveTextContent(/^\$100$/);
+    expect(tile).toHaveTextContent('$2,900 under');
   });
 });

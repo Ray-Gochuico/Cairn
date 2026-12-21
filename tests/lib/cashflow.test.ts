@@ -106,3 +106,19 @@ describe('v1.8.0 A-2′: cashflowWindow\'s asOf default is the LOCAL day (the 30
     expect(cashflowWindow(txns, 0, 30, baselineCats).outflow).toBe(10);
   });
 });
+
+describe('R1 (Q03): Money out nets a refund in its category and month, never below $0', () => {
+  it('a 120 refund on 200 leaves 80; a 90 refund on 50 leaves 0, still listed; a refund-only category is not listed', () => {
+    const cats = [cat(33), cat(32), cat(31)];
+    const cf = cashflowWindow([
+      txn(1, '2026-03-05', 200, 33),
+      txn(2, '2026-03-06', 50, 32),
+      txn(3, '2026-03-10', -120, 33),
+      txn(4, '2026-03-11', -90, 32),
+      txn(5, '2026-03-12', -15, 31),
+    ], 1000, 30, cats, new Date('2026-03-20T12:00:00Z'));
+    expect(cf.outflow).toBe(80);
+    expect(cf.net).toBe(920);
+    expect(cf.outflowByCategory).toEqual([{ categoryId: 33, total: 80 }, { categoryId: 32, total: 0 }]);
+  });
+});
