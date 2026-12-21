@@ -23,6 +23,8 @@ export interface GoalProgressResult {
   onTrack: boolean;
 }
 
+export const monthlyRate = (annualRate: number): number => annualRate / 12;
+
 /**
  * Compute progress against a savings/investment goal.
  *
@@ -52,7 +54,7 @@ export function computeGoalProgress(input: GoalProgressInput): GoalProgressResul
         ? remaining / monthsUntilTarget
         : Infinity;
 
-  const r = input.annualGrowthRate / 12;
+  const r = monthlyRate(input.annualGrowthRate);
   const n = monthsUntilTarget;
   const projectedAtTarget =
     r === 0

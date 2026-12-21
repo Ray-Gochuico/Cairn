@@ -148,7 +148,7 @@ describe('GOALS-RATE (Q06 / C025) on the Goals page (fake Date: local 2026-12-20
     });
   });
 
-  it('copy rows: a mixed goal reads "at a blended rate (4.59%)", an investment-only goal keeps "at the household growth scenario", word for word', () => {
+  it('copy rows: a mixed goal reads "at a blended rate (4.59%)" and needs $453, an investment-only goal keeps "at the household growth scenario", word for word (at rate / 12; Q46 re-pins)', () => {
     prime({
       goals: [
         goal(1, { name: 'House', targetAmount: 30_000, targetDate: '2028-12-01', linkedAccountIds: [1, 3] }),
@@ -182,7 +182,7 @@ describe('GOALS-RATE (Q06 / C025) on the Goals page (fake Date: local 2026-12-20
     expect(screen.getByText(`${header} Progress counts each goal's linked accounts in full, including joint accounts.`)).toBeInTheDocument();
   });
 
-  it('a Settings default of 4% reads $391 at your cash rate (4%); clearing it reads $500 at 0% without reloading the page', () => {
+  it('a Settings default of 4% reads $391 at your cash rate (4%); clearing it reads $500 at 0% without reloading the page (at rate / 12; Q46 re-pins)', () => {
     prime({ ...sampleShaped(null, null), defaultCashApy: 0.04 });
     render(<MemoryRouter><Goals /></MemoryRouter>);
     expect(reads('Emergency fund').needed).toBe('$391');
@@ -242,5 +242,129 @@ describe('GOALS-RATE (Q06 / C025) on the Goals page (fake Date: local 2026-12-20
       fireEvent.click(screen.getByRole('button', { name: /retry/i }));
     });
     expect(reads('Emergency fund').needed).toBe('$500');
+  });
+});
+
+const checkIns = (accountId: number): Array<[number, string, number]> =>
+  ['2026-06-20', '2026-07-20', '2026-08-20', '2026-09-20', '2026-10-20', '2026-11-20', '2026-12-20'].map((d, i) => [accountId, d, 10_000 + 500 * i]);
+
+describe('GOALS-PACE (Q06 / C025) on the Goals page (fake Date: local 2026-12-20, window start 2026-06-20)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-20T12:00:00'));
+    seedResolvedStores([{ store: usePersonsStore, collections: { persons: [] } }]);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('(b) sample-shaped Emergency fund with the November-close snapshots ($21,800 savings, $7,600 checking) and today\'s ($22,000, $8,000): vs $33 recent, from balance changes; Projected $30,400; Off track (on main: vs $0 recent, $31,850)', () => {
+    prime({
+      ...sampleShaped(null, null),
+      snapshots: [[5, '2026-11-30', 21_800], [5, '2026-12-20', 22_000], [6, '2026-11-30', 7_600], [6, '2026-12-20', 8_000]],
+    });
+    render(<MemoryRouter><Goals /></MemoryRouter>);
+    expect(reads('Emergency fund')).toEqual({
+      needed: '$500',
+      subLine: 'at your cash rate (0%), in future dollars · vs $33 recent, from balance changes',
+      projected: '$30,400',
+      badge: 'Off track',
+      bar: 'amber',
+    });
+  });
+
+  it('(c) six monthly check-ins of +$500 on a savings account, $13,000 toward $18,500 by Dec 1, 2027: vs $500 recent, from balance changes; Projected $19,000; On track; the same $500 logged as six contributions on a twin reads vs $500 recent with the same Projected and badge (on main: vs $0 recent, Off track)', () => {
+    prime({
+      goals: [
+        goal(1, { name: 'By check-ins', targetAmount: 18_500, linkedAccountIds: [1] }),
+        goal(2, { name: 'By contributions', targetAmount: 18_500, linkedAccountIds: [2] }),
+      ],
+      accounts: [account(1, 'Rainy Savings', SAVINGS), account(2, 'Twin Savings', SAVINGS)],
+      snapshots: [...checkIns(1), ...checkIns(2)],
+      contributions: ['2026-07-20', '2026-08-20', '2026-09-20', '2026-10-20', '2026-11-20', '2026-12-20'].map((d) => [2, d, 500] as [number, string, number]),
+    });
+    render(<MemoryRouter><Goals /></MemoryRouter>);
+    const byCheckIns = reads('By check-ins');
+    expect(byCheckIns).toEqual({
+      needed: '$458',
+      subLine: 'at your cash rate (0%), in future dollars · vs $500 recent, from balance changes',
+      projected: '$19,000',
+      badge: 'On track',
+      bar: 'green',
+    });
+    expect(reads('By contributions')).toEqual({ ...byCheckIns, subLine: 'at your cash rate (0%), in future dollars · vs $500 recent' });
+  });
+
+  it('(d) Goal House, Rainy Day ($9,000 on Jun 1, $12,000 on Dec 1, 4%) + Index Fund ($100 logged each month): vs $570 recent, partly from balance changes; Projected $32,923; On track (on main: vs $100 recent, $21,705, Off track) (at rate / 12; Q46 re-pins)', () => {
+    prime({
+      goals: [goal(1, { name: 'House', targetAmount: 30_000, targetDate: '2028-12-01', linkedAccountIds: [1, 3] })],
+      accounts: [account(1, 'Rainy Day', SAVINGS, 0.04), account(3, 'Index Fund', BROKERAGE)],
+      snapshots: [[1, '2026-06-01', 9_000], [1, '2026-12-01', 12_000], [3, '2026-12-01', 5_000]],
+      contributions: ['2026-07-05', '2026-08-05', '2026-09-05', '2026-10-05', '2026-11-05', '2026-12-05'].map((d) => [3, d, 100] as [number, string, number]),
+    });
+    render(<MemoryRouter><Goals /></MemoryRouter>);
+    const house = reads('House');
+    expect(house.subLine).toBe('at a blended rate (4.59%), in future dollars · vs $570 recent, partly from balance changes');
+    expect(house.projected).toBe('$32,923');
+    expect(house.badge).toBe('On track');
+    expect(house.bar).toBe('green');
+  });
+
+  it('a withdrawal, Rainy Day $12,000 to $9,000 at 4%, reads vs $0 recent, from balance changes, and no minus sign appears anywhere on the card', () => {
+    prime({
+      goals: [goal(1, { name: 'Rainy goal', linkedAccountIds: [1] })],
+      accounts: [account(1, 'Rainy Day', SAVINGS, 0.04)],
+      snapshots: [[1, '2026-06-01', 12_000], [1, '2026-12-01', 9_000]],
+    });
+    render(<MemoryRouter><Goals /></MemoryRouter>);
+    expect(reads('Rainy goal').subLine).toBe('at your cash rate (4%), in future dollars · vs $0 recent, from balance changes');
+    expect(card('Rainy goal').textContent).not.toMatch(/[-−]\s*\$/);
+  });
+
+  it('a checking-only goal whose balance rose $3,000 reads vs $0 recent with no label', () => {
+    prime({
+      goals: [goal(1, { name: 'Checking goal', linkedAccountIds: [1] })],
+      accounts: [account(1, 'Goal Checking', CHECKING)],
+      snapshots: [[1, '2026-06-01', 10_000], [1, '2026-12-20', 13_000]],
+    });
+    render(<MemoryRouter><Goals /></MemoryRouter>);
+    expect(reads('Checking goal').subLine).toBe('at your cash rate (0%), in future dollars · vs $0 recent');
+  });
+});
+
+describe('GOALS-PACE: the balance window starts on the LOCAL day, as the contribution window does (Goals.test.tsx A-2′)', () => {
+  const ORIGINAL_TZ = process.env.TZ;
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    seedResolvedStores([{ store: usePersonsStore, collections: { persons: [] } }]);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    if (ORIGINAL_TZ === undefined) delete process.env.TZ;
+    else process.env.TZ = ORIGINAL_TZ;
+  });
+
+  it('Los Angeles, Tue Mar 31 20:00 PDT (UTC day Apr 1): the window starts Sep 30, so the Sep 30 balance is Base: (12,000 - 9,000) / 6 = $500 (the UTC day would start it Oct 1: $417)', () => {
+    process.env.TZ = 'America/Los_Angeles';
+    vi.setSystemTime(new Date('2026-04-01T03:00:00Z'));
+    prime({
+      goals: [goal(1, { name: 'Trip', targetAmount: 20_000, targetDate: '2026-06-01', linkedAccountIds: [1] })],
+      accounts: [account(1, 'Trip Savings', SAVINGS)],
+      snapshots: [[1, '2025-09-30', 9_000], [1, '2025-10-01', 9_500], [1, '2026-03-31', 12_000]],
+    });
+    render(<MemoryRouter><Goals /></MemoryRouter>);
+    expect(reads('Trip').subLine).toBe('at your cash rate (0%), in future dollars · vs $500 recent, from balance changes');
+  });
+
+  it('Pacific/Auckland, Sun Mar 1 11:00 NZDT (UTC day Feb 28): the window starts Sep 1, so the Aug 30 balance is Base: (12,000 - 9,300) / 7 = $386 (the UTC day would start it Aug 28: $429)', () => {
+    process.env.TZ = 'Pacific/Auckland';
+    vi.setSystemTime(new Date('2026-02-28T22:00:00Z'));
+    prime({
+      goals: [goal(1, { name: 'Trip', targetAmount: 20_000, targetDate: '2026-06-01', linkedAccountIds: [1] })],
+      accounts: [account(1, 'Trip Savings', SAVINGS)],
+      snapshots: [[1, '2025-08-27', 9_000], [1, '2025-08-30', 9_300], [1, '2026-03-01', 12_000]],
+    });
+    render(<MemoryRouter><Goals /></MemoryRouter>);
+    expect(reads('Trip').subLine).toBe('at your cash rate (0%), in future dollars · vs $386 recent, from balance changes');
   });
 });

@@ -1327,7 +1327,7 @@ describe('Q06 R1: the Goals page and the Dashboard strip read one projection per
     return { onGoals, onDashboard };
   };
 
-  it('brokerage goals at the Moderate rate: each goal\'s badge and bar colour are the same on both pages', () => {
+  it('brokerage goals at the Moderate rate: each goal\'s badge and bar colour are the same on both pages (at rate / 12; Q46 re-pins)', () => {
     primeStores({
       goals: [
         { name: 'Steady', targetAmount: 50_000, targetDate: '2031-01-01', linkedAccountIds: [1] },
@@ -1373,6 +1373,39 @@ describe('Q06 R1: the Goals page and the Dashboard strip read one projection per
       ],
       snapshotValues: [
         { accountId: 5, snapshotDate: '2026-12-20', totalValue: 22_000 },
+        { accountId: 6, snapshotDate: '2026-12-20', totalValue: 8_000 },
+      ],
+    });
+    const { onGoals, onDashboard } = onBothPages(['Emergency fund']);
+    expect(onDashboard).toEqual([{ name: 'Emergency fund', badge: 'Off track', bar: 'amber' }]);
+    expect(onGoals).toEqual(onDashboard);
+    expect(within(screen.getByTestId('widget-goals')).getByText('83.3% complete')).toBeInTheDocument();
+  });
+
+  it('GOALS-PACE (c): six monthly check-ins of +$500 on a savings account, $13,000 toward $18,500 by Dec 1, 2027, read On track with a green bar on both pages (on main: Off track on both)', () => {
+    primeStores({
+      goals: [{ name: 'Rainy goal', targetAmount: 18_500, targetDate: '2027-12-01', linkedAccountIds: [1] }],
+      accounts: [{ id: 1, name: 'Rainy Savings', type: AccountType.ACCOUNT_SAVINGS }],
+      snapshotValues: ['2026-06-20', '2026-07-20', '2026-08-20', '2026-09-20', '2026-10-20', '2026-11-20', '2026-12-20'].map(
+        (snapshotDate, i) => ({ accountId: 1, snapshotDate, totalValue: 10_000 + 500 * i }),
+      ),
+    });
+    const { onGoals, onDashboard } = onBothPages(['Rainy goal']);
+    expect(onGoals).toEqual([{ name: 'Rainy goal', badge: 'On track', bar: 'green' }]);
+    expect(onDashboard).toEqual(onGoals);
+  });
+
+  it('GOALS-PACE: the sample-shaped Emergency fund with its November-close snapshots ($33 from balance changes, Projected $30,400) stays Off track at 83.3% on both pages', () => {
+    primeStores({
+      goals: [{ name: 'Emergency fund', type: GoalType.EMERGENCY_FUND, targetAmount: 36_000, targetDate: '2027-12-01', linkedAccountIds: [5, 6] }],
+      accounts: [
+        { id: 5, name: 'Partner Savings', type: AccountType.ACCOUNT_SAVINGS },
+        { id: 6, name: 'Joint Checking', type: AccountType.ACCOUNT_CASH },
+      ],
+      snapshotValues: [
+        { accountId: 5, snapshotDate: '2026-11-30', totalValue: 21_800 },
+        { accountId: 5, snapshotDate: '2026-12-20', totalValue: 22_000 },
+        { accountId: 6, snapshotDate: '2026-11-30', totalValue: 7_600 },
         { accountId: 6, snapshotDate: '2026-12-20', totalValue: 8_000 },
       ],
     });

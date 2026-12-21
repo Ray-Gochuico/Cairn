@@ -62,9 +62,6 @@ import { EmptyState } from '@/components/layout/EmptyState';
  * bar so we keep the page accessible without pulling another dep.
  *
  *   - currentSaved: Σ(latest snapshot per accountId in linkedAccountIds)
- *   - recentMonthlyContribution: 6-month rolling contribution average across
- *     the same linked accounts (matches the "recent flow" the user actually
- *     experiences in the Monthly mini-window).
  */
 
 // Lucide-icon mapping for goal types. Replaces the prior emoji vocabulary
@@ -84,6 +81,8 @@ const TYPE_ICONS: Record<GoalType, LucideIcon> = {
 export type { GoalProjection };
 
 const ratePercent = (f: number): string => `${Number((f * 100).toFixed(2))}%`;
+
+const PACE_WORDS = { all: ', from balance changes', part: ', partly from balance changes' } as const;
 
 function rateWords(rate: GoalProjection['rate']): string {
   if (rate?.basis === 'cash') return `at your cash rate (${ratePercent(rate.annual)})`;
@@ -221,7 +220,7 @@ export function GoalProgressCard({
               <span className="tabular-nums" data-testid="goal-recent-contribution">
                 {formatCurrency(projection.recentMonthlyContribution)}
               </span>{' '}
-              recent
+              recent{projection.paceFromBalances ? PACE_WORDS[projection.paceFromBalances] : ''}
             </dd>
           </div>
           <div>
