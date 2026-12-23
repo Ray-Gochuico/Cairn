@@ -39,12 +39,16 @@ name: Release
 #     `tar czf` + sign + latest.json steps keeps CI and the documented
 #     manual flow in lockstep on the SAME format and URL convention.
 #
-# WHY MACOS-15 RUNNER:
-#   - macos-15 is GitHub's Apple Silicon runner (macos-14, used through
-#     v1.7.2, was retired by December 2026). We build a UNIVERSAL
-#     binary (--target universal-apple-darwin): the runner compiles the
-#     aarch64 slice natively and cross-compiles the x86_64 slice, then lipo
-#     fuses them so one .app.tar.gz runs on both Apple Silicon and Intel.
+# WHY THE MACOS-15-INTEL RUNNER:
+#   - macos-14 (Apple Silicon), used through v1.7.2, was retired by
+#     December 2026, and on 2026-12-23 GitHub's Apple Silicon runners were
+#     short of capacity: two v1.7.3 runs on macos-15 waited 15 minutes
+#     each and were never given a machine. macos-15-intel is GitHub's
+#     standard Intel runner. We build a UNIVERSAL binary (--target
+#     universal-apple-darwin): the runner compiles the x86_64 slice
+#     natively and cross-compiles the aarch64 slice, then lipo fuses them
+#     so one .app.tar.gz runs on both Apple Silicon and Intel. Going back
+#     to an Apple Silicon label (macos-15) is a one-word change per job.
 
 on:
   push:
@@ -61,13 +65,13 @@ env:
 jobs:
   # Test GATE — nothing builds or publishes unless the full suite passes.
   # A tag pushed from a red branch would otherwise ship straight to
-  # auto-updating users. Runs on macos-15 (same runner family as the
+  # auto-updating users. Runs on macos-15-intel (same runner as the
   # build job) so this is also the project's only macOS test signal —
   # test.yml runs the JS suite on Linux and only `cargo check`s Rust.
   test-gate:
     name: Test gate (full suite + tsc + cargo test)
-    runs-on: macos-15
-    timeout-minutes: 30
+    runs-on: macos-15-intel
+    timeout-minutes: 45  # Intel runners run the suite slower than Apple Silicon
 
     steps:
       - uses: actions/checkout@v4
@@ -125,7 +129,7 @@ jobs:
 
   build-macos-arm64:
     needs: test-gate  # do not build/sign/publish unless the gate is green
-    runs-on: macos-15  # Apple Silicon — builds a universal (arm64+x86_64) binary
+    runs-on: macos-15-intel  # Intel (the job id keeps its old name) — builds a universal (arm64+x86_64) binary
     permissions:
       contents: write  # create release + upload assets
 
@@ -148,9 +152,10 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          # Universal build — runner is aarch64-apple-darwin and builds
-          # both slices; x86_64-apple-darwin is cross-compiled, then `lipo`
-          # (via --target universal-apple-darwin) fuses them into one binary.
+          # Universal build — the runner (x86_64-apple-darwin on
+          # macos-15-intel) builds both slices; the other arch is
+          # cross-compiled, then `lipo` (via --target universal-apple-darwin)
+          # fuses them into one binary.
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Fail fast if updater key is missing
