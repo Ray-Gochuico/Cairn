@@ -71,7 +71,7 @@ jobs:
   test-gate:
     name: Test gate (full suite + tsc + cargo test)
     runs-on: macos-15-intel
-    timeout-minutes: 45  # Intel runners run the suite slower than Apple Silicon
+    timeout-minutes: 90  # Intel runners are slow: the unit suite alone took 27 min on 2026-12-23
 
     steps:
       - uses: actions/checkout@v4
@@ -94,8 +94,10 @@ jobs:
 
       - name: Run unit suite
         # --run = single non-watch pass. No --bail so one flake doesn't
-        # mask other regressions before a release.
-        run: npm test -- --run
+        # mask other regressions before a release. The 30 s limits (the
+        # config says 10 s) are for the slow Intel runner: on 2026-12-23 a
+        # heavy backtest test ran 10.4 s there and failed on time alone.
+        run: npm test -- --run --testTimeout=30000 --hookTimeout=30000
 
       - name: Type check
         run: npx tsc --noEmit
