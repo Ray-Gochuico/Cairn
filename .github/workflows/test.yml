@@ -105,8 +105,7 @@ jobs:
         # Runs the Rust unit/integration tests in src-tauri. Passes with
         # zero tests (`cargo test` with no tests exits 0), so this is safe
         # to wire ahead of the first Rust tests landing. Linux runner is
-        # fine for logic tests; macOS-specific signal is in release.yml's
-        # test-gate.
+        # fine for logic tests; release.yml's test gate runs it on Linux too.
         run: cargo test
 
   e2e-smoke:

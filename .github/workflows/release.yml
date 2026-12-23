@@ -39,7 +39,7 @@ name: Release
 #     `tar czf` + sign + latest.json steps keeps CI and the documented
 #     manual flow in lockstep on the SAME format and URL convention.
 #
-# WHY THE MACOS-15-INTEL RUNNER:
+# WHY THE MACOS-15-INTEL RUNNER (BUILD) AND LINUX (TEST GATE):
 #   - macos-14 (Apple Silicon), used through v1.7.2, was retired by
 #     December 2026, and on 2026-12-23 GitHub's Apple Silicon runners were
 #     short of capacity: two v1.7.3 runs on macos-15 waited 15 minutes
@@ -49,6 +49,11 @@ name: Release
 #     natively and cross-compiles the aarch64 slice, then lipo fuses them
 #     so one .app.tar.gz runs on both Apple Silicon and Intel. Going back
 #     to an Apple Silicon label (macos-15) is a one-word change per job.
+#   - The test gate runs on ubuntu-latest, as test.yml does for every
+#     commit on main. On macos-15-intel the unit suite took 27 to 47
+#     minutes: two v1.7.3 runs failed on timing alone and a third lost
+#     its runner mid-suite. src-tauri has no macOS-only code, so cargo
+#     test on Linux runs the same tests; the build job compiles it all.
 
 on:
   push:
@@ -65,13 +70,12 @@ env:
 jobs:
   # Test GATE — nothing builds or publishes unless the full suite passes.
   # A tag pushed from a red branch would otherwise ship straight to
-  # auto-updating users. Runs on macos-15-intel (same runner as the
-  # build job) so this is also the project's only macOS test signal —
-  # test.yml runs the JS suite on Linux and only `cargo check`s Rust.
+  # auto-updating users. Runs on ubuntu-latest, like test.yml (see WHY
+  # ... LINUX above).
   test-gate:
     name: Test gate (full suite + tsc + cargo test)
-    runs-on: macos-15-intel
-    timeout-minutes: 90  # Intel runners are slow: the unit suite alone took 27 min on 2026-12-23
+    runs-on: ubuntu-latest
+    timeout-minutes: 45  # the unit suite takes about 10 min here; cargo test builds from scratch
 
     steps:
       - uses: actions/checkout@v4
@@ -86,8 +90,18 @@ jobs:
           cache: 'npm'
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin
+
+      # The tauri crate graph needs these to build on Linux (the same
+      # packages as test.yml's rust-check job).
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libsoup-3.0-dev
 
       - name: Install npm deps
         run: npm ci
@@ -95,12 +109,11 @@ jobs:
       - name: Run unit suite
         # --run = single non-watch pass. No --bail so one flake doesn't
         # mask other regressions before a release. The 30 s limits (the
-        # config says 10 s) are for the slow Intel runner: on 2026-12-23 a
-        # heavy backtest test ran 10.4 s there and failed on time alone.
-        # --retry=2 re-runs a failed test up to twice: a real regression
-        # fails every time and still blocks, while a test that trips on the
-        # runner's slowness (two different ones each run on 2026-12-23,
-        # all around the scenario bar's 150 ms trailing commit) passes.
+        # config says 10 s) and --retry=2 came in on 2026-12-23, when this
+        # job ran on a slow Intel runner (a backtest test ran 10.4 s, and
+        # tests around the scenario bar's 150 ms trailing commit tripped);
+        # they stay as margins. A real regression fails every time and
+        # still blocks.
         run: npm test -- --run --testTimeout=30000 --hookTimeout=30000 --retry=2
 
       - name: Type check
