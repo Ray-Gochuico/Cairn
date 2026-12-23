@@ -39,8 +39,9 @@ name: Release
 #     `tar czf` + sign + latest.json steps keeps CI and the documented
 #     manual flow in lockstep on the SAME format and URL convention.
 #
-# WHY MACOS-14 RUNNER:
-#   - macos-14 is GitHub's Apple Silicon (M1) runner. We build a UNIVERSAL
+# WHY MACOS-15 RUNNER:
+#   - macos-15 is GitHub's Apple Silicon runner (macos-14, used through
+#     v1.7.2, was retired by December 2026). We build a UNIVERSAL
 #     binary (--target universal-apple-darwin): the runner compiles the
 #     aarch64 slice natively and cross-compiles the x86_64 slice, then lipo
 #     fuses them so one .app.tar.gz runs on both Apple Silicon and Intel.
@@ -60,12 +61,12 @@ env:
 jobs:
   # Test GATE — nothing builds or publishes unless the full suite passes.
   # A tag pushed from a red branch would otherwise ship straight to
-  # auto-updating users. Runs on macos-14 (same runner family as the
+  # auto-updating users. Runs on macos-15 (same runner family as the
   # build job) so this is also the project's only macOS test signal —
   # test.yml runs the JS suite on Linux and only `cargo check`s Rust.
   test-gate:
     name: Test gate (full suite + tsc + cargo test)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 30
 
     steps:
@@ -124,7 +125,7 @@ jobs:
 
   build-macos-arm64:
     needs: test-gate  # do not build/sign/publish unless the gate is green
-    runs-on: macos-14  # Apple Silicon — builds a universal (arm64+x86_64) binary
+    runs-on: macos-15  # Apple Silicon — builds a universal (arm64+x86_64) binary
     permissions:
       contents: write  # create release + upload assets
 
@@ -192,7 +193,7 @@ jobs:
         # --target universal-apple-darwin builds BOTH arch slices and lipo-
         # fuses them, so the output lands under
         # target/universal-apple-darwin/release/bundle/macos/ (not the plain
-        # target/release/...). Wall time on the macos-14 runner: ~15-30 min
+        # target/release/...). Wall time on the macOS runner: ~15-30 min
         # cold (two arch slices, no cargo cache).
         run: npm run tauri build -- --target universal-apple-darwin
 
