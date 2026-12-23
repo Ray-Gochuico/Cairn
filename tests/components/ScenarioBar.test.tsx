@@ -205,6 +205,12 @@ describe('ScenarioBar', () => {
 
     await user.clear(expenses);
     await user.type(expenses, '7000');
+    // Let the typed figure's trailing commit (150 ms) land before Reset to my data,
+    // so the click tests the reset and not a race with that commit: on a slow
+    // runner the click could land first, and the late commit then put 7000 back.
+    await waitFor(() =>
+      expect(JSON.parse(sessionStorage.getItem(SCENARIO_STORAGE_KEY) ?? 'null')).toEqual({ monthlyExpenses: 7000 }),
+    );
     await user.click(await screen.findByRole('button', { name: /reset to my data/i }));
     expect(screen.getByLabelText('Monthly expenses')).toHaveValue(5000);
     expect(sessionStorage.getItem(SCENARIO_STORAGE_KEY)).toBeNull();
