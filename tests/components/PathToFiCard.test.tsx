@@ -500,6 +500,12 @@ describe('PathToFiCard — Keep contributing (FI mode)', () => {
     const pv = screen.getByLabelText('Portfolio') as HTMLInputElement;
     await user.clear(pv);
     await user.type(pv, '5000000');
+    // Wait for the typed figure's own trailing commit (150 ms), not just any
+    // change: on a slow runner clearing the box commits 0 first, the headline
+    // moves, and a Reset clicked before the 5,000,000 commit is undone by it.
+    await waitFor(() =>
+      expect(JSON.parse(sessionStorage.getItem(SCENARIO_STORAGE_KEY) ?? 'null')).toMatchObject({ portfolio: 5000000 }),
+    );
     await waitFor(() =>
       expect(screen.getByTestId('path-to-fi-headline').textContent).not.toBe(before),
     );

@@ -97,7 +97,11 @@ jobs:
         # mask other regressions before a release. The 30 s limits (the
         # config says 10 s) are for the slow Intel runner: on 2026-12-23 a
         # heavy backtest test ran 10.4 s there and failed on time alone.
-        run: npm test -- --run --testTimeout=30000 --hookTimeout=30000
+        # --retry=2 re-runs a failed test up to twice: a real regression
+        # fails every time and still blocks, while a test that trips on the
+        # runner's slowness (two different ones each run on 2026-12-23,
+        # all around the scenario bar's 150 ms trailing commit) passes.
+        run: npm test -- --run --testTimeout=30000 --hookTimeout=30000 --retry=2
 
       - name: Type check
         run: npx tsc --noEmit
