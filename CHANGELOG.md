@@ -5,6 +5,414 @@ All notable changes to Cairn are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.3] - 2026-12-23
+
+This release fixes figures Cairn saved or showed wrongly, among them
+amounts typed into a box that showed 0, the cost of holdings imported from
+a CSV, statement PDFs and their archived copies, the Monthly check-in, and
+CSV imports that update saved items. Refunds now come off spending, and a
+goal now grows at the rate of the accounts it links. This release adds no
+database change. Updating from 1.5.0 or later changes no data; updating
+from 1.4.0 or earlier changes how data is stored, so Cairn first keeps a
+checked copy of your data, listed in Settings → Data as "Before update".
+Nothing new leaves your machine: Cairn asks Yahoo for prices as before,
+and now gives up on a request that gets no answer. Some earlier versions
+saved figures wrongly; "If you used an earlier version" below says which,
+and how to put them right.
+
+### Fixed
+
+**Statements and imports**
+
+- **Each statement PDF dropped at the same time is reviewed and saved with
+  its own rows.** Before, the second and later PDFs showed the first one's
+  rows, and saving them saved those rows again.
+- **An import saves each row once.** The statement review stays locked
+  until its rows are saved and its PDF archived, and a CSV import cannot
+  be skipped or closed while it saves. Before, a second click on Save
+  saved every row twice, closing the review while it archived skipped the
+  next PDF, and a CSV file skipped while it was saving was saved anyway
+  and the file after it was dropped.
+- **Archived statement PDFs are whole, and archiving works after Cairn
+  restarts.** Before, every PDF archived to the folder set in Settings →
+  Statements was written as an empty file, and after a restart Cairn did
+  not archive at all. A folder that is slow to answer now holds the review
+  for 10 seconds at most, then Cairn says "Still archiving the statement
+  PDF. The import itself was saved."
+- **Card statement PDFs are read more fully.** Cairn now reads a purchase
+  whose date sits close to its description or a little above or below its
+  line, and dates printed with the month's name. Before, such purchases
+  were left out without a word.
+- **Money back is saved as negative when the statement marks it** with CR,
+  a minus sign or dash, a Credits column, or a section of payments and
+  credits. Before, it was saved as spending or left out.
+- **The merchant name no longer takes in other text from the page.** Page
+  numbers, column headers, section titles, legends, exchange-rate lines,
+  the post date and reference or account numbers no longer join it.
+- **Each purchase gets the statement's own year.** Before, a later date on
+  the first page, such as a promotional rate ending in 2028, moved every
+  purchase by years.
+- **A statement is read for the bank that sent it, and the reading that
+  finds more rows is kept.** Before, a purchase that mentioned Chase, Citi
+  or Discover picked that bank's reader, which could find fewer rows. The
+  review names the bank in words; before, it showed a code such as BOA.
+- **Statements imported with an earlier version are still recognised as
+  copies** when you import them again.
+- **Duplicate detection flags only the repeat.** When a charge is listed
+  twice on one statement, the first line is ticked and only the second is
+  flagged. Before, both were flagged and unticked, so Save left out both.
+- **An employer match is never taken for a copy of a paycheck deferral.**
+  Before, a match of the same amount as a saved deferral, on the same day
+  and account, was flagged as a copy and skipped.
+- **Importing a CSV again changes only what the file carries.** A row that
+  matches a saved item now updates just the fields the file has columns
+  for, and a blank equity grant type keeps the saved type. Before, the
+  item was rewritten whole, which erased the rest: for an account, its
+  beneficiary, state of plan, crypto wallet address, Auto-fetch balance,
+  Exclude from net worth, margin, employer match and mega-backdoor
+  answers; for a home or car, its linked loan.
+- **A holding's cost per share from a CSV is saved as what the position
+  cost,** the cost per share times the shares. Before, the per-share
+  figure was saved as the cost of the whole position: 120 shares bought at
+  $200 read as a $200 position.
+- **Every CSV import refuses a date that does not exist,** such as
+  February 30, with "Not a valid calendar date". Before, the imports of
+  contributions, loans, homes, cars, equity grants and value history saved
+  such a date.
+- **An import preview keeps your edits** when you tick Flip signs or Cairn
+  reloads saved data while it is open, and each file of a batch starts
+  with Flip signs unticked. Before, those edits and choices were thrown
+  away, and the next file of a batch kept the last file's Flip signs.
+- **Typing in an import's account cell reaches accounts past the first
+  match.** Before, typing stopped at the first account that matched.
+- **Changing a statement row's category keeps the home or car picked for
+  it** while the new category is of the same kind. Before, with two homes,
+  moving a row from one Home category to another cleared the home.
+
+**Monthly check-in**
+
+- **The balance and value boxes start empty,** with the last figure beside
+  the question. Before, a click put the cursor after the figure shown and
+  what you typed was joined to it: 12000 typed into a box showing 12000
+  saved $1,200,012,000.
+- **An emptied box is refused with "Enter a number".** Before, it saved a
+  $0 balance for the month.
+- **Every account the check-in counts has a card, so the month can be
+  closed.** An account with no balance for last month's close is asked
+  under "Enter last month's balances". Before, accounts with only a
+  balance, such as 401(k)s, IRAs, HSAs and brokerage accounts, were
+  counted on the Dashboard but never offered.
+- **The Dashboard's "Close" row counts only the loan payments still to
+  record.** Before, it counted every active loan, so recording payments
+  never lowered it. An account first entered after the month closed is no
+  longer counted for that month.
+
+**What-If and the calculators**
+
+- **Two changes to a What-If scenario made in quick succession are both
+  saved.** Before, leaving a box such as SWR by clicking another control
+  of the same scenario could lose what you had typed.
+- **A number box shows what you type until you leave it,** on the
+  calculators and the scenario bar above them, Historical Backtest and the
+  What-If levers. Before, the box rewrote the number after each key: 2.05
+  ended as 25, a lump sum of -20000 as 20000, a raise of 3.5 as 3.00, and
+  a Through year of 10 as 30.
+- **A saved rate shows as saved, and saving something beside it keeps
+  it.** Before, Settings → Advanced, the What-If SWR box, the
+  Contributions lever's allocation, Cash APY (this scenario) and Default
+  inflation (this scenario) showed a saved rate rounded, and a Save or
+  Apply wrote the rounded figure: 2.75% became 2.8%, 3.75% became 3.8%
+  after only a click in the SWR box and out, and 4.125% became 4.13%.
+- **A rate finer than its box's step is saved,** such as a 6.125% loan or
+  a 4.125% APY, and the arrows move a rate by 1. Before, the box refused
+  it.
+- **New York City and Yonkers tax is worked out after the New York
+  standard deduction,** on the Paycheck card and the Paycheck calculator,
+  Supplemental pay, Overtime, 401k withdrawal take-home, and What-If.
+  Before, Cairn taxed the whole wage, which overstated city tax.
+- **The Paycheck calculator opens with your saved city and its tax.**
+  Before, it opened without the city, left its tax out, and offered "Reset
+  to my data" on a form you had not touched.
+- **With nothing edited, the Paycheck calculator shows the Paycheck card's
+  figures,** each earner at their own 401(k) percentage and HSA dollars
+  only for those eligible. Before, it applied one blended, rounded
+  percentage to everyone and counted HSA dollars of a person who was not
+  eligible.
+- **What-If's 30-year figure in Today's $ is the same on the scenario
+  scoreboard, Compare scenarios and the chart.** Before, the scoreboard
+  and Compare scenarios took a full 30 years of inflation off a figure
+  that is a month short of 30 years.
+- **What-If's FI cards use the page's own inflation rate.** Before, when
+  the active scenario was hidden, they used another scenario's rate.
+- **What-If counts the cost of an account's holdings once** when the
+  account has no balance. Before, it multiplied that cost by the shares
+  again.
+
+**Investments and prices**
+
+- **A price refresh keeps the ticker edits and deletions you make while it
+  runs.** Before, for a fund or a ticker with no sector yet, it wrote back
+  what it had read, undoing them, and it asked every fund for a sector,
+  which funds do not have, at every refresh.
+- **A ticker added while Yahoo could not be reached gets its name and
+  class at a later refresh.** Before, it stayed Other until you classified
+  it by hand.
+- **A request to Yahoo gives up after 10 seconds without a connection or
+  30 seconds without a whole answer,** and a refresh started while another
+  runs joins it. Before, one request that got no answer kept "Refreshing…"
+  up and held back every later one.
+- **Targets show as saved:** 29, not 28.999999999999996, and a 57/29/14
+  mix totals 100 in green.
+- **A new holding typed in Investments → Manage → Holdings stays while you
+  pick another account or delete a holding from the list.** Before, either
+  threw away what you had typed.
+
+**Net Worth, loans, homes and vehicles**
+
+- **The Net Worth chart at 5Y and All shows each loan's balance as it was
+  on each day,** so its change since the end of last month agrees with the
+  Dashboard. Before, the last month-end point already had the latest
+  payment taken off.
+- **A car's loan balance and equity count every loan linked to it,** from
+  the loan's side or the car's. Before, a loan linked in the loan form,
+  the only place guided setup offers, was left out: a $24,000 car with an
+  $18,000 loan showed no loan and $24,000 of equity, where it now shows
+  $18,000 and $6,000.
+- **A loan keeps its linked home or car while you change its Type and
+  change it back.** Before, the link was dropped, and saving saved the
+  loan without it.
+- **A vehicle with no Year saves,** from Add vehicle, Edit details and
+  guided setup. Before, it was refused with "Must be at least 1900".
+
+**Setup**
+
+- **A saved city stays when you open Setup → Household and while you
+  retype the state.** Before, opening the form cleared the city, and the
+  next Save saved no city.
+- **Going back in guided setup shows your answers as you gave them:**
+  "It's more complicated / I'm not sure", an HSA "No", and a typed 0, and
+  pressing Next without changing anything changes nothing saved. Before,
+  these showed as unanswered or as No, and Next could drop a partner you
+  had entered.
+- **Picking another account in Add a holding, or another home or car in
+  the property and vehicle values, keeps what you typed.** Before, the
+  pick threw it away.
+- **Saving one person's employment keeps another person's unsaved
+  entries.** Before, the first Save closed the dialog and discarded them.
+
+**Dates**
+
+- **Days follow your own clock.** The Historical Backtest's "last run"
+  day, the date in an exported CSV's file name, the months left to a goal
+  and the months of contributions it counts, the Dashboard's
+  month-over-month figures, the month that Spending, the Dashboard,
+  Property and Vehicles count as the current one, a 529 beneficiary's
+  months to age 18, and the years offered in date and goal pickers now use
+  your local day. Before, they used the day in Greenwich, so in the
+  evening west of it, or early in the morning east of it, they could be a
+  day, a month or a year off.
+- **One row dated after today no longer stops a whole list from loading,**
+  among contributions, homes, cars, equity grants, people and dependents.
+  Such a row can come from a date entered in a time zone ahead of yours.
+
+**Data and backups**
+
+- **A restore is refused while another Cairn window or another program has
+  your data open,** with a message that ends "(your data is unchanged)".
+  Before, a restore could replace the file that window or program still
+  held.
+- **A restore that has to put your data back never overwrites a file, and
+  tries a failed put-back twice more.** Before, putting back could
+  overwrite a file another connection had just made while the message said
+  your data was unchanged, and a put-back blocked for a moment, for
+  example by a file scanner or search indexing, was reported at once as
+  failed.
+- **The next start removes the working files a crash in the middle of a
+  restore left,** before your data opens, where it is safe to; a file it
+  leaves is named by the next restore. Before, nothing removed them.
+- **A restore refused for a reason Cairn can check first says so without
+  reloading Cairn,** and a file left by an earlier restore that is in the
+  way is named. Before, each such refusal reloaded Cairn, and the file in
+  the way was not named.
+- **When Cairn cannot read your backups folder, the start-up screens and
+  Settings → Data say "Could not read your backups:" with the reason.**
+  Before, they said there were no backups.
+- **After an update that stopped partway, "Continue without a copy" names
+  the "Before update" copy the update started from.** Before, the screen
+  said no copy had been saved.
+- **An update held after you restored the "Before update" copy stays
+  held** even when one start cannot read your data's version. Before, that
+  one failed read let the next start run the update again.
+
+**Screens and keyboard**
+
+- **An amount typed into a box that shows 0 is saved as typed.** While
+  such a box has the cursor and nothing has been typed it is now drawn
+  empty, and it shows 0 again when you leave it. Before, a click to the
+  left of the 0 put what you typed in front of it: 360000 typed as a new
+  loan's Original amount was saved as 3,600,000. This covers the dollar
+  boxes and the right-aligned number boxes of loans, goals, holdings, the
+  household's rates and a transaction's amount.
+- **The Add dialogs in guided setup, the import preview and the statement
+  review keep what you entered.** A click outside no longer closes them,
+  and once something is entered Escape asks "Discard unsaved entries?",
+  where Stay keeps every value. The import preview and the statement
+  review ask before Escape skips rows you edited, and Escape in a cell
+  being edited cancels only that edit.
+- **Text is no longer cut off:** card titles and subtitles on Property and
+  Vehicles (a title once read "P."), the property and utilities headings,
+  "— No localities listed —" on the Paycheck calculator, and the Gross
+  minus spending note.
+- **Chart axes no longer repeat a label** for marks that differ, and a
+  signed amount in the positions tables keeps its sign on the number's
+  line.
+- **Screen readers:** the loading, setup, disclaimer, welcome and
+  not-found screens each hold their content in one main area; a name and
+  its mark or date, and a two-line chart label, read as separate words;
+  the donut charts hide behind an open dialog; the import preview reads an
+  amount after Flip signs; and a Monthly check-in balance box is described
+  by its question.
+- **Focus stays in the statement review while it saves** and returns to
+  the drop zone when it closes, whether or not anything was saved.
+- **The statement review draws its duplicate tag at full strength** and
+  shows a merchant name whole when there is room.
+- **The Monthly check-in's first header spans its cards** with Confirm all
+  on its title's line, and the Gas and Utilities categories buttons move
+  below their titles in a narrow window.
+
+### Changed
+
+- **A refund filed to a spending category comes off that category's
+  spending in the month it arrives,** on Spending, Budget, the Dashboard,
+  What-If and the Roadmap's emergency-fund target, and never takes a
+  category's month below $0. Credits that are uncategorized, Transfer or
+  Income, or awaiting reimbursement, change nothing. Before, refunds were
+  left out, so spending read high. No saved row changes.
+- **A goal grows at the rate of the accounts it links:** cash and savings
+  at their own APY (else the Settings cash APY, else 0%), every other
+  account at the Moderate growth scenario, and a mix blended by balance.
+  The card names the rate, for example "at your cash rate (0%)" or "at a
+  blended rate (4.59%)". Before, every goal grew at the Moderate rate, so
+  a goal held in cash could read On track when it was not. Goals with no
+  cash or savings account linked read as before. No saved row changes.
+- **A goal's recent pace counts a linked savings account that has no
+  contribution logged in the last 6 months by its balance changes,**
+  marked "from balance changes". Before, that account added $0 to the
+  pace.
+- **The statement review shows the charges and credits to be saved**
+  ("Charges … · Credits …"), so you can check them against the statement's
+  printed totals.
+
+### If you used an earlier version
+
+These faults saved wrong figures. Updating does not change what was saved;
+correct it as below.
+
+- **Amounts typed into a box that showed 0 (1.1.0 to 1.7.2; for a $0.00
+  transaction's amount, 1.0.0 to 1.7.2).** After a click to the left of
+  the 0, the 0 stayed after what you typed: 360000 typed as a new loan's
+  Original amount was saved as 3,600,000, and a rate of 7 as 70%. This hit
+  a loan's amounts, rate and extra payment, a goal's target, a holding's
+  shares, target and cost basis, the household's withdrawal, inflation and
+  growth rates, the same entries in guided setup, and any other dollar box
+  that showed 0. Open the item (Loans → Edit terms, Goals → Edit goal,
+  Investments → Manage → Holdings, Setup → Household, or Spending → Open
+  all transactions → Edit) and type the right figure. For a loan, retype
+  its Monthly payment too: Cairn keeps a saved loan's payment when you
+  change its amount.
+- **Holdings imported from a CSV with a cost per share (1.0.0 to 1.7.2).**
+  The per-share figure was saved as the whole position's cost. Import the
+  same file again, which updates the matching holdings with shares times
+  cost per share (it also writes the file's shares and targets, and a
+  blank target cell clears a saved target), or type the position's total
+  cost in its cost basis box in Investments → Manage → Holdings.
+- **Statement PDFs archived to the folder set in Settings → Statements
+  (1.0.0 to 1.7.2).** Each copy was written as an empty file of 0 bytes,
+  and after a restart no copy was written. Copy your original statement
+  PDFs into that folder yourself, replacing the empty files.
+- **Rows saved twice, or files left out, by an import (1.0.0 to 1.7.2).**
+  When several statement PDFs were reviewed together, a later PDF could
+  save the first PDF's rows again instead of its own; a second click on
+  Save saved a statement's rows twice; closing a review while its PDF was
+  being archived skipped the next PDF; and a CSV file skipped while it was
+  saving was saved anyway while the file after it was left out. In
+  Spending → Open all transactions, delete the rows saved twice, then
+  import again any statement or file whose rows are missing; rows already
+  saved are flagged as copies and left out.
+- **A charge listed twice on one statement (1.0.0 to 1.7.2).** Both lines
+  were left out. Import the statement again: the first line is now ticked,
+  and if the second was a real charge too, tick it.
+- **Card statement PDFs (1.0.0 to 1.7.2).** Some purchases were left out,
+  some money back was saved as spending, some merchant names carried page
+  text, and some purchases got the wrong year. Import the statement again
+  to add the purchases that were left out. Fix a wrong row with Edit in
+  Spending → Open all transactions, or delete it before importing again: a
+  row saved by an earlier version is recognised as a copy and is not
+  replaced.
+- **An employer match the same as a deferral (1.0.0 to 1.7.2).** A match
+  equal to a saved deferral, on the same day and account, was skipped.
+  Import the contributions file again in Investments → Manage →
+  Contributions; the match is now added and the other rows are flagged as
+  copies.
+- **CSV import previews (1.0.0 to 1.7.2).** Edits and choices made in a
+  preview were thrown away when Cairn reloaded saved data while it was
+  open, or, from 1.1.0, when you ticked Flip signs, so the file could be
+  saved without them. From 1.1.0, a file in a batch also kept the last
+  file's Flip signs, which reversed every amount when the files came from
+  different banks. Fix those rows with Edit in Spending → Open all
+  transactions, or delete them and import the file again. For a file of
+  anything else, correct the items where you edit them.
+- **Importing a CSV over saved items (1.0.0 to 1.7.2).** Fields the file
+  had no column for, or left out, were erased (see Fixed above). Enter
+  them again on the item: an account's answers in Investments → Manage →
+  Accounts → Edit, a home's or car's linked loan in its Edit details. An
+  equity grant imported again with a blank grant type was saved as RSU;
+  set Grant type again with Edit grant on Equity Grants.
+- **Dates that do not exist, such as February 30, in an import of
+  contributions, loans, homes, cars, equity grants or value history (1.0.0
+  to 1.7.2).** 1.7.3 refuses them in an import but does not change ones
+  already saved. Change each to a real date on the item. If the Loans page
+  says "Something didn't load right" because of a loan's First payment
+  date, choose Settings in the sidebar and, if the error stays on screen,
+  press Try again. In Settings, choose Getting started → Revisit setup,
+  then What you owe at the top. At "Do you have any loans", press Import
+  CSV, choose your loans file with the date corrected, and press Commit. A
+  loan with the same name takes every value in the file, so check that its
+  balance and payment in the file are current, and fill in every column: a
+  blank cell clears that value. Press "Manage on Loans page" to go back.
+- **The Monthly check-in (1.0.0 to 1.7.2).** An emptied box saved $0 for
+  the month, and a figure typed into a box that showed one was joined to
+  it. For an account, find the date in Investments → Manage → Accounts →
+  Balance history, then use Update balance with As of set to that date; it
+  replaces the figure. For a home or car, use Edit on the entry in Value
+  history on Property or Vehicles.
+- **The household's city (1.0.0 to 1.7.2).** Opening Setup → Household
+  cleared the city, as did retyping a letter of the state there or in
+  guided setup, and the next Save saved no city, so city income tax was
+  left out. Pick the city again in "City (only if it has local income
+  tax)" in Setup → Household, and Save.
+- **A partner entered with "It's more complicated / I'm not sure" in
+  guided setup (1.4.0 to 1.7.2).** Going back to that question and
+  pressing Next dropped the partner before Cairn added them. If your
+  partner is missing, add them in Setup → Persons → Add Person.
+- **Ticker edits and deletions during a price refresh (1.0.0 to 1.7.2).**
+  For a fund or a ticker with no sector yet, the refresh undid them. Make
+  them again in Investments → Manage → Tickers. A ticker added while Yahoo
+  could not be reached stayed Other; 1.7.3 classifies it at the next
+  refresh that Yahoo answers, unless you have classified it yourself.
+- **What-If scenarios (1.0.0 to 1.7.2).** A change could be lost when you
+  left a box by clicking another control, a number typed into a lever
+  could be saved as another number (a minus sign dropped, 3.5 as 3.00, a
+  Through year of 10 as 30), and a rate with more decimals than its box
+  showed was saved rounded. Open each lever of your scenarios on What-If
+  and set again any figure that is not what you meant.
+- **Rates in Settings → Advanced (1.0.0 to 1.7.2).** The rates were shown
+  rounded to one decimal, and any Save there wrote them back rounded. Type
+  each rate again and Save.
+- **A loan's linked home or car (1.0.0 to 1.7.2).** Changing the loan's
+  Type and changing it back dropped the link. Pick it again in Linked
+  property or Linked vehicle in Loans → Edit terms, and Save.
+
 ## [1.7.2] - 2026-09-26
 
 Restoring a copy of your data now puts back everything the copy holds.
