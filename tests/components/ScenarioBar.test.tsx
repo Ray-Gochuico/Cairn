@@ -270,6 +270,11 @@ describe('ScenarioBar — editable salary + Send to What-If (Wave 18 D14)', () =
     await user.clear(salary);
     await user.type(salary, '150000');
     await screen.findByRole('button', { name: 'Reset Salary to your data' });
+    // The button appears on the first commit, which on a slow runner is the 0
+    // that clearing the box commits; wait for the typed figure's own commit.
+    await waitFor(() =>
+      expect(JSON.parse(sessionStorage.getItem('calc-scenario:salaries') ?? 'null')).toEqual({ '1': 150000 }),
+    );
     expect(screen.getByTestId('scenario-edited-count')).toHaveTextContent('Edited (1)');
     expect(JSON.parse(sessionStorage.getItem('calc-scenario:salaries')!)).toEqual({ '1': 150000 });
     // Constraint 5: the persons store is NEVER written.

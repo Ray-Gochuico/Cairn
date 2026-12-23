@@ -88,7 +88,7 @@ describe('release.yml — the test gate (v1.7.1 U3)', () => {
 
   it('the job slicer is real: it ends at the next job whatever its name (build-macos-arm64 has digits)', () => {
     const job = testGateJob(YML);
-    expect(job).toContain('        run: npm test -- --run --testTimeout=30000 --hookTimeout=30000\n');
+    expect(job).toContain('        run: npm test -- --run --testTimeout=30000 --hookTimeout=30000 --retry=2\n');
     expect(job).not.toContain('needs: test-gate');
     expect(testGateJob('jobs:\n  lint:\n    x\n')).toBe('');
   });
