@@ -115,14 +115,14 @@ export default function WhatIf() {
   const loadProperties     = usePropertiesStore((s) => s.load);
   const loadVehicles       = useVehiclesStore((s) => s.load);
   const loadAssetSnapshots = useAssetValueSnapshotsStore((s) => s.load);
-  // W3: three added page-owned loads. useRoadmap() composes 9 stores and this
-  // page already loaded six of them; these are the missing three (constraint
-  // 8 — hydration is PAGE-owned and joined into the LATCHED gate below, never
-  // fired from a descendant).
+  // W3: three added page-owned loads. useRoadmap() composes 10 stores; this
+  // page loaded six, dependents loads below, and these are the missing three
+  // (constraint 8 — hydration is PAGE-owned and joined into the LATCHED gate
+  // below, never fired from a descendant).
   const loadContributions  = useContributionsStore((s) => s.load);
   const loadCategories     = useCategoriesStore((s) => s.load);
   const loadRoadmapOverrides = useRoadmapOverridesStore((s) => s.load);
-  // R4 (D-R4-9): useInterview() = useRoadmap()'s 9 stores + 9. This page
+  // R4 (D-R4-9): useInterview() = useRoadmap()'s 10 stores + 8. This page
   // already loads and gates 13; the four missing interview slices — tickers,
   // dependents, housing payments, interview answers — plus settings (read
   // today without a page-owned load) join the same latched gate. Measured

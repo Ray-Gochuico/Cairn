@@ -1,12 +1,14 @@
 import type { NodeResult, RoadmapContext } from '@/types/roadmap';
 import { AccountType, ContributionSource } from '@/types/enums';
+import { CONTRIBUTION_LIMITS_2026 } from '@/lib/contribution-limits';
+import { aggregateHouseholdPretax } from '@/lib/calculators/supplemental-wage';
 import { TAX_YEAR_2026 } from '../taxYear2026';
 
 /**
  * Section 4 — IRA branch.
  *
- * Computes MAGI from total household salary minus YTD pre-tax 401(k)
- * contributions and routes the user to one of three actions based on
+ * Computes MAGI from the household's full-year pay minus pre-tax elections
+ * and routes the user to one of three actions based on
  * filing status and MAGI band:
  *
  *   Single  > $153k  /  MFJ > $242k       → backdoor Roth IRA
@@ -72,21 +74,44 @@ function isMagiReducingContribution(
   contribution: { accountId: number; source: string },
   accounts: { id?: number; type: string }[],
 ): boolean {
-  if (contribution.source === ContributionSource.EMPLOYER_MATCH) return false;
+  if (contribution.source === ContributionSource.EMPLOYER_MATCH || contribution.source === ContributionSource.ROLLOVER) return false;
   const account = accounts.find((a) => a.id === contribution.accountId);
   if (!account) return false;
   return account.type === AccountType.ACCOUNT_401K;
 }
 
 export function computeMagi(ctx: RoadmapContext): number {
-  const salary = ctx.persons.reduce((s, p) => s + (p.annualSalaryPretax ?? 0), 0);
-  const year = ctx.today.getFullYear();
-  const yearPrefix = `${year}-`;
-  const ytdPretax = ctx.contributions
-    .filter((c) => c.date.startsWith(yearPrefix))
-    .filter((c) => isMagiReducingContribution(c, ctx.accounts))
-    .reduce((s, c) => s + c.amount, 0);
-  return Math.max(0, salary - ytdPretax);
+  const opts = {
+    filingStatus: ctx.household.filingStatus,
+    personCount: ctx.persons.length,
+    dependentCount: ctx.dependents?.length ?? 0,
+  };
+  const { totalSalary, pretax } = aggregateHouseholdPretax(ctx.persons, opts);
+  const yearPrefix = `${ctx.today.getFullYear()}-`;
+  const recorded = new Map<number | undefined, number>();
+  for (const c of ctx.contributions) {
+    if (!c.date.startsWith(yearPrefix) || !isMagiReducingContribution(c, ctx.accounts)) continue;
+    const ownerId = ctx.accounts.find((a) => a.id === c.accountId)?.ownerPersonId;
+    const person =
+      ctx.persons.find((p) => p.id === c.personId) ??
+      ctx.persons.find((p) => p.id === ownerId) ??
+      ctx.persons[0];
+    recorded.set(person?.id, (recorded.get(person?.id) ?? 0) + c.amount);
+  }
+  const pretax401k = ctx.persons.reduce(
+    (s, p) =>
+      s +
+      Math.max(
+        aggregateHouseholdPretax([p], opts).pretax.pretax401k,
+        Math.min(recorded.get(p.id) ?? 0, CONTRIBUTION_LIMITS_2026.EMPLOYEE_401K),
+      ),
+    0,
+  );
+  const supplemental = ctx.persons.reduce((s, p) => s + (p.expectedBonus ?? 0) + (p.expectedCommission ?? 0), 0);
+  return Math.max(
+    0,
+    totalSalary + supplemental - pretax401k - pretax.pretaxHealth - pretax.pretaxDcfsa - pretax.pretaxHsa,
+  );
 }
 
 function formatUSD(n: number): string {

@@ -155,7 +155,7 @@ export default function Roadmap() {
   ]);
 
   // W10 M28: the engine (evaluate) renders authoritative-looking evidence
-  // strings from whatever the 9 input stores currently hold. Deciding
+  // strings from whatever the 10 input stores currently hold. Deciding
   // before they settle = wrong "$0" evidence + wrongly-latched sections.
   // Gate the whole page (skeleton/error) until every input store settles.
   const loadGate = useLoadGate(

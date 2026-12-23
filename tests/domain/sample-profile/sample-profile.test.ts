@@ -1268,20 +1268,20 @@ describe('R2 tax anchors — the MFJ seed through the production W-2 engine and 
     expect(formatCurrency(r.stateTax / 12)).toBe('$1,610');
   });
 
-  it('IRA band on the seed: MAGI $325,000 sits above the MFJ Roth phase-out start ($242,000) — every node states the MFJ band', async () => {
-    // The seed writes no contributions rows, so MAGI = salary (computeMagi).
+  it('IRA band on the seed: MAGI $295,400 sits above the MFJ Roth phase-out start ($242,000) — every node states the MFJ band', async () => {
+    // The seed writes no contributions rows, so MAGI = salary − elections.
     const contributions = await db.select<{ n: number }>('SELECT COUNT(*) AS n FROM contributions');
     expect(contributions[0].n).toBe(0);
     const ctx = await seededCtx(db, '2026-07-08');
     expect(evaluateIraBand(ctx).evidence).toBe(
-      'MAGI $325,000 is above the Roth phase-out start ($242,000). Backdoor Roth applies.',
+      'MAGI $295,400 is above the Roth phase-out start ($242,000). Backdoor Roth applies.',
     );
     expect(evaluateBackdoorRoth(ctx)).toMatchObject({
       status: 'active',
-      evidence: 'MAGI $325,000 ≥ $242,000 (Roth phase-out start) — direct Roth contribution restricted. Be aware of the IRS pro-rata rule on any pre-tax IRA balance.',
+      evidence: 'MAGI $295,400 ≥ $242,000 (Roth phase-out start) — direct Roth contribution restricted. Be aware of the IRS pro-rata rule on any pre-tax IRA balance.',
     });
-    expect(evaluateRothIra(ctx).evidence).toBe('MAGI $325,000 above $242,000 — backdoor Roth path instead.');
-    expect(evaluateTraditionalIra(ctx).evidence).toBe('MAGI $325,000 above $129,000 — Roth or backdoor path applies instead.');
+    expect(evaluateRothIra(ctx).evidence).toBe('MAGI $295,400 above $242,000 — backdoor Roth path instead.');
+    expect(evaluateTraditionalIra(ctx).evidence).toBe('MAGI $295,400 above $129,000 — Roth or backdoor path applies instead.');
   });
 });
 
