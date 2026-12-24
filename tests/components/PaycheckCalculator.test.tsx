@@ -76,6 +76,12 @@ function primeStores(opts?: { state?: string; salary?: number }) {
   });
 }
 
+function expectTheFullWidthPageFrame(el: Element | null) {
+  const classes = (el?.getAttribute('class') ?? '').split(/\s+/);
+  expect(classes).toEqual(expect.arrayContaining(['mx-auto', 'w-full', 'px-6', 'py-6']));
+  expect(classes.filter((c) => c.startsWith('max-w-'))).toEqual([]);
+}
+
 describe('PaycheckCalculator', () => {
   beforeEach(() => { resetStores(); });
 
@@ -90,6 +96,14 @@ describe('PaycheckCalculator', () => {
       'href',
       '/calculators?view=p2#paycheck',
     );
+  });
+
+  it('the page sits in the full-width page frame (C112)', async () => {
+    primeStores();
+    const { container } = render(<MemoryRouter><PaycheckCalculator /></MemoryRouter>);
+    await screen.findByTestId('paycheck-calc-takehome');
+    expect(container.firstElementChild).toContainElement(screen.getByRole('link', { name: /Back to calculators/ }));
+    expectTheFullWidthPageFrame(container.firstElementChild);
   });
 
   it('renders a seeded take-home for $100k CA SINGLE', async () => {

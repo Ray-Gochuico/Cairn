@@ -21,6 +21,7 @@ import { InlineLink } from '@/components/calculators/InlineLink';
 import { writeLastBacktestRun } from '@/lib/backtest/last-run';
 import { useCalcScope, useCalcScopeUrlSync } from '@/lib/calculators/use-calc-scope';
 import PageLoadingSpinner from '@/components/layout/PageLoadingSpinner';
+import { PageContainer } from '@/components/layout/PageContainer';
 
 /**
  * Wave 18 C9 — the today's-dollars promotion is a COMPONENT chip (rendered
@@ -207,7 +208,7 @@ export default function Backtest() {
     : '';
 
   return (
-    <div className="space-y-4 min-w-0" data-testid="backtest-page">
+    <PageContainer width="full" className="space-y-4 min-w-0" data-testid="backtest-page">
       {/* BT-15 — pre-mounted sr-only announcer (empty until a run completes). */}
       <div role="status" aria-live="polite" className="sr-only" data-testid="backtest-announcer">
         {announcement}
@@ -350,6 +351,6 @@ export default function Backtest() {
       )}
 
       <BacktestDisclosureCallout />
-    </div>
+    </PageContainer>
   );
 }

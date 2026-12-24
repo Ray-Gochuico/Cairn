@@ -103,6 +103,12 @@ function mkSnap(id: number, totalValue: number) {
   } as never;
 }
 
+function expectTheFullWidthPageFrame(el: Element | null) {
+  const classes = (el?.getAttribute('class') ?? '').split(/\s+/);
+  expect(classes).toEqual(expect.arrayContaining(['mx-auto', 'w-full', 'px-6', 'py-6']));
+  expect(classes.filter((c) => c.startsWith('max-w-'))).toEqual([]);
+}
+
 describe('Backtest page', () => {
   // W16: the page seeds from the shared scenario (accounts + snapshots stores
   // + sessionStorage) — reset that state between tests. Noop loads so the
@@ -113,6 +119,11 @@ describe('Backtest page', () => {
     const noop = async () => {};
     useAccountsStore.setState({ accounts: [], isLoading: false, error: null, load: noop } as never);
     useSnapshotsStore.setState({ snapshots: [], isLoading: false, error: null, load: noop } as never);
+  });
+
+  it('the page sits in the full-width page frame and keeps its test id (C112)', () => {
+    renderPage();
+    expectTheFullWidthPageFrame(screen.getByTestId('backtest-page'));
   });
 
   it('W16: seeds portfolio + spending from the shared scenario and discloses it', () => {

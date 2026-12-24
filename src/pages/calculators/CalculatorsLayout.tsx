@@ -13,6 +13,7 @@ import { useHouseholdStore } from '@/stores/household-store';
 import { useLoadGate } from '@/lib/use-load-gate';
 import { scrollIntoViewWhenSettled } from '@/lib/scroll-into-view-settled';
 import { StoreErrorBanner } from '@/components/layout/StoreErrorBanner';
+import { PageContainer } from '@/components/layout/PageContainer';
 import { getCurrentTaxYear } from '@/lib/current-tax-year';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
@@ -108,7 +109,7 @@ function CalculatorsSkeleton() {
   // app's lazy-route loading affordance — a non-jumpy neutral block, NOT the
   // 12 cards in a wrong (all-visible) state.
   return (
-    <div className="space-y-4 min-w-0" data-testid="calculators-skeleton" aria-busy="true">
+    <PageContainer width="full" className="space-y-4 min-w-0" data-testid="calculators-skeleton" aria-busy="true">
       <div className="h-8 w-48 rounded-md bg-muted motion-safe:animate-pulse" />
       <div className="h-4 w-full max-w-2xl rounded bg-muted motion-safe:animate-pulse" />
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 min-w-0">
@@ -116,7 +117,7 @@ function CalculatorsSkeleton() {
           <div key={i} className="h-32 rounded-md border bg-muted/40 motion-safe:animate-pulse" />
         ))}
       </div>
-    </div>
+    </PageContainer>
   );
 }
 
@@ -401,7 +402,7 @@ export default function CalculatorsLayout() {
   }
 
   return (
-    <div className="space-y-4 min-w-0">
+    <PageContainer width="full" className="space-y-4 min-w-0">
       <h1 className="text-2xl font-semibold">Calculators</h1>
       <StoreErrorBanner errors={gate.errors} onRetry={gate.retry} />
       <p className="text-sm text-muted-foreground">
@@ -477,6 +478,6 @@ export default function CalculatorsLayout() {
           );
         })}
       </CalculatorShellProvider>
-    </div>
+    </PageContainer>
   );
 }
