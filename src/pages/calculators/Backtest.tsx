@@ -123,12 +123,8 @@ export default function Backtest() {
   const [runError, setRunError] = useState<string | null>(null);
   const [isRunning, setIsRunning] = useState(false);
 
-  // A-7(2) (v1.7.1): wait for the household before deciding the gate. On a
-  // cold deep link AppDisclaimerGate renders its children while the household
-  // is still null (its first-run branch), before the acceptances projection
-  // has hydrated, so the gate above reads an empty map and this page mounted
-  // the page-blocking modal with no box, then grew the box when a prior row
-  // landed. Once the household is set, AppDisclaimerGate has already held its
+  // A-7(2) (v1.7.1): wait for the household before deciding the gate.
+  // Once the household is set, AppDisclaimerGate has already held its
   // children until the projection's first resolution, so the decision below
   // is the hydrated one. The household never returns to null after it loads;
   // a transient acceptances re-load does not hide the page (the boot-loop

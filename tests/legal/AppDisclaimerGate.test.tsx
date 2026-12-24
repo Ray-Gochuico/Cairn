@@ -11,8 +11,7 @@ import { setDatabase } from '@/db/db';
 import { makeHousehold } from '../factories';
 import { DISCLOSURE_VERSIONS } from '../helpers/disclosure-versions';
 
-// Minimal non-null household — the gate's `if (!household) return children`
-// guard needs a household, but disclosure acceptance is read from the
+// Minimal non-null household — disclosure acceptance is read from the
 // acceptances store (single source of truth, MF-1), NOT a household column
 // (those were dropped in 0043).
 

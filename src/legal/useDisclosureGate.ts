@@ -19,8 +19,7 @@ export type GateResult =
  * read is id-keyed, so the hook is N-way with no per-id branch. If the
  * projection has no row for this id (genuine first-run OR a not-yet-
  * loaded store), returns `needs-acceptance` — caller decides whether to
- * gate UI on that or wait (AppDisclaimerGate short-circuits when the
- * household is null because the wizard owns first-run).
+ * gate UI on that or wait.
  */
 export function useDisclosureGate(id: DisclosureId): GateResult {
   const acceptedVersion = useAcceptancesStore((s) => s.acceptedVersions[id] ?? null);

@@ -1,8 +1,7 @@
 /**
  * A-7(2) (v1.7.1): a cold deep link to /calculators/backtest must not decide
  * the backtest gate before the household (and so the acceptances projection)
- * has loaded. AppDisclaimerGate renders its children while the household is
- * null, so the page used to mount the page-blocking DisclosureModal against an
+ * has loaded. The page used to mount the page-blocking DisclosureModal against an
  * EMPTY acceptances map (no box), then grow the what-changed box when a prior
  * row landed: a no-box → box flash. REAL household + acceptances stores and the
  * REAL gate here (the sibling Backtest tests mock all three). Separate file
