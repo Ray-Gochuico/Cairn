@@ -45,6 +45,7 @@ export interface StackedAreaChartCardProps {
   series: StackedAreaSeries[];
   yFormatter?: (value: number) => string;
   xTickFormatter?: (value: unknown) => string;
+  xTicks?: string[];
   emptyMessage?: string;
 }
 
@@ -63,6 +64,7 @@ function StackedAreaChartCard({
   series,
   yFormatter,
   xTickFormatter,
+  xTicks,
   emptyMessage,
 }: StackedAreaChartCardProps) {
   const hasAnyValue =
@@ -103,6 +105,9 @@ function StackedAreaChartCard({
               tickLine={false}
               axisLine={false}
               {...(xTickFormatter !== undefined ? { tickFormatter: xTickFormatter } : {})}
+              {...(xTicks !== undefined
+                ? { ticks: xTicks, interval: 'equidistantPreserveStart' as const, minTickGap: 12 }
+                : {})}
             />
             <YAxis
               stroke={AXIS_STROKE}

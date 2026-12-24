@@ -616,6 +616,11 @@ export default function Loans() {
     [projections, todayIso],
   );
 
+  const debtYearTicks = useMemo(
+    () => (debtRows.length > 36 ? debtRows.map((r) => r.month).filter((m) => m.endsWith('-01')) : undefined),
+    [debtRows],
+  );
+
   const debtChartSeries = useMemo<StackedAreaSeries[]>(
     () =>
       debtTypes.map((t, i) => ({
@@ -856,6 +861,7 @@ export default function Loans() {
           series={debtChartSeries}
           yFormatter={formatDebtTick}
           xTickFormatter={debtRows.length > 36 ? formatDebtYearTick : formatDebtMonthTick}
+          xTicks={debtYearTicks}
         />
       ) : null}
       {renderDrawer()}
