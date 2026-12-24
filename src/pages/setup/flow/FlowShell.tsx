@@ -36,6 +36,7 @@ import { useTransactionsStore } from '@/stores/transactions-store';
 import { useGoalsStore } from '@/stores/goals-store';
 import { useHouseholdStore } from '@/stores/household-store';
 import { useTaxRulesStore } from '@/stores/tax-rules-store';
+import { useCategoriesStore } from '@/stores/categories-store';
 
 interface Props {
   /** Entry origin for a record minted on THIS mount (Wave A item 3, D-WA6);
@@ -73,6 +74,7 @@ export default function FlowShell({ originIfNew, onSwitchView }: Props) {
     void useGoalsStore.getState().load();
     void useHouseholdStore.getState().load();
     void useTaxRulesStore.getState().loadYear(CITY_TAX_YEAR);
+    void useCategoriesStore.getState().load();
   }, []);
   const gate = useLoadGate(
     [
@@ -84,7 +86,7 @@ export default function FlowShell({ originIfNew, onSwitchView }: Props) {
       useSnapshotsStore((s) => s.isLoading), useAssetValueSnapshotsStore((s) => s.isLoading),
       useContributionsStore((s) => s.isLoading), useTransactionsStore((s) => s.isLoading),
       useGoalsStore((s) => s.isLoading), useHouseholdStore((s) => s.isLoading),
-      useTaxRulesStore((s) => s.isLoading),
+      useTaxRulesStore((s) => s.isLoading), useCategoriesStore((s) => s.isLoading),
     ],
     [
       usePersonsStore((s) => s.error), useDependentsStore((s) => s.error),
@@ -95,7 +97,7 @@ export default function FlowShell({ originIfNew, onSwitchView }: Props) {
       useSnapshotsStore((s) => s.error), useAssetValueSnapshotsStore((s) => s.error),
       useContributionsStore((s) => s.error), useTransactionsStore((s) => s.error),
       useGoalsStore((s) => s.error), useHouseholdStore((s) => s.error),
-      useTaxRulesStore((s) => s.error),
+      useTaxRulesStore((s) => s.error), useCategoriesStore((s) => s.error),
     ],
     loadAll,
   );
