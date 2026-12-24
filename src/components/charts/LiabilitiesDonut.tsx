@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useMemo } from 'react';
 import DonutChartCard, { type DonutSlice } from './DonutChartCard';
 import { DonutEntityPicker, useDonutSelected, type DonutEntityPickerItem } from './DonutEntityPicker';
 import { useLoansStore } from '@/stores/loans-store';
@@ -31,11 +31,6 @@ export default function LiabilitiesDonut() {
   const { filter, isFiltered, personName, persons } = useViewScope();
   const title = 'Liabilities';
   const loans = useLoansStore((s) => s.loans);
-  const loadLoans = useLoansStore((s) => s.load);
-
-  useEffect(() => {
-    loadLoans();
-  }, [loadLoans]);
 
   const visibleLoans = useMemo(
     () => filterByObligorPersonId(loans, filter, persons),

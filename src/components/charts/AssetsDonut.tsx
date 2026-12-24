@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useMemo } from 'react';
 import DonutChartCard, { type DonutSlice } from './DonutChartCard';
 import { DonutEntityPicker, useDonutSelected, type DonutEntityPickerItem } from './DonutEntityPicker';
 import { useAccountsStore } from '@/stores/accounts-store';
@@ -45,31 +45,12 @@ export default function AssetsDonut() {
   const { filter, isFiltered, personName, persons } = useViewScope();
   const title = 'Assets';
   const accounts = useAccountsStore((s) => s.accounts);
-  const loadAccounts = useAccountsStore((s) => s.load);
   const snapshots = useSnapshotsStore((s) => s.snapshots);
-  const loadSnapshots = useSnapshotsStore((s) => s.load);
   const properties = usePropertiesStore((s) => s.properties);
-  const loadProperties = usePropertiesStore((s) => s.load);
   const vehicles = useVehiclesStore((s) => s.vehicles);
-  const loadVehicles = useVehiclesStore((s) => s.load);
   const assetValueSnapshots = useAssetValueSnapshotsStore(
     (s) => s.assetValueSnapshots,
   );
-  const loadAssetValueSnapshots = useAssetValueSnapshotsStore((s) => s.load);
-
-  useEffect(() => {
-    loadAccounts();
-    loadSnapshots();
-    loadProperties();
-    loadVehicles();
-    loadAssetValueSnapshots();
-  }, [
-    loadAccounts,
-    loadSnapshots,
-    loadProperties,
-    loadVehicles,
-    loadAssetValueSnapshots,
-  ]);
 
   // Wave A D4: the slice universe honors the ?view person filter.
   const visibleAccounts = useMemo(

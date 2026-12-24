@@ -484,35 +484,13 @@ export default function AssetValueChart({ surface }: AssetValueChartProps) {
 
   // ----- Stores (no loading gate — render whatever is there) -----
   const accounts = useAccountsStore((s) => s.accounts);
-  const loadAccounts = useAccountsStore((s) => s.load);
   const snapshots = useSnapshotsStore((s) => s.snapshots);
-  const loadSnapshots = useSnapshotsStore((s) => s.load);
   const properties = usePropertiesStore((s) => s.properties);
-  const loadProperties = usePropertiesStore((s) => s.load);
   const vehicles = useVehiclesStore((s) => s.vehicles);
-  const loadVehicles = useVehiclesStore((s) => s.load);
   const loans = useLoansStore((s) => s.loans);
-  const loadLoans = useLoansStore((s) => s.load);
   const assetValueSnapshots = useAssetValueSnapshotsStore(
     (s) => s.assetValueSnapshots,
   );
-  const loadAssetValueSnapshots = useAssetValueSnapshotsStore((s) => s.load);
-
-  useEffect(() => {
-    loadAccounts();
-    loadSnapshots();
-    loadProperties();
-    loadVehicles();
-    loadLoans();
-    loadAssetValueSnapshots();
-  }, [
-    loadAccounts,
-    loadSnapshots,
-    loadProperties,
-    loadVehicles,
-    loadLoans,
-    loadAssetValueSnapshots,
-  ]);
 
   const { filter, persons } = useViewFilter();
 
