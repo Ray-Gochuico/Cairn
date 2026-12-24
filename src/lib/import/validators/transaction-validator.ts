@@ -122,6 +122,8 @@ export function validateTransactionRow(
     const amt = parseImportAmount(reimbAmtRaw);
     if (amt == null) {
       errors.push({ field: 'reimbursed_amount', message: `Unparseable amount "${reimbAmtRaw}"` });
+    } else if (amt < 0) {
+      errors.push({ field: 'reimbursed_amount', message: 'Must be a non-negative number.' });
     } else {
       resolved.reimbursedAmount = amt;
     }

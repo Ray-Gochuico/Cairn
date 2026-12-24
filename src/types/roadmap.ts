@@ -8,6 +8,7 @@ import type {
   AccountSnapshot,
   Transaction,
   Category,
+  Dependent,
 } from './schema';
 
 /**
@@ -94,6 +95,7 @@ export interface RoadmapContext {
    * transactions still count as spending in that degraded case).
    */
   categories?: Category[];
+  dependents?: Dependent[];
   overrides: Map<NodeId, RoadmapNodeOverride>;
   thresholds: { low: number; high: number };
   taxYear: 2026;

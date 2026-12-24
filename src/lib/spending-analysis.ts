@@ -52,7 +52,7 @@ export function isRealSpending(
  */
 export function effectiveSpendingAmount(txn: Transaction): number {
   if (txn.reimbursable && txn.reimbursedAt != null) {
-    return Math.max(0, txn.amount - (txn.reimbursedAmount ?? 0));
+    return Math.max(0, txn.amount - Math.max(0, txn.reimbursedAmount ?? 0));
   }
   return txn.amount;
 }

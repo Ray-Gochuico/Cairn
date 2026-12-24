@@ -105,7 +105,7 @@ export const TransactionPreviewRow = memo(function TransactionPreviewRow({
       <td className="px-3 py-2">
         <ReimbursableCell
           value={row.raw.reimbursable ?? ''}
-          error={err('reimbursable') ?? err('reimbursed_at')}
+          error={err('reimbursable') ?? err('reimbursed_at') ?? err('reimbursed_amount')}
           onChange={(v) => onEdit(row.rowId, { reimbursable: v })}
         />
       </td>

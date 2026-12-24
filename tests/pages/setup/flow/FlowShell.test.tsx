@@ -43,6 +43,7 @@ import { useTransactionsStore } from '@/stores/transactions-store';
 import { useGoalsStore } from '@/stores/goals-store';
 import { useHouseholdStore } from '@/stores/household-store';
 import { useTaxRulesStore } from '@/stores/tax-rules-store';
+import { useCategoriesStore } from '@/stores/categories-store';
 import { makeHousehold, makeLoan } from '../../../factories';
 
 const householdUpdate = vi.fn(async () => {});
@@ -67,6 +68,7 @@ function primeStores() {
   useContributionsStore.setState({ contributions: [], ...base } as never);
   useTransactionsStore.setState({ transactions: [], ...base } as never);
   useGoalsStore.setState({ goals: [], ...base } as never);
+  useCategoriesStore.setState({ categories: [], ...base } as never);
   useHouseholdStore.setState({
     household: makeHousehold(), update: householdUpdate, ...base,
   } as never);

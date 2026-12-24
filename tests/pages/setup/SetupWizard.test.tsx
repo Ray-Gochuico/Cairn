@@ -38,6 +38,7 @@ import { useAssetValueSnapshotsStore } from '@/stores/asset-value-snapshots-stor
 import { useContributionsStore } from '@/stores/contributions-store';
 import { useTransactionsStore } from '@/stores/transactions-store';
 import { useGoalsStore } from '@/stores/goals-store';
+import { useCategoriesStore } from '@/stores/categories-store';
 import type { Household } from '@/types/schema';
 import { DISCLOSURES } from '@/legal/disclosures';
 import SetupWizard from '@/pages/setup/SetupWizard';
@@ -97,7 +98,7 @@ function resetStores(opts: {
     error: null,
     loadYear: async () => {},
   } as any);
-  // The worded FlowShell hydrates ALL 17 stores behind its latched gate —
+  // The worded FlowShell hydrates ALL 18 stores behind its latched gate —
   // prime the rest to settled-empty-noop so no real load hits jsdom.
   const base = { isLoading: false, error: null, load: async () => {} };
   useAccountsStore.setState({ accounts: [], ...base } as any);
@@ -113,6 +114,7 @@ function resetStores(opts: {
   useContributionsStore.setState({ contributions: [], ...base } as any);
   useTransactionsStore.setState({ transactions: [], ...base } as any);
   useGoalsStore.setState({ goals: [], ...base } as any);
+  useCategoriesStore.setState({ categories: [], ...base } as any);
 }
 
 function SearchProbe() {

@@ -16,7 +16,16 @@ import { formatCurrency, formatPercent } from '@/lib/format';
 import { TermTooltip } from '@/components/ui/glossary-tooltip';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { InlineLink } from '@/components/calculators/InlineLink';
-import { currentAge } from '@/lib/dates';
+import { currentAge, localTodayISO } from '@/lib/dates';
+
+function startingAge(dob: string): number {
+  const age = currentAge(dob);
+  if (age !== 59) return age;
+  const [y, m, d] = dob.split('-').map(Number);
+  const half = new Date(Date.UTC(y + 59, m + 5, 1));
+  half.setUTCDate(Math.min(d, new Date(Date.UTC(half.getUTCFullYear(), half.getUTCMonth() + 1, 0)).getUTCDate()));
+  return localTodayISO() >= half.toISOString().slice(0, 10) ? 59.5 : age;
+}
 
 interface Retirement401kWithdrawalCardProps {
   cardId?: string;
@@ -56,11 +65,11 @@ export function Retirement401kWithdrawalCard({
   const earner = persons.find((p) => p.id === earnerId) ?? persons[0] ?? null;
   const defaults = useMemo(() => {
     const defaultW2 = earner?.annualSalaryPretax ?? 0;
-    // currentAge (B3): the same whole-years rule the removed local helper
-    // applied, on the LOCAL calendar day (v1.7.0 R4 review) — it had read the
-    // UTC day, a day off around a birthday.
+    // Whole years on the LOCAL calendar day (v1.7.0 R4 review; the removed
+    // helper read the UTC day, a day off around a birthday), or 59.5 from the
+    // half birthday until 60.
     const defaultAge = earner?.dateOfBirth
-      ? currentAge(earner.dateOfBirth)
+      ? startingAge(earner.dateOfBirth)
       : 67;
     return {
       withdrawalAmount: 0,

@@ -50,7 +50,7 @@ import { useHouseholdStore } from '@/stores/household-store';
 import { useCategoriesStore } from '@/stores/categories-store';
 import { makePerson } from '../../factories';
 
-/** Wave C (C1): SectionLayout now hydrates all 15 entity stores behind a
+/** Wave C (C1): SectionLayout now hydrates all 16 entity stores behind a
  *  latched useLoadGate — prime each with settled, empty, noop-load state so
  *  every test starts from "loaded and empty" (and no real load hits jsdom). */
 function primeStores() {

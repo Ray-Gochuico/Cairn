@@ -7,6 +7,7 @@ import { useContributionsStore } from '@/stores/contributions-store';
 import { useSnapshotsStore } from '@/stores/snapshots-store';
 import { useTransactionsStore } from '@/stores/transactions-store';
 import { useCategoriesStore } from '@/stores/categories-store';
+import { useDependentsStore } from '@/stores/dependents-store';
 import { useRoadmapOverridesStore } from '@/stores/roadmap-overrides-store';
 import type { RoadmapContext } from '@/types/roadmap';
 import { getInterestThresholds } from './thresholds';
@@ -32,6 +33,7 @@ export function useRoadmap(): RoadmapContext | null {
   const snapshots = useSnapshotsStore((s) => s.snapshots);
   const transactions = useTransactionsStore((s) => s.transactions);
   const categories = useCategoriesStore((s) => s.categories);
+  const dependents = useDependentsStore((s) => s.dependents);
   const overrides = useRoadmapOverridesStore((s) => s.overridesByNodeId);
   const todayISO = useLocalToday();
 
@@ -46,10 +48,11 @@ export function useRoadmap(): RoadmapContext | null {
       snapshots,
       transactions,
       categories,
+      dependents,
       overrides,
       thresholds: getInterestThresholds(household),
       taxYear: 2026 as const,
       today: dateFromLocalISO(todayISO),
     };
-  }, [household, persons, accounts, loans, contributions, snapshots, transactions, categories, overrides, todayISO]);
+  }, [household, persons, accounts, loans, contributions, snapshots, transactions, categories, dependents, overrides, todayISO]);
 }

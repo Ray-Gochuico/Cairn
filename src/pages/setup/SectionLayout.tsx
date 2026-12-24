@@ -34,6 +34,7 @@ import { useAssetValueSnapshotsStore } from '@/stores/asset-value-snapshots-stor
 import { useContributionsStore } from '@/stores/contributions-store';
 import { useTransactionsStore } from '@/stores/transactions-store';
 import { useGoalsStore } from '@/stores/goals-store';
+import { useCategoriesStore } from '@/stores/categories-store';
 
 // Derivation inputs at state-init time come from the progress record alone
 // (stores may not be hydrated yet); interaction-time write sites and the live
@@ -208,6 +209,7 @@ export default function SectionLayout({ initialSection, originIfNew, onSwitchVie
     void useContributionsStore.getState().load();
     void useTransactionsStore.getState().load();
     void useGoalsStore.getState().load();
+    void useCategoriesStore.getState().load();
   }, []);
   const gate = useLoadGate(
     [
@@ -218,7 +220,7 @@ export default function SectionLayout({ initialSection, originIfNew, onSwitchVie
       useEquityGrantsStore((s) => s.isLoading), useLoansStore((s) => s.isLoading),
       useSnapshotsStore((s) => s.isLoading), useAssetValueSnapshotsStore((s) => s.isLoading),
       useContributionsStore((s) => s.isLoading), useTransactionsStore((s) => s.isLoading),
-      useGoalsStore((s) => s.isLoading),
+      useGoalsStore((s) => s.isLoading), useCategoriesStore((s) => s.isLoading),
     ],
     [
       usePersonsStore((s) => s.error), useDependentsStore((s) => s.error),
@@ -228,7 +230,7 @@ export default function SectionLayout({ initialSection, originIfNew, onSwitchVie
       useEquityGrantsStore((s) => s.error), useLoansStore((s) => s.error),
       useSnapshotsStore((s) => s.error), useAssetValueSnapshotsStore((s) => s.error),
       useContributionsStore((s) => s.error), useTransactionsStore((s) => s.error),
-      useGoalsStore((s) => s.error),
+      useGoalsStore((s) => s.error), useCategoriesStore((s) => s.error),
     ],
     loadAll,
   );

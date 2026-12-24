@@ -406,6 +406,7 @@ export default function EquityGrantForm({
                           label={`Vesting row ${i + 1} date`}
                           value={row.date}
                           onChange={(v) => updateRow(i, { date: v })}
+                          maxYear={new Date().getFullYear() + 15}
                         />
                       </td>
                       <td className="py-1 pr-2 align-top">
