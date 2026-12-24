@@ -104,8 +104,12 @@ export default function DatePicker({
     for (let y = effectiveMaxYear; y >= minYear; y--) {
       result.push(y.toString().padStart(4, '0'));
     }
+    if (year && !result.includes(year)) {
+      const at = result.findIndex((y) => y < year);
+      result.splice(at === -1 ? result.length : at, 0, year);
+    }
     return result;
-  }, [minYear, effectiveMaxYear]);
+  }, [minYear, effectiveMaxYear, year]);
 
   const maxDay = useMemo(() => {
     if (!year || !month) return 31;
