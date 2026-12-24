@@ -151,3 +151,37 @@ describe('legend name truncation (round-3 S11 — protected readouts never clip)
     expect(within(li).getByText(/\$400 · 80\.0%/).className).toContain('shrink-0');
   });
 });
+
+describe('a narrow donut card keeps its legend and header inside it (C113)', () => {
+  it('the legend list may use at most 16px of each side padding, so a long name truncates instead of widening it past the card', () => {
+    render(
+      <DonutChartCard
+        title="T"
+        data={[
+          { name: 'Vanguard Total Bond Market Index Fund ETF Shares Institutional Select Class (BND)', value: 400 },
+          { name: 'MSFT', value: 100 },
+        ]}
+        valueFormatter={(v) => `$${v}`}
+      />,
+    );
+    expect(screen.getByLabelText('Chart legend')).toHaveClass('max-w-[calc(100%+2rem)]');
+  });
+
+  it('the header row wraps, so the picker drops below a title that needs the room', () => {
+    render(
+      <DonutChartCard
+        title="Per-company exposure"
+        subtitle="After fund look-through"
+        data={[{ name: 'AAPL', value: 1 }]}
+        headerRight={<button type="button">Included · 7 of 7</button>}
+      />,
+    );
+    const pickerSlot = screen.getByRole('button', { name: 'Included · 7 of 7' }).parentElement!;
+    const row = pickerSlot.parentElement!;
+    const titleColumn = screen.getByText('Per-company exposure').parentElement!;
+    expect(titleColumn.parentElement).toBe(row);
+    expect(row).toHaveClass('flex', 'flex-wrap');
+    expect(titleColumn).toHaveClass('min-w-0', 'grow', 'basis-36');
+    expect(pickerSlot).toHaveClass('shrink-0');
+  });
+});
