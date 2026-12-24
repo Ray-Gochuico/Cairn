@@ -68,6 +68,10 @@ const LOAN_TYPE_LABEL: Record<LoanType, string> = {
  */
 const MAX_CHART_MONTHS = 480;
 
+const formatDebtTick = (v: number) => `$${(v / 1000).toFixed(0)}k`;
+const formatDebtYearTick = (m: unknown) => (String(m).endsWith('-01') ? String(m).slice(0, 4) : '');
+const formatDebtMonthTick = (m: unknown) => formatMonth(String(m));
+
 interface LoanProjection {
   loan: Loan;
   /** Schedule using the loan's stored extraPaymentDefault (>= 0). */
@@ -850,12 +854,8 @@ export default function Loans() {
           data={debtRows}
           xKey="month"
           series={debtChartSeries}
-          yFormatter={(v) => `$${(v / 1000).toFixed(0)}k`}
-          xTickFormatter={
-            debtRows.length > 36
-              ? (m) => (String(m).endsWith('-01') ? String(m).slice(0, 4) : '')
-              : (m) => formatMonth(String(m))
-          }
+          yFormatter={formatDebtTick}
+          xTickFormatter={debtRows.length > 36 ? formatDebtYearTick : formatDebtMonthTick}
         />
       ) : null}
       {renderDrawer()}

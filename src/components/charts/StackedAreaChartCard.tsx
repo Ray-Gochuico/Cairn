@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   Area,
   AreaChart,
@@ -53,7 +54,7 @@ export interface StackedAreaChartCardProps {
  * neutral-dot legend). A stacked area reads balance decay across a long
  * horizon where hundreds of sub-pixel monthly bars would be noise.
  */
-export default function StackedAreaChartCard({
+function StackedAreaChartCard({
   title,
   subtitle,
   height = 240,
@@ -144,3 +145,5 @@ export default function StackedAreaChartCard({
     </Card>
   );
 }
+
+export default memo(StackedAreaChartCard);
