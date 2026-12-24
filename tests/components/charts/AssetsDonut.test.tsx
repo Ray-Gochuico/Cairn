@@ -1,12 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useAccountsStore } from '@/stores/accounts-store';
 import { useSnapshotsStore } from '@/stores/snapshots-store';
 import { usePropertiesStore } from '@/stores/properties-store';
 import { useVehiclesStore } from '@/stores/vehicles-store';
 import { useAssetValueSnapshotsStore } from '@/stores/asset-value-snapshots-store';
+import { usePersonsStore } from '@/stores/persons-store';
 import { AccountType, PropertyType, SnapshotSource } from '@/types/enums';
 import type {
   Account,
@@ -468,10 +469,10 @@ describe('AssetsDonut', () => {
 
       const user = userEvent.setup();
       await user.click(screen.getByRole('button', { name: /Included ·/ }));
-      // Two checkboxes, both labelled "Nest Egg"; hide the FIRST (the account).
+      // Two checkboxes, both labelled "Nest Egg"; hide the SECOND (the account).
       const boxes = screen.getAllByRole('checkbox', { name: /Nest Egg/ });
       expect(boxes).toHaveLength(2);
-      await user.click(boxes[0]);
+      await user.click(boxes[1]);
 
       // Exactly one wedge remains — the property (500000), not both.
       const remaining = screen.getAllByTestId('slice-Nest Egg');
@@ -547,5 +548,131 @@ describe('AssetsDonut — "latest on or before today" is the LOCAL day', () => {
     );
     expect(screen.getByTestId('slice-Brokerage')).toHaveAttribute('data-value', '120000');
     expect(screen.getByTestId('slice-Home')).toHaveAttribute('data-value', '520000');
+  });
+});
+
+describe('AssetsDonut lists the biggest first and gives a home or car a colour no account uses (C111)', () => {
+  const ACCOUNT_ROWS: Array<[number, string, number | null, number]> = [
+    [1, 'Brokerage', 1, 285000],
+    [2, 'Roth IRA', 1, 92000],
+    [3, '401(k)', 1, 410000],
+    [4, 'Partner Brokerage', 2, 118000],
+    [5, 'Savings', 2, 22000],
+    [6, 'Checking', null, 31000],
+    [7, 'College 529', 1, 18000],
+  ];
+
+  function seedHousehold(accountOverrides: Record<number, Partial<Account>> = {}) {
+    usePersonsStore.setState({
+      persons: [{ id: 1, name: 'Alice' } as never, { id: 2, name: 'Bob' } as never],
+      isLoading: false, error: null, load: async () => {},
+    } as never);
+    useAccountsStore.setState({
+      accounts: ACCOUNT_ROWS.map(([id, name, owner]) => mkAccount(id, name, { ownerPersonId: owner, ...accountOverrides[id] })),
+      isLoading: false, error: null,
+    });
+    useSnapshotsStore.setState({
+      snapshots: ACCOUNT_ROWS.map(([id, , , value]) => mkSnapshot(id, id, '2026-04-01', value)),
+      isLoading: false, error: null,
+    });
+    usePropertiesStore.setState({
+      properties: [mkProperty(1, 'Home', { currentEstimatedValue: 850000 })],
+      isLoading: false, error: null,
+    });
+    useVehiclesStore.setState({
+      vehicles: [mkVehicle(1, 'Car', { ownerPersonId: 2, currentEstimatedValue: 24000 })],
+      isLoading: false, error: null,
+    });
+  }
+
+  const colorOf = (name: string) => screen.getByTestId(`slice-${name}`).getAttribute('data-color');
+
+  beforeEach(() => {
+    resetStores();
+    localStorage.clear();
+  });
+
+  it('the wedges, the legend and the picker run biggest first, so the home is in the collapsed legend', async () => {
+    seedHousehold();
+    render(<MemoryRouter><AssetsDonut /></MemoryRouter>);
+    expect(screen.getAllByTestId(/^slice-/).map((s) => s.textContent?.split(':')[0])).toEqual([
+      'Home', '401(k)', 'Brokerage', 'Partner Brokerage', 'Roth IRA', 'Checking', 'Car', 'Savings', 'College 529',
+    ]);
+    const legend = within(screen.getByRole('list', { name: 'Chart legend' }));
+    expect(legend.getAllByRole('listitem').map((li) => li.textContent?.split(' — ')[0])).toEqual([
+      'Home', '401(k)', 'Brokerage', 'Partner Brokerage', 'Roth IRA',
+    ]);
+    expect(screen.getByRole('button', { name: 'Show all (9)' })).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: /Included ·/ }));
+    expect(screen.getAllByRole('checkbox').map((c) => c.closest('li')?.textContent?.trim())).toEqual([
+      'Home', '401(k)', 'Brokerage', 'Partner Brokerage', 'Roth IRA', 'Checking', 'Car', 'Savings', 'College 529',
+    ]);
+  });
+
+  it('the home walks past the account colours to the first free one; the car keeps its own free slot; no account changes', () => {
+    seedHousehold();
+    render(<MemoryRouter><AssetsDonut /></MemoryRouter>);
+    expect(ACCOUNT_ROWS.map(([, name]) => colorOf(name))).toEqual([
+      '#d55e00', '#009e73', '#cc79a7', '#e69f00', '#56b4e9', '#b8860b', '#9d755d',
+    ]);
+    expect(colorOf('Home')).toBe('#7b3294');
+    expect(colorOf('Car')).toBe('#6b7280');
+  });
+
+  it('the home keeps its colour whoever is in view and whatever is hidden', async () => {
+    seedHousehold();
+    const joint = render(<MemoryRouter initialEntries={['/net-worth?view=joint']}><AssetsDonut /></MemoryRouter>);
+    expect(screen.queryByTestId('slice-Roth IRA')).not.toBeInTheDocument();
+    expect(colorOf('Home')).toBe('#7b3294');
+    joint.unmount();
+    const bob = render(<MemoryRouter initialEntries={['/net-worth?view=p2']}><AssetsDonut /></MemoryRouter>);
+    expect(colorOf('Car')).toBe('#6b7280');
+    bob.unmount();
+    render(<MemoryRouter><AssetsDonut /></MemoryRouter>);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: /Included ·/ }));
+    await user.click(screen.getByRole('checkbox', { name: /Roth IRA/ }));
+    expect(screen.queryByTestId('slice-Roth IRA')).not.toBeInTheDocument();
+    expect(colorOf('Home')).toBe('#7b3294');
+  });
+
+  it('each pick is taken for the homes and cars after it', () => {
+    useAccountsStore.setState({ accounts: [mkAccount(1, 'Brokerage'), mkAccount(2, 'Roth IRA')], isLoading: false, error: null });
+    useSnapshotsStore.setState({ snapshots: [mkSnapshot(1, 1, '2026-04-01', 6000), mkSnapshot(2, 2, '2026-04-01', 3400)], isLoading: false, error: null });
+    usePropertiesStore.setState({
+      properties: [mkProperty(1, 'Home', { currentEstimatedValue: 500000 }), mkProperty(2, 'Cabin', { currentEstimatedValue: 200000 })],
+      isLoading: false, error: null,
+    });
+    useVehiclesStore.setState({
+      vehicles: [mkVehicle(1, 'Car', { currentEstimatedValue: 22000 }), mkVehicle(2, 'Truck', { currentEstimatedValue: 18000 })],
+      isLoading: false, error: null,
+    });
+    render(<MemoryRouter><AssetsDonut /></MemoryRouter>);
+    expect([colorOf('Brokerage'), colorOf('Roth IRA'), colorOf('Home'), colorOf('Cabin'), colorOf('Car'), colorOf('Truck')]).toEqual([
+      '#d55e00', '#009e73', '#cc79a7', '#e69f00', '#6b7280', '#7b3294',
+    ]);
+  });
+
+  it('an account left out of net worth takes no colour; an account with no balance yet still does', () => {
+    useAccountsStore.setState({
+      accounts: [mkAccount(1, 'Brokerage'), mkAccount(2, 'Old 401(k)', { excludedFromNetWorth: true }), mkAccount(3, 'New Savings')],
+      isLoading: false, error: null,
+    });
+    useSnapshotsStore.setState({ snapshots: [mkSnapshot(1, 1, '2026-04-01', 6000), mkSnapshot(2, 2, '2026-04-01', 7000)], isLoading: false, error: null });
+    usePropertiesStore.setState({
+      properties: [mkProperty(1, 'Home', { currentEstimatedValue: 500000 }), mkProperty(2, 'Cabin', { currentEstimatedValue: 200000 })],
+      isLoading: false, error: null,
+    });
+    render(<MemoryRouter><AssetsDonut /></MemoryRouter>);
+    expect(colorOf('Home')).toBe('#009e73');
+    expect(colorOf('Cabin')).toBe('#e69f00');
+  });
+
+  it("an account's own pick counts as taken and its default slot is free", () => {
+    seedHousehold({ 3: { accentColor: '#7B3294' } });
+    render(<MemoryRouter><AssetsDonut /></MemoryRouter>);
+    expect(colorOf('401(k)')).toBe('#7B3294');
+    expect(colorOf('Home')).toBe('#cc79a7');
   });
 });

@@ -17,6 +17,7 @@ import { filterByOwnerPersonId } from '@/lib/filter-by-view';
 import { partitionHidden } from '@/lib/view-scope';
 import { entityKey } from '@/lib/entity-key';
 import { colorForAccount, colorForEntityKey } from '@/lib/chart-colors';
+import { WEDGE_PALETTE, paletteColorAt } from './palette';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 
 const STORAGE_KEY = 'donut.assets.hidden';
@@ -80,6 +81,27 @@ export default function AssetsDonut() {
     }));
   }, [accounts, visibleAccounts, properties, visibleProperties, vehicles, visibleVehicles]);
 
+  const homeAndCarColors = useMemo(() => {
+    const taken = new Set(
+      accounts
+        .filter((a) => a.id != null && !a.excludedFromNetWorth)
+        .map((a) => colorForAccount(a.id!, a.accentColor).toLowerCase()),
+    );
+    const colors = new Map<string, string>();
+    const keys = [
+      ...properties.filter((p) => p.id != null && !p.excludedFromNetWorth).map((p) => entityKey('property', p.id!)),
+      ...vehicles.filter((v) => v.id != null && !v.excludedFromNetWorth).map((v) => entityKey('vehicle', v.id!)),
+    ];
+    for (const key of keys) {
+      const own = colorForEntityKey(key);
+      const start = WEDGE_PALETTE.findIndex((c) => c === own);
+      const color = WEDGE_PALETTE.map((_, i) => paletteColorAt(start + i)).find((c) => !taken.has(c)) ?? own;
+      taken.add(color);
+      colors.set(key, color);
+    }
+    return colors;
+  }, [accounts, properties, vehicles]);
+
   // Build the donut slices AND the parallel picker items in one pass so the
   // slice name and the picker key stay perfectly aligned. The picker key
   // uses `entityKey(kind, id)` because account/property/vehicle ids can
@@ -91,7 +113,6 @@ export default function AssetsDonut() {
   }>(() => {
     const today = localTodayISO(); // LOCAL calendar day (v1.7.0 R4 smoke) — the writers' day
     const sl: DonutSlice[] = [];
-    const pi: DonutEntityPickerItem[] = [];
 
     // Attach a deterministic, ENTITY-keyed color to BOTH the slice and the
     // picker item from one source. Keying on the entity (account id /
@@ -104,7 +125,6 @@ export default function AssetsDonut() {
     // display label independently.
     function push(name: string, value: number, key: string, color: string) {
       sl.push({ name, value, color, entityKey: key });
-      pi.push({ key, label: name, color });
     }
 
     for (const acc of visibleAccounts) {
@@ -132,7 +152,7 @@ export default function AssetsDonut() {
       );
       if (value > 0) {
         const key = entityKey('property', p.id);
-        push(p.name, value, key, colorForEntityKey(key));
+        push(p.name, value, key, homeAndCarColors.get(key) ?? colorForEntityKey(key));
       }
     }
     for (const v of visibleVehicles) {
@@ -147,11 +167,12 @@ export default function AssetsDonut() {
       );
       if (value > 0) {
         const key = entityKey('vehicle', v.id);
-        push(v.name, value, key, colorForEntityKey(key));
+        push(v.name, value, key, homeAndCarColors.get(key) ?? colorForEntityKey(key));
       }
     }
-    return { slices: sl, pickerItems: pi };
-  }, [visibleAccounts, snapshots, visibleProperties, visibleVehicles, assetValueSnapshots]);
+    sl.sort((a, b) => b.value - a.value);
+    return { slices: sl, pickerItems: sl.map((s) => ({ key: s.entityKey!, label: s.name, color: s.color })) };
+  }, [visibleAccounts, snapshots, visibleProperties, visibleVehicles, assetValueSnapshots, homeAndCarColors]);
 
   const allKeys = useMemo(() => pickerItems.map((i) => i.key), [pickerItems]);
   const selected = useDonutSelected(STORAGE_KEY, allKeys);
