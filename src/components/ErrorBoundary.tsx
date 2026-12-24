@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 
 interface Props {
   children: ReactNode;
+  resetKey?: unknown;
 }
 
 interface State {
@@ -38,6 +39,10 @@ export default class ErrorBoundary extends Component<Props, State> {
   componentDidCatch(error: Error, info: { componentStack?: string | null }): void {
     this.setState({ error, info: info.componentStack ?? null });
     console.error('[ErrorBoundary]', error, info);
+  }
+
+  componentDidUpdate(prevProps: Props, prevState: State): void {
+    if (prevState.error && prevProps.resetKey !== this.props.resetKey) this.reset();
   }
 
   reset = () => this.setState({ error: null, info: null, showDetails: false, copyState: 'idle' });

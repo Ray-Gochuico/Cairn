@@ -87,4 +87,43 @@ describe('ErrorBoundary', () => {
     await user.click(screen.getByRole('button', { name: /try again/i }));
     expect(screen.getByText('recovered')).toBeInTheDocument();
   });
+
+  it('a new resetKey clears the caught error so the new child renders (C085)', () => {
+    (import.meta.env as Record<string, unknown>).DEV = false;
+    const { rerender } = render(
+      <ErrorBoundary resetKey="/loans">
+        <Boom />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    rerender(
+      <ErrorBoundary resetKey="/">
+        <NoBoom />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByText('All good')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('the same resetKey keeps the card until Try again', () => {
+    (import.meta.env as Record<string, unknown>).DEV = false;
+    let shouldThrow = true;
+    function Toggle() {
+      if (shouldThrow) throw new Error('first run');
+      return <div>recovered</div>;
+    }
+    const { rerender } = render(
+      <ErrorBoundary resetKey="/loans">
+        <Toggle />
+      </ErrorBoundary>,
+    );
+    shouldThrow = false;
+    rerender(
+      <ErrorBoundary resetKey="/loans">
+        <Toggle />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByText('recovered')).toBeNull();
+  });
 });

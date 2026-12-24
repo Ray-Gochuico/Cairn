@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   Area,
   AreaChart,
@@ -44,6 +45,7 @@ export interface StackedAreaChartCardProps {
   series: StackedAreaSeries[];
   yFormatter?: (value: number) => string;
   xTickFormatter?: (value: unknown) => string;
+  xTicks?: string[];
   emptyMessage?: string;
 }
 
@@ -53,7 +55,7 @@ export interface StackedAreaChartCardProps {
  * neutral-dot legend). A stacked area reads balance decay across a long
  * horizon where hundreds of sub-pixel monthly bars would be noise.
  */
-export default function StackedAreaChartCard({
+function StackedAreaChartCard({
   title,
   subtitle,
   height = 240,
@@ -62,6 +64,7 @@ export default function StackedAreaChartCard({
   series,
   yFormatter,
   xTickFormatter,
+  xTicks,
   emptyMessage,
 }: StackedAreaChartCardProps) {
   const hasAnyValue =
@@ -102,6 +105,9 @@ export default function StackedAreaChartCard({
               tickLine={false}
               axisLine={false}
               {...(xTickFormatter !== undefined ? { tickFormatter: xTickFormatter } : {})}
+              {...(xTicks !== undefined
+                ? { ticks: xTicks, interval: 'equidistantPreserveStart' as const, minTickGap: 12 }
+                : {})}
             />
             <YAxis
               stroke={AXIS_STROKE}
@@ -144,3 +150,5 @@ export default function StackedAreaChartCard({
     </Card>
   );
 }
+
+export default memo(StackedAreaChartCard);

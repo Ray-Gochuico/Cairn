@@ -97,7 +97,7 @@ export default function PageShell() {
               in WebKit. outline-none — this focus is programmatic context,
               not a visible tab stop. */}
           <main id="main" ref={mainRef} tabIndex={-1} className="flex-1 min-w-0 overflow-y-auto outline-none">
-            <ErrorBoundary>
+            <ErrorBoundary resetKey={location.pathname}>
               <Outlet />
             </ErrorBoundary>
           </main>

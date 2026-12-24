@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   Area,
   CartesianGrid,
@@ -99,7 +100,7 @@ const CAIRN_TERMINAL = function CairnTerminal(props: { cx?: number; cy?: number 
  * (Wave 18). LineChartCard's full Card chrome nested inside CalculatorCard
  * was a card-in-card; this is the same furniture without the frame.
  */
-export function InlineChart({
+export const InlineChart = memo(function InlineChart({
   label,
   height = 220,
   data,
@@ -217,4 +218,4 @@ export function InlineChart({
       </ResponsiveContainer>
     </div>
   );
-}
+});

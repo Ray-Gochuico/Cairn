@@ -51,6 +51,10 @@ const obligationCurrencyFormatter = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 0,
 });
 
+const formatDollarTick = (v: number) => `$${v.toLocaleString()}`;
+const formatMonthTick = (v: unknown) => formatMonth(String(v));
+const TOP_MERCHANT_SERIES = [{ dataKey: 'total', label: 'Spent' }];
+
 export default function Spending() {
   const [archiveWarning, setArchiveWarning] = useState<string | null>(null);
   const [reimbursedTarget, setReimbursedTarget] = useState<Transaction | null>(null);
@@ -275,6 +279,10 @@ export default function Spending() {
     () => cashflowWindow(visibleTransactions, estimatedMonthlyInflow, 30, categories),
     [visibleTransactions, estimatedMonthlyInflow, categories],
   );
+  const topMerchantRows = useMemo(
+    () => summary.topMerchants.map((m) => ({ merchant: m.merchant, total: m.total })),
+    [summary.topMerchants],
+  );
 
   // Recurring total — wave-9 M20: per-month figures (quarterly billers ÷3).
   const recurringTotal = recurring.reduce((s, g) => s + g.monthlyAmount, 0);
@@ -453,8 +461,8 @@ export default function Spending() {
                 data={monthlyBarData}
                 xKey="month"
                 series={categorySeries}
-                yFormatter={(v) => `$${v.toLocaleString()}`}
-                xTickFormatter={(v) => formatMonth(String(v))}
+                yFormatter={formatDollarTick}
+                xTickFormatter={formatMonthTick}
               />
             </section>
           ) : isFiltered && (householdSummary?.monthlyByCategory.length ?? 0) > 0 ? (
@@ -504,7 +512,7 @@ export default function Spending() {
             </div>
             {cashflow.outflowByCategory.length > 0 && (
               <ul className="mt-3 space-y-1">
-                {cashflow.outflowByCategory
+                {[...cashflow.outflowByCategory]
                   .sort((a, b) => b.total - a.total)
                   .map((row) => (
                     <li
@@ -528,10 +536,10 @@ export default function Spending() {
             <section aria-label="Top merchants">
               <BarChartCard
                 title="Top merchants"
-                data={summary.topMerchants.map((m) => ({ merchant: m.merchant, total: m.total }))}
+                data={topMerchantRows}
                 xKey="merchant"
-                series={[{ dataKey: 'total', label: 'Spent' }]}
-                yFormatter={(v) => `$${v.toLocaleString()}`}
+                series={TOP_MERCHANT_SERIES}
+                yFormatter={formatDollarTick}
                 layout="vertical"
               />
             </section>

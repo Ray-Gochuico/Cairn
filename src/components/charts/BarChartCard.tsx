@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   Bar,
   BarChart,
@@ -91,7 +92,7 @@ function truncateTick(value: unknown): string {
     : s;
 }
 
-export default function BarChartCard({
+function BarChartCard({
   title,
   subtitle,
   height = 240,
@@ -215,3 +216,5 @@ export default function BarChartCard({
     </Card>
   );
 }
+
+export default memo(BarChartCard);

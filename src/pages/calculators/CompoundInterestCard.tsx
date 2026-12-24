@@ -66,6 +66,8 @@ const MEDIAN_STROKE = 'hsl(var(--foreground))';
 const HISTORY_SERIES_COMPOUND = [
   { dataKey: 'p50', label: FAN_LEGEND_MEDIAN, color: MEDIAN_STROKE, strokeWidth: 2.5 },
 ] as const;
+const HISTORY_CHART_SERIES_COMPOUND = [...HISTORY_SERIES_COMPOUND];
+const formatCurrencyTick = (v: number) => formatCurrency(v);
 
 const LOCAL_DEFAULTS = {
   years: 10,
@@ -164,13 +166,13 @@ export function CompoundInterestCard({ cardId }: CompoundInterestCardProps = {})
   // in addition to colour. Wave-18 A4: with no variance the single balance
   // line IS the headline trajectory → blaze hero + cairn terminal; the
   // 3-series variance view keeps its palette peers (no hero among equals).
-  const chartSeries = hasVariance
+  const chartSeries = useMemo(() => (hasVariance
     ? [
         { dataKey: 'mid',  label: 'Expected (mid)', color: CHART_PALETTE[0], strokeWidth: 2.5 }, // blue / solid / emphasized
         { dataKey: 'low',  label: 'Low',  color: CHART_PALETTE[2], strokeDasharray: '5 5', strokeWidth: 1.5 }, // red / dashed
         { dataKey: 'high', label: 'High', color: CHART_PALETTE[4], strokeDasharray: '2 2', strokeWidth: 1.5 }, // green / dotted
       ]
-    : [{ dataKey: 'mid', label: 'Balance', hero: true }];
+    : [{ dataKey: 'mid', label: 'Balance', hero: true }]), [hasVariance]);
 
   // Wave 17 meaning contract: values the card already renders (bar pv + APY
   // + the local years knob); the years-0 prompt REPLACES it (the empty case).
@@ -307,9 +309,9 @@ export function CompoundInterestCard({ cardId }: CompoundInterestCardProps = {})
                   testId="compound-history-chart"
                   data={historyView.view.chartData}
                   xKey="year"
-                  series={[...HISTORY_SERIES_COMPOUND]}
+                  series={HISTORY_CHART_SERIES_COMPOUND}
                   fan={HISTORY_FAN_KEYS}
-                  yFormatter={(v) => formatCurrency(v)}
+                  yFormatter={formatCurrencyTick}
                 />
                 <HistoryFanLegend series={HISTORY_SERIES_COMPOUND} />
                 <p
@@ -334,7 +336,7 @@ export function CompoundInterestCard({ cardId }: CompoundInterestCardProps = {})
               data={view.chartData}
               xKey="year"
               series={chartSeries}
-              yFormatter={(v) => formatCurrency(v)}
+              yFormatter={formatCurrencyTick}
             />
           )}
         </>

@@ -31,9 +31,6 @@ const FAIL_CLOSED_ORIENTATION =
  * truth, MF-1), not a household cache column (dropped in 0043).
  *
  * Precedence (each branch short-circuits):
- * - No household AND no household-load error → genuine first run: render
- *   children (the first-run flow goes through Setup Wizard's Step 0 instead;
- *   we don't want to fight it).
  * - No household BUT the household store reported an error → FAIL CLOSED
  *   (Frontend M1). A household-LOAD FAILURE also lands on `household === null`,
  *   and we must NOT treat that as first-run: we cannot prove the user is a
@@ -96,14 +93,8 @@ export function AppDisclaimerGate({ children }: Props) {
       ? lastResolved.current
       : acceptancesStatus;
 
-  // GENUINE first-run (no household AND no household-load error) — let the
-  // Setup Wizard's Step 0 handle the initial acceptance. AppDisclaimerGate
-  // only re-prompts users who have a recorded acceptance that's now stale.
-  if (!household && !householdError) return <>{children}</>;
-
   // FAIL CLOSED on a household-LOAD failure (Frontend M1). A failed
-  // household.load() also yields `household === null`, which the branch above
-  // would otherwise misread as first-run and let un-consented children through.
+  // household.load() also yields `household === null`.
   // We cannot tell a returning user (whose settings simply failed to load) from
   // a genuine first-runner, so we must not bypass the disclaimer. We block with
   // a calm, reassuring state rather than the ACCEPT modal: accepting wouldn't

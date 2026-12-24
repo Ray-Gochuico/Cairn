@@ -42,6 +42,7 @@ import {
   SelectItem,
 } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
+import { PageContainer } from '@/components/layout/PageContainer';
 import DonutChartCard, { type DonutSlice } from '@/components/charts/DonutChartCard';
 import PaycheckBreakdownRow from './PaycheckBreakdownRow';
 import type { FilingStatus } from '@/types/enums';
@@ -388,7 +389,7 @@ export default function PaycheckCalculator() {
   // branch — see the comment there.
 
   return (
-    <div className="space-y-4 min-w-0">
+    <PageContainer width="full" className="space-y-4 min-w-0">
       {/* W2 / BT-6 — shared card→detail back-nav: the house-style affordance for
           every calculator detail route spun out of the /calculators grid (a
           lucide `ArrowLeft h-4 w-4` + `text-sm text-muted-foreground`, above the
@@ -884,7 +885,7 @@ export default function PaycheckCalculator() {
               affordance — so no duplicate footer back-link here.) */}
         </CardContent>
       </Card>
-    </div>
+    </PageContainer>
   );
 }
 

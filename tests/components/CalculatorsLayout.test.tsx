@@ -161,6 +161,12 @@ function primeBaseline() {
   });
 }
 
+function expectTheFullWidthPageFrame(el: Element | null) {
+  const classes = (el?.getAttribute('class') ?? '').split(/\s+/);
+  expect(classes).toEqual(expect.arrayContaining(['mx-auto', 'w-full', 'px-6', 'py-6']));
+  expect(classes.filter((c) => c.startsWith('max-w-'))).toEqual([]);
+}
+
 describe('CalculatorsLayout', () => {
   beforeEach(() => {
     resetStores();
@@ -198,6 +204,23 @@ describe('CalculatorsLayout', () => {
     useHouseholdStore.setState({ household: null, isLoading: false, error: null, load } as never);
     render(<MemoryRouter><CalculatorsLayout /></MemoryRouter>);
     expect(load).toHaveBeenCalled();
+  });
+
+  it('the loading screen sits in the full-width page frame (C112)', () => {
+    primeSettings();
+    usePersonsStore.setState({ persons: [], isLoading: true, error: null, load: async () => {} } as never);
+    const { container } = render(<MemoryRouter><CalculatorsLayout /></MemoryRouter>);
+    expect(container.firstElementChild).toBe(screen.getByTestId('calculators-skeleton'));
+    expectTheFullWidthPageFrame(container.firstElementChild);
+  });
+
+  it('the loaded page sits in the same full-width page frame (C112)', async () => {
+    primeBaseline();
+    primeSettings();
+    const { container } = render(<MemoryRouter><CalculatorsLayout /></MemoryRouter>);
+    const heading = await screen.findByRole('heading', { name: 'Calculators', level: 1 });
+    expect(heading.parentElement).toBe(container.firstElementChild);
+    expectTheFullWidthPageFrame(container.firstElementChild);
   });
 
   it('keeps the skeleton up until every hydrated store settles (W10 T1)', () => {

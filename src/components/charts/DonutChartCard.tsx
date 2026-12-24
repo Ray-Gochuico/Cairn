@@ -143,8 +143,8 @@ export default function DonutChartCard({
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 grow basis-36">
             <CardTitle>{title}</CardTitle>
             {subtitle ? <CardDescription>{subtitle}</CardDescription> : null}
           </div>
@@ -227,7 +227,7 @@ export default function DonutChartCard({
           </div>
           {data.length > 0 && (
             <ul
-              className="mt-3 flex max-h-40 flex-wrap justify-center gap-x-3 gap-y-1 overflow-y-auto text-xs text-muted-foreground"
+              className="mt-3 flex max-w-[calc(100%+2rem)] max-h-40 flex-wrap justify-center gap-x-3 gap-y-1 overflow-y-auto text-xs text-muted-foreground"
               aria-label="Chart legend"
             >
               {visibleLegend.map((slice, idx) => {
